@@ -13,6 +13,7 @@ internal object DesktopPolicy {
         "com.skyworth.panasonichome" to "com.skyworth.panasonichome.MainActivity",
         "com.coocaa.aigc.home" to "com.coocaa.aigc.home.home.rootpage.HomeActivity",
         "com.tianci.movieplatform" to "com.coocaa.homepage.vast.HomePageActivity",
+        "com.ccos.cooui.movieplatform" to "com.ccos.cooui.movieplatform.ElderMainActivity",
         "com.mylejia.launcher" to "com.mylejia.launcher.activity.DesktopActivity",
         "com.tcl.cyberui" to "com.tcl.cyberui.MainActivity",
         "com.jamdeo.tv.vod" to "com.ju.main.launcher.LauncherActivity",

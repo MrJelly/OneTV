@@ -338,7 +338,7 @@ body .app-name-form input:not([type=file]){background:transparent;border:0;box-s
 <main class="app">
 <section id="pairing"><div class="glass section"><div id="connecting" hidden><div class="spinner"></div><p style="text-align:center">正在连接电视…</p></div><form id="pairForm"><label for="pin">输入电视上的 6 位配对码</label><input id="pin" class="manual-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required><button class="primary">连接电视</button></form><p>扫码可自动连接</p></div><p>手机与电视需连接同一 Wi-Fi</p></section>
 <div id="workspace" hidden>
-<div id="reconnect" class="glass section" hidden><p>连接中断。请确认电视在线，手机与电视在同一局域网。</p><button id="retryConnection" class="secondary">重新连接</button></div>
+<div id="reconnect" class="glass section" hidden><p>连接中断。请确认电视在线，手机与电视在同一局域网。电视重启后若一直连不上，可能是地址变了，请重新扫描电视二维码。</p><button id="retryConnection" class="secondary">重新连接</button></div>
 <section id="panel-files" class="tab-panel" hidden><div class="glass section"><label class="drop" for="files"><svg aria-hidden="true"><use href="#uploadIcon"/></svg><strong>选择照片或文件</strong><span>图片、视频、APK</span><input class="file-input" id="files" type="file" multiple aria-label="选择要发送的文件"></label><div id="selectedFiles"></div><div class="split"><button class="primary" id="upload" disabled>发送到电视</button><button class="secondary" id="cancel" hidden>取消</button></div><progress id="progress" max="100" value="0" hidden></progress><p id="uploadState" aria-live="polite">单个文件最大 1 GB</p></div><div class="heading-row"><h2>电视已接收</h2><button class="text-button" id="refreshFiles">刷新</button></div><div id="receivedFiles" class="glass section"><div class="empty">暂无文件</div></div></section>
 <section id="panel-apps" class="tab-panel" hidden><div class="glass section">
 <div class="app-layout-toolbar"><strong id="appsHeading">电视首页</strong><div class="app-layout-actions"><button class="secondary compact" id="refreshApps">刷新</button></div></div>
@@ -423,6 +423,7 @@ function connection(state,label){document.body.dataset.connection=state;$('recon
 function render(){const paired=!!token;$('workspace').hidden=!paired;$('tabs').hidden=!paired;$('pairing').hidden=paired;if(!paired)connection('offline','未连接');}
 async function post(path,body='',timeout=15000){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{const r=await fetch(path,{method:'POST',headers:{'X-TV-Token':token,'Content-Type':'text/plain;charset=UTF-8'},body,signal:controller.signal,cache:'no-store'});const text=await r.text();if(r.status===401){token='';store.set('');render();throw Error('连接已过期，请重新扫描电视二维码。')}if(!r.ok){const error=Error(text||'操作失败');error.status=r.status;throw error;}return text;}catch(e){if(e.name==='AbortError')throw Error('连接超时，请检查手机与电视的网络。');if(e instanceof TypeError)throw Error('暂时无法连接电视，请检查同一 Wi-Fi 及本地网络权限。');throw e;}finally{clearTimeout(timer)}}
 let checkPending=null;
+let offlineFails=0;
 async function ensurePad(status=null){
  if(!padMode||!token)return false;
  if(browserMode)return true;
@@ -440,8 +441,8 @@ async function check(){
  checkPending=(async()=>{
    let status;
    try{status=JSON.parse(await post('/status','',5000))}
-   catch(e){padReady=false;connection('offline','连接中断');if(!token)say(e.message,true);return false}
-   connection('online','已连接');
+   catch(e){padReady=false;connection('offline','连接中断');if(token)offlineFails++;if(!token)say(e.message,true);return false}
+   offlineFails=0;connection('online','已连接');
    if(browserMode)renderBrowser({...status.browser,settings:status.browserSettings||status.browser?.settings});
    padReady=!!status.pointerReady;
    refreshPadSetup();
@@ -450,7 +451,7 @@ async function check(){
  try{return await checkPending}finally{checkPending=null}
 }
 async function pair(code){$('connecting').hidden=false;$('pairForm').hidden=true;try{token=await post('/pair',code);store.set(token);render();switchTab('remote');connection('online','已连接');if(await check())say('已连接电视，可以开始使用。')}catch(e){render();if(token)await check();else say(e.message,true)}finally{$('connecting').hidden=true;$('pairForm').hidden=false;}}
-$('retryConnection').onclick=async()=>{const button=$('retryConnection');button.disabled=true;try{if(await check())say('已重新连接');else if(token)say('暂时无法连接电视，请确认电视地址和网络。',true)}finally{button.disabled=false}};
+$('retryConnection').onclick=async()=>{const button=$('retryConnection');button.disabled=true;try{if(await check())say('已重新连接');else if(token){if(offlineFails>=3){token='';store.set('');render();say('电视地址可能已变化，请重新扫描电视上的二维码',true)}else say('暂时无法连接电视，请确认电视地址和网络。',true)}}finally{button.disabled=false}};
 async function command(cmd,value='',quiet=false){try{await post('/command',cmd+'\n'+value);if(!quiet)say(cmd==='livePlay'?'已在电视全屏打开频道。':'已执行');return true;}catch(e){say(e.message,true);return false;}}
 
 function showRemoteText(show){$('toggleRemoteText').setAttribute('aria-expanded',String(show));if(show){openDialog('remoteTextDialog');$('remoteText').focus()}else{$('remoteTextDialog').close();$('remoteText').blur();$('toggleRemoteText').focus()}}

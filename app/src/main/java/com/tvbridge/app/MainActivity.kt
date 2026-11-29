@@ -299,7 +299,7 @@ class MainActivity:Activity() {
         header.getChildAt(0).nextFocusDownId=desktop.id
         desktopButton=desktop;desktopConnectionChanged();desktop.requestFocus()
     }
-    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);if(intent.getBooleanExtra("from_boot",false))BootReceiver.markArrived(this);if(intent.getBooleanExtra("pointer_setup",false)){requestGlobalPointer();return};if(::home.isInitialized){if(intent.getBooleanExtra("open_live",false))openSelectedLive()else if(intent.getBooleanExtra("show_home",false)||intent.hasCategory(Intent.CATEGORY_HOME)||(intent.action==null&&intent.component?.className?.endsWith(".DesktopActivity")==true)){showHome(resetHome=screen=="home"&&android.os.SystemClock.elapsedRealtime()-homeEnteredAt>800);scheduleBootApp()}else scheduleBootApp()}}
+    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);if(intent.getBooleanExtra("from_boot",false))BootReceiver.markArrived(this);if(intent.getBooleanExtra("pointer_setup",false)){requestGlobalPointer();return};if(::home.isInitialized){if(intent.getBooleanExtra("open_live",false))openSelectedLive()else if(intent.getBooleanExtra("show_home",false)||intent.hasCategory(Intent.CATEGORY_HOME)||(intent.action==null&&intent.component?.packageName==packageName)){showHome(resetHome=screen=="home"&&android.os.SystemClock.elapsedRealtime()-homeEnteredAt>800);scheduleBootApp()}else scheduleBootApp()}}
     private fun addresses(): List<String> = ConnectionState.addresses(
         this,
         Hub.server?.port()?.takeIf { it > 0 } ?: 8888
@@ -386,6 +386,19 @@ class MainActivity:Activity() {
     fun liveUpdated(){if(screen=="liveSetup"&&Hub.live.isLoaded&&Hub.live.resumeChannel()!=null)showLive()else livePanel?.refresh()}
     fun appearanceUpdated(keepDialog:Boolean=false){if(!keepDialog)NativeUi.dialogCommand("back");home.refreshAppearance();if(screen=="control"||screen=="settings")showAppSettings(keepDialog)else root.invalidate();HomeAppearance.prewarm(this)}
     fun playChannel(id:String):Boolean{if(!Hub.live.isLoaded)return false;val channel=Hub.live.findChannel(id)?:return false;showLive(false);livePanel?.play(channel,true);return true}
+    private fun isInSettings(view:View):Boolean{var current:View?=view;while(current!=null){if(current===appsPanel)return true;current=current.parent as? View};return false}
+    private fun moveSettingsFocus(cmd:String):Boolean{
+        val panel=appsPanel?:return false
+        return NativeUi.pressKey(panel,cmd)
+    }
+    private fun ensureSettingsFocus(){
+        if(screen!="settings")return
+        val focus=currentFocus
+        if(focus!=null&&isInSettings(focus)){
+            return
+        }
+        desktopButton?.requestFocus()
+    }
     fun command(cmd:String,value:String):Boolean {
         screenSaver.input()
         BrowserActivity.active?.let{if(it.remoteCommand(cmd,value))return true}
@@ -401,7 +414,11 @@ class MainActivity:Activity() {
             return true
         }
         val code=when(cmd){"up"->KeyEvent.KEYCODE_DPAD_UP;"down"->KeyEvent.KEYCODE_DPAD_DOWN;"left"->KeyEvent.KEYCODE_DPAD_LEFT;"right"->KeyEvent.KEYCODE_DPAD_RIGHT;"ok"->KeyEvent.KEYCODE_DPAD_CENTER;else->return false}
+        if(screen=="settings")ensureSettingsFocus()
         if(screen=="home")return if(home.handleKey(code))true else NativeUi.move(root,cmd)
+        if(screen=="settings"){if(moveSettingsFocus(cmd))return true;dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,code));dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,code));return true}
+        if(NativeUi.pressKey(root,cmd))return true
+        if(Hub.adb.enabled()&&(Hub.adb.ready||Hub.adb.restore())&&Hub.adb.command(cmd))return true
         dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,code));dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,code));return true
     }
     private fun requestGlobalPointer(){
@@ -505,11 +522,12 @@ class MainActivity:Activity() {
         if(event.action==KeyEvent.ACTION_DOWN&&screen=="home"&&event.keyCode==KeyEvent.KEYCODE_SETTINGS){showAppSettings();return true}
         if(event.action==KeyEvent.ACTION_DOWN&&screen=="home"&&event.keyCode==KeyEvent.KEYCODE_MENU){showAppSettings();return true}
         if(event.action==KeyEvent.ACTION_DOWN&&screen=="live"&&livePanel?.handleKey(event.keyCode)==true)return true
-        return super.dispatchKeyEvent(event)
+        val result=super.dispatchKeyEvent(event)
+        return result
     }
     private fun exitOne(){DesktopTakeover.cancel(this);DesktopGuardService.allowStockLauncher();runCatching{startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))};if(Build.VERSION.SDK_INT>=21)finishAndRemoveTask()else finish()}
     private fun showExitDialog(){NativeUi.show(AlertDialog.Builder(this).setMessage("退出One？").setPositiveButton("退出"){_,_->exitOne()}.setNegativeButton("继续使用",null))}
-    override fun onBackPressed(){when(screen){"settings","control","liveSetup"->showHome();"live"->if(livePanel?.back()!=true)showHome();else->if(!isDefaultHome()&&!DesktopTakeover.wanted(this)){
+    override fun onBackPressed(){when(screen){"settings","control","liveSetup"->showHome();"live"->if(livePanel?.back()!=true)exitOne();else->if(!isDefaultHome()&&!DesktopTakeover.wanted(this)){
         val now=System.currentTimeMillis()
         if(now-lastHomeBackMs<500){handler.removeCallbacks(homeBackExitDelay);lastHomeBackMs=0;exitOne()}
         else{lastHomeBackMs=now;handler.removeCallbacks(homeBackExitDelay);handler.postDelayed(homeBackExitDelay,500)}

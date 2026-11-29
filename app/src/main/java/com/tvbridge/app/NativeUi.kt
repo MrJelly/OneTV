@@ -302,6 +302,7 @@ object NativeUi {
     }
     fun dismissDialogs(){dialogStack.mapNotNull{it.get()}.asReversed().forEach{it.dismiss()}
     }
+    fun isDialogShowing():Boolean=dialog.get()?.isShowing==true||dialogStack.any{it.get()?.isShowing==true}
     fun dialogCommand(cmd:String):Boolean? {
         val value=dialog.get()?.takeIf{it.isShowing}?:return null
         if(cmd=="back"){value.dismiss();return true}
@@ -314,14 +315,38 @@ object NativeUi {
             return alert?.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()==true
         }
         val code=when(cmd){"up"->19;"down"->20;"left"->21;"right"->22;"ok"->23;else->return null}
+        val decor=value.window?.decorView
+        if(decor!=null&&pressKey(decor,cmd))return true
         value.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,code));value.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,code));return true
     }
-    fun move(root:View,cmd:String):Boolean {
-        val current=root.findFocus()
-        if(cmd=="ok")return current?.performClick()==true
+    fun pressKey(root:View,cmd:String):Boolean{
+        if(cmd=="ok")return root.findFocus()?.performClick()==true
         val direction=when(cmd){"up"->View.FOCUS_UP;"down"->View.FOCUS_DOWN;"left"->View.FOCUS_LEFT;"right"->View.FOCUS_RIGHT;else->return false}
-        val next=current?.focusSearch(direction)?:root.getFocusables(View.FOCUS_FORWARD).firstOrNull{it.isShown}
-        return next?.requestFocusFromTouch()==true
+        val current=root.findFocus()?:return false
+        var node:View?=current
+        while(node!=null){
+            val list=node as? android.widget.ListView
+            if(list!=null){
+                if(cmd!="up"&&cmd!="down")return false
+                val count=list.adapter?.count?:0
+                if(count<=0)return false
+                if(!list.hasFocus())list.requestFocusFromTouch()
+                val selected=list.selectedItemPosition
+                if(cmd=="up"&&selected==0)return false
+                if(cmd=="down"&&selected>=count-1)return false
+                val next=when(cmd){"up"->if(selected<0)count-1 else selected-1;else->if(selected<0)0 else selected+1}
+                list.setSelection(next)
+                return true
+            }
+            node=node.parent as? View
+        }
+        val next=current.focusSearch(direction)?:return false
+        return next.requestFocusFromTouch()==true
+    }
+    fun move(root:View,cmd:String):Boolean {
+        if(pressKey(root,cmd))return true
+        val next=root.getFocusables(View.FOCUS_FORWARD).firstOrNull{it.isShown}?:return false
+        return next.requestFocusFromTouch()==true
     }
 }
 

@@ -66,6 +66,9 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     private val rail=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL}
     private val overlay=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL}
     private val fullTitle=TextView(context)
+    private val clock=TextView(context)
+    private val timeFormat=java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault())
+    private val clockTick=object:Runnable{override fun run(){if(released)return;clock.text=timeFormat.format(java.util.Date());ui.postDelayed(this,60000-System.currentTimeMillis()%60000)}}
     private val controls=LinearLayout(context).apply{gravity=Gravity.CENTER}
     private var lastControlTag:String?=null
     private var favoriteAction:Button?=null
@@ -212,7 +215,8 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         drawerBody.addView(column,LinearLayout.LayoutParams(dp(96),-1).apply{marginEnd=dp(8)})
         setupList(drawerList);drawerBody.addView(drawerList,LinearLayout.LayoutParams(0,-1,1f))
         drawer.addView(drawerBody,LinearLayout.LayoutParams(-1,0,1f))
-        addView(fullTitle,LayoutParams(-1,-2,Gravity.TOP))
+        addView(fullTitle,LayoutParams(-1,-2,Gravity.TOP).apply{marginEnd=dp(120)})
+        NativeUi.textSize(clock,24f);clock.setTextColor(Color.WHITE);clock.setPadding(dp(12),dp(6),dp(12),dp(6));clock.background=GlassUi.surface(clock,GlassUi.CHIP_RADIUS,video=true,dark=true,dense=true,border=false);addView(clock,LayoutParams(-2,-2,Gravity.TOP or Gravity.END).apply{topMargin=dp(10);marginEnd=dp(12)});ui.post(clockTick)
         addView(overlay,LayoutParams(-1,-2,Gravity.BOTTOM))
         addView(drawer,LayoutParams(dp(368),-1,Gravity.START))
         if(touchDevice)playerView.setOnClickListener{touchVideo()}

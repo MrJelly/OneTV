@@ -26,8 +26,8 @@ android {
         applicationId 'com.tvbridge.app'
         minSdk 19
         targetSdk 35
-        versionCode 82
-        versionName '1.9'
+        versionCode 83
+        versionName '1.10'
 
         resConfigs "zh", "en"
 

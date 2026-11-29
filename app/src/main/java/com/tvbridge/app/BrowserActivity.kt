@@ -20,6 +20,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -395,10 +396,17 @@ class BrowserActivity : Activity() {
             setSupportMultipleWindows(false)
         }
         setAgent()
+        web.setDownloadListener { url, _, _, mimeType, _ ->
+            val clean = url.lowercase().substringBefore('?').substringBefore('#')
+            if (mimeType == "application/pdf" || clean.endsWith(".pdf")) NativeUi.notice(this, "该文件为 PDF，浏览器无法直接打开")
+            else NativeUi.notice(this, "该链接为下载文件，浏览器无法直接打开")
+        }
         web.webViewClient = object : WebViewClient() {
+            private var pageErrorShown = false
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 if (view === webInstance && ::homepage.isInitialized && homepage.visibility != View.VISIBLE) {
                     pageEpoch++
+                    pageErrorShown = false
                     pageTools.onNavigation()
                     cancelPageScale()
                     cancelAutoFullscreen()
@@ -413,11 +421,43 @@ class BrowserActivity : Activity() {
             }
 
             @android.annotation.TargetApi(21)
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                request.url.scheme !in listOf("http", "https")
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if(request.url.scheme in listOf("http","https","about","data","javascript","blob","file"))return false
+                return openExternalLink(request.url.toString())
+            }
 
-            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
-                Uri.parse(url).scheme !in listOf("http", "https")
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+                if(Uri.parse(url).scheme in listOf("http","https","about","data","javascript","blob","file"))return false
+                return openExternalLink(url)
+            }
+
+            private fun openExternalLink(url: String): Boolean {
+                val intent=if(url.startsWith("intent://"))runCatching{Intent.parseUri(url,Intent.URI_INTENT_SCHEME)}.getOrNull() else Intent(Intent.ACTION_VIEW,Uri.parse(url))
+                if(intent==null){NativeUi.notice(this@BrowserActivity,"无法打开此链接");return true}
+                val ok=runCatching{this@BrowserActivity.packageManager.resolveActivity(intent,0)?.activityInfo?.exported==true}.getOrDefault(false)&&runCatching{this@BrowserActivity.startActivity(intent);true}.getOrDefault(false)
+                if(!ok)NativeUi.notice(this@BrowserActivity,"无法打开此链接")
+                return true
+            }
+
+            @android.annotation.TargetApi(23)
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if(view===webInstance&&request.isForMainFrame){pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页加载失败")}
+            }
+
+            @Suppress("DEPRECATION")
+            override fun onReceivedError(view: WebView, errorCode: Int, description: String?, failingUrl: String?) {
+                if(view===webInstance&&failingUrl==view.url){pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页加载失败")}
+            }
+
+            @android.annotation.TargetApi(23)
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                if(view===webInstance&&request.isForMainFrame){pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页加载失败（HTTP ${errorResponse.statusCode}）")}
+            }
+
+            override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+                handler.cancel()
+                if(view===webInstance){pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页证书有问题，无法打开")}
+            }
 
             @android.annotation.TargetApi(21)
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -470,6 +510,13 @@ class BrowserActivity : Activity() {
                     view.evaluateJavascript(VIEWPORT_ZOOM_JS, null)
                     if (view.url == url) schedulePageScale()
                     if (view.url == url) scheduleAutoFullscreen()
+                }
+                if (view === webInstance && !pageErrorShown) {
+                    val clean = url.lowercase().substringBefore('?').substringBefore('#')
+                    val ext = clean.substringAfterLast('.', "")
+                    if (ext in listOf("pdf", "apk", "zip", "rar", "7z", "exe", "dmg", "iso")) {
+                        NativeUi.notice(this@BrowserActivity, if (ext == "pdf") "该页面为 PDF 文件，浏览器无法直接打开" else "浏览器无法直接打开该文件")
+                    }
                 }
             }
 

@@ -25,6 +25,7 @@ class LauncherApps(context:Context){
         return Entry(component,"原桌面","",stamp)
     }
     fun catalogReady():Boolean=synchronized(catalogs){catalogs.containsKey(context.packageManager)}
+    fun catalogEmpty():Boolean=synchronized(catalogs){catalogs[context.packageManager]?.isEmpty()==true}
     fun installed():List<Entry> = synchronized(scanLock){
         val pm=context.packageManager
         val generation=synchronized(catalogs){
@@ -37,8 +38,10 @@ class LauncherApps(context:Context){
             for(result in matches){
                 val info=result.activityInfo?:continue
                 if(info.packageName==context.packageName||!info.exported||!info.enabled||found.containsKey(info.packageName))continue
-                val stamp=try{pm.getPackageInfo(info.packageName,0).lastUpdateTime}catch(_:PackageManager.NameNotFoundException){0L}
-                found[info.packageName]=Entry(ComponentName(info.packageName,info.name),result.loadLabel(pm).toString(),category,stamp)
+                runCatching{
+                    val stamp=try{pm.getPackageInfo(info.packageName,0).lastUpdateTime}catch(_:PackageManager.NameNotFoundException){0L}
+                    found[info.packageName]=Entry(ComponentName(info.packageName,info.name),result.loadLabel(pm).toString(),category,stamp)
+                }
             }
         }
         for((component,fallbackLabel) in listOf(
@@ -49,10 +52,12 @@ class LauncherApps(context:Context){
             ComponentName("com.sony.dtv.searchapp","com.ktcp.aiagent.xwability.activity.VoipHomeActivity") to "小微畅聊"
         )){
             if(component.packageName in found)continue
-            runCatching{pm.getActivityInfo(component,0)}.getOrNull()?.takeIf{it.exported&&it.enabled&&it.applicationInfo.enabled}?.let{info->
-                val label=info.loadLabel(pm).toString().takeIf{it.isNotBlank()&&it!=component.packageName}?:fallbackLabel?:component.packageName
-                val stamp=try{pm.getPackageInfo(component.packageName,0).lastUpdateTime}catch(_:PackageManager.NameNotFoundException){0L}
-                found[component.packageName]=Entry(component,label,category="",updated=stamp)
+            runCatching{
+                pm.getActivityInfo(component,0).takeIf{it.exported&&it.enabled&&it.applicationInfo.enabled}?.let{info->
+                    val label=info.loadLabel(pm).toString().takeIf{it.isNotBlank()&&it!=component.packageName}?:fallbackLabel?:component.packageName
+                    val stamp=try{pm.getPackageInfo(component.packageName,0).lastUpdateTime}catch(_:PackageManager.NameNotFoundException){0L}
+                    found[component.packageName]=Entry(component,label,category="",updated=stamp)
+                }
             }
         }
         found.values.sortedBy{it.label.lowercase()}.also{entries->synchronized(catalogs){if(generation==catalogGeneration)catalogs[pm]=entries}}

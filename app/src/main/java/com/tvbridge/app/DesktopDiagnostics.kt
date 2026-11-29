@@ -25,6 +25,7 @@ internal object DesktopDiagnostics {
         line("HOME 默认解析", resolved(android.content.pm.PackageManager.MATCH_DEFAULT_ONLY))
         line("HOME 宽松解析", resolved(0))
         line("HOME 候选", runCatching { context.packageManager.queryIntentActivities(home, 0).joinToString { "${it.activityInfo.packageName}/${it.activityInfo.name}" } }.getOrNull())
+        if(DesktopPolicy.volumeFilterUnsafe(context))line("固件桌面（酷开）",DesktopPolicy.coocaaHome(context)?.let{"${it.packageName}/${it.className}"})
         line("接管已启用", DesktopTakeover.wanted(context))
         line("守护已授权", DesktopTakeover.enabled(context))
         line("守护已连接", DesktopGuardService.connected)

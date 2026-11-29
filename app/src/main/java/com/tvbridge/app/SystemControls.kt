@@ -31,6 +31,21 @@ object SystemControls {
     }
     private val fengOsPanel=ComponentName("cn.formovie.fengos.settings","cn.formovie.fengos.settings.ui.activity.MainActivity")
     private fun fengOsSettings(context:Context)=Intent(Intent.ACTION_MAIN).setComponent(fengOsPanel).takeIf{resolves(context,it)}
+    private val xiaomiSettingsComponent=ComponentName("com.xiaomi.mitv.settings","com.xiaomi.mitv.settings.entry.MainActivity")
+    private fun xiaomiSettingsPopup(context:Context):Boolean{
+        val intent=Intent("com.xiaomi.intent.action.show.globalsetting").setPackage("com.xiaomi.mitv.settings")
+        val receiver=runCatching{context.packageManager.queryBroadcastReceivers(intent,0)}.getOrDefault(emptyList())
+            .mapNotNull{it.activityInfo}.firstOrNull{it.exported&&it.enabled&&it.applicationInfo.enabled&&(it.permission.isNullOrEmpty()||context.checkCallingOrSelfPermission(it.permission)==PackageManager.PERMISSION_GRANTED)}
+        if(receiver==null)return false
+        intent.component=ComponentName(receiver.packageName,receiver.name)
+        return runCatching{context.sendBroadcast(intent)}.isSuccess
+    }
+    private fun tclMs901Settings(context:Context):Intent?{
+        val main=ComponentName("com.tcl.mstar.settings","com.tcl.mstar.settings.TclSettings")
+        val net=ComponentName("com.tcl.mstar.settings","com.tcl.mstar.settings.NetworkSettingsActivity")
+        val both=listOf(main,net).all{runCatching{context.packageManager.getActivityInfo(it,0)}.getOrNull()?.let{a->a.exported&&a.enabled}==true}
+        return if(both)Intent(Intent.ACTION_MAIN).setComponent(main)else null
+    }
 
     fun networkIntents(context:Context):List<Intent> {
         val wired=network(context)=="有线网络"
@@ -48,14 +63,26 @@ object SystemControls {
         ).filter{it.component==ChanghongSettings.component||resolves(context,it)}.distinctBy{context.packageManager.resolveActivity(it,0)?.activityInfo?.let{a->a.packageName+"/"+a.name}}
     }
     private fun resolves(context:Context,intent:Intent)=runCatching{context.packageManager.resolveActivity(intent,0)?.activityInfo?.exported==true}.getOrDefault(false)
+    private val xgimiSettingsService=ComponentName("com.android.newsettings","com.xgimi.newsettings.SettingService")
+    private val konkaSettingsService=ComponentName("com.konka.tvsettings","com.konka.service.SettingService")
+    private fun serviceAvailable(context:Context,component:ComponentName)=runCatching{
+        val info=context.packageManager.resolveService(Intent().setComponent(component),0)?.serviceInfo
+        info!=null&&info.exported&&info.enabled&&info.applicationInfo.enabled&&(info.permission.isNullOrEmpty()||context.checkCallingOrSelfPermission(info.permission)==PackageManager.PERMISSION_GRANTED)
+    }.getOrDefault(false)
     private val specialOpeners=listOf<(Context,Intent)->Boolean>(
         {context,intent->runCatching{HisenseInputAdapter.open(context,intent)}.getOrDefault(false)},
         {context,intent->intent.component==ChanghongSettings.component&&ChanghongSettings.open(context,intent)},
-        {context,intent->HisenseInputAdapter.openLegacy(context,intent)}
+        {context,intent->HisenseInputAdapter.openLegacy(context,intent)},
+        {context,intent->val component=intent.component;(component==xgimiSettingsService||component==konkaSettingsService)&&serviceAvailable(context,component)&&runCatching{context.startService(intent)}.getOrNull()!=null}
     )
     fun open(context:Context,options:List<Intent>,reportFailure:Boolean=true):Boolean {
         for(opener in specialOpeners)for(intent in options)if(opener(context,intent))return true
-        for(intent in options)if(resolves(context,intent))try{context.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));return true}catch(_:RuntimeException){}
+        for(intent in options)if(resolves(context,intent))try{
+            val start=Intent(intent)
+            val target=context.packageManager.resolveActivity(intent,0)?.activityInfo
+            if(!(context is Activity&&target?.packageName=="com.android.tv.settings"&&target.name=="com.android.tv.settings.MainSettings"))start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(start);return true
+        }catch(_:RuntimeException){}
         if(reportFailure)NativeUi.notice(context,"系统未提供此入口");return false
     }
     fun sources(context:Context):List<Input> {
@@ -239,9 +266,30 @@ object SystemControls {
                 override fun onViewDetachedFromWindow(v:android.view.View){AppThreads.main.removeCallbacks(settle);runCatching{activity.unregisterReceiver(receiver)}}
             })
         }
-        row("系统设置","settings"){open(activity,listOfNotNull(Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.stv.globalsetting","com.stv.globalsetting.activity.SettingActivity")),fengOsSettings(activity),ChanghongSettings.intent(activity),Intent(Settings.ACTION_SETTINGS),
-            Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.konka.systemsetting","com.konka.systemsetting.MainActivity")),
-            Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.konka.tvsettings","com.konka.settingcenter.settings.view.MainSettingsActivity"))))}
+        row("系统设置","settings"){
+            if(!xiaomiSettingsPopup(activity))open(activity,listOfNotNull(
+                fengOsSettings(activity),ChanghongSettings.intent(activity),
+                Intent("com.xiaomi.mitv.settings.SETTINGS").setComponent(xiaomiSettingsComponent),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.haier.tv.menusetting","com.haier.tv.menusetting.RootActivity")),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.konka.tvsettings","com.konka.settingcenter.settings.view.MainSettingsActivity")),
+                Intent(Settings.ACTION_SETTINGS).setComponent(ComponentName("com.android.tv.settings","com.hisense.systemsettings.MainActivity")),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.stv.globalsetting","com.stv.globalsetting.activity.SettingActivity")),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.stv.t2.globalsetting","com.stv.t2.globalsetting.GlobalSettingActivity")),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.skyworthdigital.settings","com.skyworthdigital.settings.activity.MainActivity")),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.baofengtv.settings","com.baofengtv.settings.MainActivity")),
+                Intent(Settings.ACTION_SETTINGS),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.konka.systemsetting","com.konka.systemsetting.MainActivity")),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.android.settings","com.asu.settings.TvMainActivity")),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.tcl.settings","com.tcl.settings.ui.MainActivity")),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.tcl.settings","com.tcl.settings.MainActivity")),
+                tclMs901Settings(activity),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.pptv.setting","com.pptv.setting.root.SettingsActivity")),
+                Intent(Intent.ACTION_VIEW,android.net.Uri.parse("Settings://com.xgimi.misckey.main/mainPage")),
+                Intent(Intent.ACTION_VIEW,android.net.Uri.parse("tvsetting://com.huawei.homevision.settings/main")),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.helios.setting","com.helios.activity.StartActivity")),
+                Intent("com.xgimi.settings.SETTINGS").setComponent(xgimiSettingsService).putExtra("data","Settings://com.xgimi.misckey.main/mainPage").putExtra("packageName","com.xgimi.misckey").putExtra("unlocked",false),
+                Intent("com.konka.settings.action.SETTING_MAIN_VIEW").setComponent(konkaSettingsService)))
+        }
         return body
     }
     @android.annotation.TargetApi(21)

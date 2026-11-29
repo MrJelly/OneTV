@@ -195,13 +195,14 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         })
     }
 
-    fun refreshApps(){
-        if(!launcherApps.catalogReady()){
+    fun refreshApps(reacquireEmpty:Boolean=true){
+        if(!launcherApps.catalogReady()||(reacquireEmpty&&launcherApps.catalogEmpty())){
             if(!catalogRefreshPending){
                 catalogRefreshPending=true
+                if(launcherApps.catalogReady())LauncherApps.invalidate(context)
                 AppThreads.onIo{
-                    launcherApps.installed()
-                    mainHandler.post{catalogRefreshPending=false;refreshApps();if(findFocus()==null)focusFirst()}
+                    runCatching{launcherApps.installed()}
+                    mainHandler.post{catalogRefreshPending=false;refreshApps(false);if(findFocus()==null)focusFirst()}
                 }
             }
             return

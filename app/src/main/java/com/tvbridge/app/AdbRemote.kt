@@ -32,9 +32,15 @@ class AdbRemote(context:Context){
         }
         else KeyPairGenerator.getInstance("RSA").apply{initialize(2048)}.generateKeyPair().also{privateFile.writeBytes(it.private.encoded);publicFile.writeBytes(it.public.encoded)}
     }
+    private val adbLock=Any()
+    private var adbSocket:Socket?=null
+    private var adbInput:DataInputStream?=null
+    private var adbOutput:OutputStream?=null
+    private var adbPort=-1
+    private var adbLocalId=1
     fun enabled()=prefs.getBoolean("enabled",false)
     fun port()=prefs.getInt("port",5555)
-    fun disconnect(){prefs.edit().putBoolean("enabled",false).apply();ready=false;message="已关闭 ADB 系统遥控"}
+    fun disconnect(){prefs.edit().putBoolean("enabled",false).apply();ready=false;synchronized(adbLock){closeAdb()};message="已关闭 ADB 系统遥控"}
     fun restore():Boolean {
         if(!enabled())return false
         if(ready)return true
@@ -73,6 +79,16 @@ class AdbRemote(context:Context){
             runCatching{
                 for(op in listOf("APP_AUTO_START","APP_ASSOC_START","AUTO_START","ASSOC_START","REQUEST_INSTALL_PACKAGES"))shell("appops set $pkg $op allow",port(),false)
                 if(android.os.Build.VERSION.SDK_INT>=33)shell("appops set $pkg ACCESS_RESTRICTED_SETTINGS allow",port(),false)
+            }
+            if(DesktopPolicy.volumeFilterUnsafe(appContext)&&runCatching{shell("service list",port(),false).contains("skyresource")}.getOrDefault(false)){
+                runCatching{
+                    shell("service call skyresource 5 s16 $pkg i32 0 i32 1",port(),false)
+                    shell("service call skyresource 5 s16 $pkg i32 1 i32 2",port(),false)
+                }
+                report["厂商自启/后台放行"]=runCatching{
+                    val mine=shell("dumpsys skyresource app_strategy",port(),false).lineSequence().filter{it.contains(pkg)}.joinToString(" ")
+                    mine.contains("autoallow:1")&&mine.contains("backstrate:2")
+                }.getOrDefault(false)
             }
             if(DesktopPolicy.stockHomeMustRemainDefault(appContext)){
                 runCatching{shell("appops set $pkg ${DesktopPolicy.MIUI_BACKGROUND_START_OP} allow",port(),false)}
@@ -223,11 +239,17 @@ class AdbRemote(context:Context){
             shell("pm install -r -S ${file.length()}",port(),false,120000,file).trim().endsWith("Success")
         }catch(_:Exception){false}
     }
-    private fun shell(command:String,port:Int,authorize:Boolean,timeout:Int=5000,payload:File?=null):String {
-        val budget=if(payload!=null)timeout else if(authorize)60000 else 30000
-        val deadline=SystemClock.elapsedRealtime()+budget
-        Socket().use{socket->
-            socket.connect(InetSocketAddress("127.0.0.1",port),2500);socket.soTimeout=if(authorize)30000 else timeout
+    private fun closeAdb(){
+        runCatching{adbSocket?.close()}
+        adbSocket=null;adbInput=null;adbOutput=null;adbPort=-1
+    }
+    private fun ensureAdb(port:Int,authorize:Boolean,deadline:Long,timeout:Int){
+        if(adbSocket!=null&&adbPort==port&&adbInput!=null&&adbOutput!=null)return
+        closeAdb()
+        val socket=Socket()
+        try{
+            socket.connect(InetSocketAddress("127.0.0.1",port),2500)
+            socket.soTimeout=if(authorize)30000 else timeout
             val input=DataInputStream(BufferedInputStream(socket.getInputStream()));val output=socket.getOutputStream()
             fun readPacket():AdbWire.Packet{
                 val remaining=deadline-SystemClock.elapsedRealtime()
@@ -244,21 +266,40 @@ class AdbRemote(context:Context){
                 else->error("设备未返回 ADB 协议")
             }}}
             check(connected){"未获授权，请在投影仪确认后重试"}
-            AdbWire.write(output,"OPEN",1,0,("shell:$command\u0000").toByteArray());val text=ByteArrayOutputStream();var remote=0
-            val upload=payload?.inputStream()
+            adbSocket=socket;adbInput=input;adbOutput=output;adbPort=port
+        }catch(e:Exception){runCatching{socket.close()};throw e}
+    }
+    private fun shell(command:String,port:Int,authorize:Boolean,timeout:Int=5000,payload:File?=null):String {
+        val budget=if(payload!=null)timeout else if(authorize)60000 else 30000
+        val deadline=SystemClock.elapsedRealtime()+budget
+        synchronized(adbLock){
             try{
-                val buffer=ByteArray(4096)
-                repeat(if(payload==null)64 else (payload.length()/4096+1024).coerceAtMost(300000).toInt()){
-                    val packet=readPacket()
-                    when(packet.command){
-                        "OKAY"->{remote=packet.arg0;if(upload!=null){val count=upload.read(buffer);if(count>0)AdbWire.write(output,"WRTE",1,remote,buffer.copyOf(count))}}
-                        "WRTE"->{remote=packet.arg0;check(text.size()+packet.data.size<=65536){"ADB 响应过大"};text.write(packet.data);AdbWire.write(output,"OKAY",1,remote)}
-                        "CLSE"->{AdbWire.write(output,"CLSE",1,packet.arg0);return text.toString("UTF-8")}
-                        else->error("ADB 命令连接中断")
-                    }
+                ensureAdb(port,authorize,deadline,timeout)
+                val socket=adbSocket!!;val input=adbInput!!;val output=adbOutput!!
+                val localId=adbLocalId++
+                if(adbLocalId>0x3fffffff)adbLocalId=1
+                fun readPacket():AdbWire.Packet{
+                    val remaining=deadline-SystemClock.elapsedRealtime()
+                    if(remaining<=0)throw SocketTimeoutException("ADB 命令总超时")
+                    socket.soTimeout=minOf(remaining,if(authorize)30000L else timeout.toLong()).coerceAtLeast(1000).toInt()
+                    return AdbWire.read(input)
                 }
-            }finally{upload?.close()}
-            error("ADB 响应超出限制")
+                AdbWire.write(output,"OPEN",localId,0,("shell:$command\u0000").toByteArray());val text=ByteArrayOutputStream();var remote=0
+                val upload=payload?.inputStream()
+                try{
+                    val buffer=ByteArray(4096)
+                    repeat(if(payload==null)64 else (payload.length()/4096+1024).coerceAtMost(300000).toInt()){
+                        val packet=readPacket()
+                        when(packet.command){
+                            "OKAY"->{remote=packet.arg0;if(upload!=null){val count=upload.read(buffer);if(count>0)AdbWire.write(output,"WRTE",localId,remote,buffer.copyOf(count))}}
+                            "WRTE"->{remote=packet.arg0;check(text.size()+packet.data.size<=65536){"ADB 响应过大"};text.write(packet.data);AdbWire.write(output,"OKAY",localId,remote)}
+                            "CLSE"->{AdbWire.write(output,"CLSE",localId,packet.arg0);return text.toString("UTF-8")}
+                            else->error("ADB 命令连接中断")
+                        }
+                    }
+                }finally{upload?.close()}
+                error("ADB 响应超出限制")
+            }catch(e:Exception){closeAdb();throw e}
         }
     }
 }

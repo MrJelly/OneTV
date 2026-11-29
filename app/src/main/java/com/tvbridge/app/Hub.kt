@@ -203,7 +203,7 @@ object Hub {
                         BrowserActivity.active?.remoteCommand(cmd,value)==true->true
                         cmd=="home"&&a?.returnToOneHome()==true->true
                         cmd=="home"&&a?.visible==true->{a.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME));true}
-                        a?.visible==true&&cmd !in setOf("home","recents","power")->a.command(cmd,value)
+                        a?.visible==true&&(a.hasWindowFocus()||NativeUi.isDialogShowing())&&cmd !in setOf("home","recents","power")->a.command(cmd,value)
                         else->false
                     }
                 }catch(_:Exception){result=false}finally{done.countDown()}}

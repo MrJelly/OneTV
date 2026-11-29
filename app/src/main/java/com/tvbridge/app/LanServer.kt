@@ -47,12 +47,15 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
         val files=directory.listFiles{f->f.isFile&&!f.name.endsWith(".part")}.orEmpty().sortedBy{it.lastModified()}
         var total=files.sumOf{it.length()}
         var count=files.size
+        var deleted=0
+        var deletedBytes=0L
         for(file in files){
             if(total<=2L*1024*1024*1024&&count<=200)break
             if(now-file.lastModified()<7L*24*60*60*1000)continue
             val size=file.length()
-            if(file.delete()){total-=size;count--;android.util.Log.i("LanServer","清理 received：已删 ${file.name}（${size} 字节）")}
+            if(file.delete()){total-=size;count--;deleted++;deletedBytes+=size}
         }
+        if(deleted>0)android.util.Log.i("LanServer","清理 received：已删 $deleted 个文件（$deletedBytes 字节）")
     }
     private fun saveSessions(){
         val temp=File(sessionFile.parentFile,"paired-sessions.tmp")
