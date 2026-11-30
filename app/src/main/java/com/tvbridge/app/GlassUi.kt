@@ -134,7 +134,7 @@ object GlassUi {
             if(synchronized(this){wallpaperPending.add(key)}){
                 val app=context.applicationContext
                 val host=WeakReference(root)
-                AppThreads.onIo{
+                AppThreads.onIo(onRejected={synchronized(this){wallpaperPending.remove(key)}}){
                     val result=runCatching{buildWallpaper(app,w,h,point[0],point[1])}.getOrNull()
                     AppThreads.main.post{
                         synchronized(this){wallpaperPending.remove(key)}
@@ -200,6 +200,12 @@ object GlassUi {
 
     fun invalidateScene() {
         synchronized(this) { sceneFrostCache = null; sceneCaptureGen++ }
+        clearMaterialSamples()
+    }
+
+    private fun clearMaterialSamples(){
+        val clear={synchronized(sceneMaterials){sceneMaterials.toList()}.forEach{it.clearSample()}}
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())clear() else AppThreads.main.post{clear()}
     }
 
     @Synchronized
@@ -211,6 +217,7 @@ object GlassUi {
         cachedWallpaperFrost = null
         wallpaperFrost = null
         frostKey = ""
+        clearMaterialSamples()
         if (!sceneCaptureRunning) {
             sceneBitmap = null
             scenePx = null
@@ -241,7 +248,7 @@ object GlassUi {
             root.getLocationOnScreen(point)
             if(android.os.Build.VERSION.SDK_INT>=26){
                 val window=activity(context)!!.window
-                AppThreads.onIo{
+                AppThreads.onIo(onRejected={synchronized(this){sceneCaptureRunning=false}}){
                     try{
                         android.view.PixelCopy.request(window,bitmap,{result->
                             if(result==android.view.PixelCopy.SUCCESS)blurSceneCapture(bitmap,w,h,point,gen)
@@ -264,7 +271,7 @@ object GlassUi {
     private fun blurSceneCapture(bitmap:Bitmap,w:Int,h:Int,point:IntArray,gen:Int){
         val bw=bitmap.width;val bh=bitmap.height
         try {
-            AppThreads.io.execute {
+            AppThreads.onIo(onRejected={synchronized(this){sceneCaptureRunning=false}}) {
                 val frost = try {
                     val px=scenePx?.takeIf{it.size==bw*bh}?:IntArray(bw*bh).also{scenePx=it}
                     bitmap.getPixels(px,0,bw,0,0,bw,bh)
@@ -317,7 +324,7 @@ object GlassUi {
         val rootW=decor.width.coerceAtLeast(1);val rootH=decor.height.coerceAtLeast(1)
         val origin=IntArray(2);decor.getLocationOnScreen(origin)
         val app=detail.context.applicationContext
-        AppThreads.io.execute {
+        AppThreads.onIo {
             val frost=runCatching{
             val wallpaper=HomeAppearance.backdrop(app,320,(rootH*320f/rootW).toInt().coerceAtLeast(1),HomeAppearance.dark(app))
             val bitmap=Bitmap.createBitmap(bw,bh,Bitmap.Config.ARGB_8888)
@@ -331,7 +338,7 @@ object GlassUi {
             val out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
             out.setPixels(px, 0, bw, 0, 0, bw, bh)
             Frost(out, w, h, loc[0], loc[1])
-            }.getOrNull()?:return@execute
+            }.getOrNull()?:return@onIo
             AppThreads.main.post {
                 if(detail.isAttachedToWindow&&detailKey(detail)==key){
                     synchronized(this@GlassUi) { detailFrostCache = frost; detailFrostKey = key }
@@ -516,6 +523,7 @@ object GlassUi {
     ) : Drawable() {
         private var sampled: Bitmap? = null
         private var sampledShader: BitmapShader? = null
+        fun clearSample(){sampled=null;sampledShader=null;paint.shader=null;invalidateSelf()}
         private val placement = Matrix()
         private val target = WeakReference(view)
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)

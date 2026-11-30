@@ -163,9 +163,12 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         }
     }
     private var current:LiveChannel?=null
-    private var retries=0
+    private val recovery=PlaybackRetryBudget()
     private var readySince=0L
-    private var lastErrorAt=0L
+    private val stablePlayback=Runnable{
+        if(!released&&!paused&&readySince>0&&SystemClock.elapsedRealtime()-readySince>=10_000&&nativePlayer?.playbackState==Player.STATE_READY)recovery.reset()
+    }
+    private fun playbackReady(){readySince=SystemClock.elapsedRealtime();ui.removeCallbacks(stablePlayback);ui.postDelayed(stablePlayback,10_000)}
     private var line=0
     private var category=""
     private var favoritesOnly=false
@@ -186,7 +189,9 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         if(released||paused||current==null)return
         if(player.playbackState==Player.STATE_READY){
             if(renderedEpoch==playbackEpoch||!player.currentTracks.containsType(C.TRACK_TYPE_VIDEO))return
-            lastFailure="视频首帧超时";recover(lastFailure);return
+            lastFailure="视频首帧超时"
+            if(attempts.softwareFallback(NativePlayback.softwareAvailable(),2))startLine()else recover(lastFailure)
+            return
         }
         val now=SystemClock.elapsedRealtime()
         if(PlaybackAttempts.waitForMedia(now-bufferingAt,now-mediaProgressAt))ui.postDelayed(this,5000)
@@ -243,7 +248,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
                             return
                         }
                         if(renderedEpoch==playbackEpoch||!player.currentTracks.containsType(C.TRACK_TYPE_VIDEO)){
-                            readySince=SystemClock.elapsedRealtime();hideCover();refreshTitle("正在播放")
+                            playbackReady();hideCover();refreshTitle("正在播放")
                         }else{readySince=0;refreshTitle("等待视频首帧");if(!paused)ui.postDelayed(timeout,20000)}
                     }
                     Player.STATE_BUFFERING->{readySince=0;bufferingAt=SystemClock.elapsedRealtime();showCover("${current?.name.orEmpty()}\n正在缓冲",true);refreshTitle("正在缓冲");if(!paused)ui.postDelayed(timeout,20000)}
@@ -253,7 +258,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
             override fun onPlayerError(error:PlaybackException){if(boundPlayer!==nativePlayer||error!==player.playerError)return;if(BuildConfig.DEBUG)android.util.Log.e("TVBridgePlayer",error.errorCodeName,error);if(!released&&!paused)handlePlaybackError(error)}
         })
         player.addAnalyticsListener(object:AnalyticsListener{
-            override fun onRenderedFirstFrame(eventTime:AnalyticsListener.EventTime,output:Any,renderTimeMs:Long){if(boundPlayer===nativePlayer&&(eventTime.mediaPeriodId==null||eventTime.mediaPeriodId==eventTime.currentMediaPeriodId)){renderedEpoch=playbackEpoch;readySince=SystemClock.elapsedRealtime();if(player.playbackState==Player.STATE_READY)ui.removeCallbacks(timeout);hideCover();refreshTitle("正在播放");routes.rendered(line);PlaybackDiagnostics.update("firstFrameMs",SystemClock.elapsedRealtime()-openedAt);player.videoFormat?.let{PlaybackDiagnostics.update("width",it.width);PlaybackDiagnostics.update("height",it.height)}}}
+            override fun onRenderedFirstFrame(eventTime:AnalyticsListener.EventTime,output:Any,renderTimeMs:Long){if(boundPlayer===nativePlayer&&(eventTime.mediaPeriodId==null||eventTime.mediaPeriodId==eventTime.currentMediaPeriodId)){renderedEpoch=playbackEpoch;playbackReady();if(player.playbackState==Player.STATE_READY)ui.removeCallbacks(timeout);hideCover();refreshTitle("正在播放");routes.rendered(line);PlaybackDiagnostics.update("firstFrameMs",SystemClock.elapsedRealtime()-openedAt);player.videoFormat?.let{PlaybackDiagnostics.update("width",it.width);PlaybackDiagnostics.update("height",it.height)}}}
             override fun onVideoDecoderInitialized(eventTime:AnalyticsListener.EventTime,decoderName:String,initializedTimestampMs:Long,initializationDurationMs:Long){PlaybackDiagnostics.update("decoder",decoderName)}
             override fun onAudioDecoderInitialized(eventTime:AnalyticsListener.EventTime,decoderName:String,initializedTimestampMs:Long,initializationDurationMs:Long){PlaybackDiagnostics.update("audioDecoder",decoderName)}
             override fun onDroppedVideoFrames(eventTime:AnalyticsListener.EventTime,droppedFrames:Int,elapsedMs:Long){PlaybackDiagnostics.update("lastDroppedFrames",droppedFrames);PlaybackDiagnostics.update("droppedIntervalMs",elapsedMs)}
@@ -450,6 +455,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         }
     }
     private fun recordLoad(load:LoadEventInfo,data:MediaLoadData,error:IOException?){
+        attempts.observeMime(load.responseHeaders.entries.firstOrNull{it.key.equals("Content-Type",true)}?.value?.firstOrNull())
         if(error==null&&data.dataType==C.DATA_TYPE_MEDIA&&load.bytesLoaded>0)mediaProgressAt=SystemClock.elapsedRealtime()
         val http=generateSequence<Throwable>(error){it.cause}.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         val phase=when(data.dataType){C.DATA_TYPE_MANIFEST->"manifest";C.DATA_TYPE_MEDIA->"segment";else->"other"}
@@ -475,7 +481,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     }
     private fun setupList(view:AbsListView,channelClicks:Boolean=true){if(android.os.Build.VERSION.SDK_INT>=26)view.defaultFocusHighlightEnabled=false;view.isVerticalScrollBarEnabled=false;view.setSelector(if(channelClicks)android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) else liveFocusBackground());view.isFocusable=true;view.isFocusableInTouchMode=true
         view.setOnFocusChangeListener{_,focused->
-            if(focused)for(i in 0 until view.childCount){val row=view.getChildAt(i);row.isSelected=view.firstVisiblePosition+i==view.selectedItemPosition;(row as? ViewGroup)?.findViewWithTag<TextView>("name")?.setTextColor(liveFocusColors())}
+            if(focused)for(i in 0 until view.childCount){val row=view.getChildAt(i);row.isSelected=view.firstVisiblePosition+i==view.selectedItemPosition}
         }
         view.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
             override fun onNothingSelected(parent:AdapterView<*>?){}
@@ -514,7 +520,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         if(source.url=="local")return
         if(System.currentTimeMillis()-source.updated<12*3600_000L)return
         val before=source.channels
-        AppThreads.onIo{
+        AppThreads.onIo(onRejected={autoRefreshTried.set(false)}){
             if(repo.subscribe(source.url)&&!released){
                 val after=repo.sourceList().firstOrNull{it.url==source.url}?.channels
                 if(after!=null&&after!=before)ui.post{if(!released)refresh()}
@@ -522,9 +528,10 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         }
     }
     fun play(channel:LiveChannel,full:Boolean=false){
-        if(current?.id==channel.id&&current?.streams==channel.streams){if(full)closePanels();if(player.playbackState==Player.STATE_IDLE||player.playerError!=null){routes.manual();retries=0;lastFailure="";resetAttempt();startLine()};return}
+        ui.removeCallbacks(commitChannel);pendingChannel=null
+        if(current?.id==channel.id&&current?.streams==channel.streams){if(full)closePanels();if(player.playbackState==Player.STATE_IDLE||player.playerError!=null){routes.manual();recovery.reset();lastFailure="";resetAttempt();startLine()};return}
         if((current?.id=="cast")!=(channel.id=="cast"))buildControls(channel.id=="cast")
-        cancelRecovery();repo.rememberChannel(channel.id);current=channel;line=routes.begin(channel);retries=0;lastFailure="";resetAttempt();paused=false;drawer.visibility=View.GONE
+        cancelRecovery();repo.rememberChannel(channel.id);current=channel;line=routes.begin(channel);recovery.reset();lastFailure="";resetAttempt();paused=false;drawer.visibility=View.GONE
         if(full)closePanels()
         startLine();drawerList.invalidateViews()
     }
@@ -532,9 +539,11 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         val channel=current?:return;val url=channel.streams.getOrNull(line)?:return
         cancelRecovery();playbackEpoch++
         openedAt=SystemClock.elapsedRealtime()
+        readySince=0
+        ui.removeCallbacks(stablePlayback)
         bufferingAt=openedAt;mediaProgressAt=openedAt
         multicastFor(if(paused)null else url)
-        PlaybackDiagnostics.start(channel.name,url,line)
+        PlaybackDiagnostics.start(channel.name,url.substringBefore('|'),line)
         if(BuildConfig.DEBUG)android.util.Log.i("TVBridgeMetrics","open channel=${channel.name} line=$line host=${android.net.Uri.parse(url).host}")
         ui.removeCallbacks(timeout);refreshTitle("连接中");showCover("${channel.name}\n正在连接",true)
         playerView.visibility=View.VISIBLE
@@ -550,18 +559,15 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
             failLine()
         }
     }
-    private fun maybeResetRetries(){val now=SystemClock.elapsedRealtime();if((readySince>0&&now-readySince>=10_000)||(lastErrorAt>0&&now-lastErrorAt>=60_000)){retries=0}}
     private fun recover(reason:String){
         if(released||paused||current==null)return
-        maybeResetRetries();lastErrorAt=SystemClock.elapsedRealtime()
-        if(BuildConfig.DEBUG)android.util.Log.w("TVBridgePlayer","$reason; line=$line retry=$retries")
+        if(BuildConfig.DEBUG)android.util.Log.w("TVBridgePlayer","$reason; line=$line retry=${recovery.used}")
         cancelRecovery()
-        if(retries<2){retries++;showCover("${current?.name.orEmpty()}\n正在重新连接",true);refreshTitle("重新连接 $retries/2");ui.removeCallbacks(timeout);val epoch=playbackEpoch;pendingRetry=Runnable{pendingRetry=null;if(!released&&!paused&&epoch==playbackEpoch)startLine()}.also{ui.postDelayed(it,1200)}}else{retries=0;failLine()}
+        if(recovery.retry(SystemClock.elapsedRealtime(),readySince)){showCover("${current?.name.orEmpty()}\n正在重新连接",true);refreshTitle("重新连接 ${recovery.used}/2");ui.removeCallbacks(timeout);val epoch=playbackEpoch;pendingRetry=Runnable{pendingRetry=null;if(!released&&!paused&&epoch==playbackEpoch)startLine()}.also{ui.postDelayed(it,1200)}}else failLine()
     }
     private fun cancelRecovery(){pendingRetry?.let{ui.removeCallbacks(it)};pendingRetry=null}
     private fun handlePlaybackError(error:PlaybackException){
         if(current==null)return
-        maybeResetRetries();lastErrorAt=SystemClock.elapsedRealtime()
         PlaybackDiagnostics.update("error",error.errorCodeName)
         val http=generateSequence<Throwable>(error){it.cause}.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
         when(error.errorCode){
@@ -583,19 +589,24 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         cancelRecovery()
         if(allowFormatFallback&&attempts.nextFormat()){startLine();return}
         val next=routes.next(line)
-        if(next!=null){line=next;retries=0;resetAttempt();startLine()}else{multicastFor(null);nativePlayer?.stop();updateAwake();val reason=lastFailure.ifBlank{"播放失败，请切换线路"};refreshTitle(reason);showCover(reason,false);fullTitle.visibility=View.VISIBLE}
+        if(next!=null){line=next;recovery.reset();resetAttempt();startLine()}else{multicastFor(null);nativePlayer?.stop();updateAwake();val reason=lastFailure.ifBlank{"播放失败，请切换线路"};refreshTitle(reason);showCover(reason,false);fullTitle.visibility=View.VISIBLE}
     }
     private fun refreshTitle(state:String=""){favoriteAction?.text=if(current?.let{repo.favorite(it.id)}==true)"已收藏"else "收藏";lineAction?.text="切换线路";val channel=current;val text=channel?.let{it.name+(if(it.id=="cast")""else " · 线路 ${line+1}/${it.streams.size}")+(if(repo.favorite(it.id))" · 已收藏" else "")+(if(state.isNotEmpty())" · $state" else "")}?:"直播";fullTitle.text=text}
-    private fun nextLine(){val channel=current?:return;if(channel.streams.isEmpty())return;routes.manual();line=(line+1)%channel.streams.size;retries=0;lastFailure="";resetAttempt();startLine()}
-    private fun stepChannel(step:Int){
+    private fun nextLine(){val channel=current?:return;if(channel.streams.isEmpty())return;routes.manual();line=(line+1)%channel.streams.size;recovery.reset();lastFailure="";resetAttempt();startLine()}
+    private var pendingChannel:LiveChannel?=null
+    private val commitChannel=Runnable{val channel=pendingChannel;pendingChannel=null;if(channel!=null&&!released&&!paused)play(channel,true)}
+    private fun stepChannel(step:Int,defer:Boolean=false){
         val now=SystemClock.uptimeMillis()
         if(now-lastChannelStep<180)return
         lastChannelStep=now
         val items=shown.ifEmpty{all}
         if(items.isEmpty())return
-        val index=items.indexOfFirst{it.id==current?.id}
+        val index=items.indexOfFirst{it.id==(pendingChannel?:current)?.id}
         val next=(index+step)%items.size
-        play(items[if(next<0)next+items.size else next],true)
+        val channel=items[if(next<0)next+items.size else next]
+        ui.removeCallbacks(commitChannel)
+        if(defer){pendingChannel=channel;fullTitle.text="选择频道 · ${channel.name}";fullTitle.visibility=View.VISIBLE;ui.postDelayed(commitChannel,350)}
+        else{pendingChannel=null;play(channel,true)}
     }
     private var lastChannelStep=Long.MIN_VALUE/2
     private fun sources(){
@@ -627,9 +638,15 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         if(number!=null&&number in 1..channels.size){drawer.visibility=View.GONE;hideControls();play(channels[number-1],true)}
         else if(number!=null)NativeUi.notice(context,"频道不存在")
     }
-    fun handleKey(code:Int):Boolean {
+    val hasRemotePopup get()=groupPopup?.isShowing==true
+    fun selectSourceChannel(){
+        refresh()
+        repo.allChannels().firstOrNull()?.let{play(it,true)}
+    }
+    fun handleKey(code:Int,repeatCount:Int=0):Boolean {
         val digit=when(code){in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9->code-KeyEvent.KEYCODE_0;in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9->code-KeyEvent.KEYCODE_NUMPAD_0;else->-1}
         if(digit>=0&&groupPopup?.isShowing!=true){
+            if(repeatCount>0)return true
             channelDigits=(channelDigits+digit).takeLast(4);ui.removeCallbacks(selectNumber)
             NativeUi.notice(context,"频道 "+channelDigits);ui.postDelayed(selectNumber,850);return true
         }
@@ -670,8 +687,8 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
                 when(code){KeyEvent.KEYCODE_DPAD_LEFT->command("videoBack","");KeyEvent.KEYCODE_DPAD_RIGHT->command("videoForward","");else->showControls(true)};return true
             }
             when(code){
-                KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_LEFT->stepChannel(-1)
-                KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_DPAD_RIGHT->stepChannel(1)
+                KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_LEFT->stepChannel(-1,repeatCount>0)
+                KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_DPAD_RIGHT->stepChannel(1,repeatCount>0)
                 else->showControls(true)
             }
             return true
@@ -690,7 +707,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     }
     fun command(cmd:String,value:String):Boolean{if(released)return false;return when(cmd){"videoToggle"->{if(player.playWhenReady)player.pause()else player.play();true};"videoPause"->{player.pause();true};"videoBack"->{player.seekTo((player.currentPosition-10000).coerceAtLeast(0));true};"videoForward"->{player.seekTo(player.currentPosition+10000);true};"videoFull"->{showControls();true};"liveNext"->{stepChannel(1);true};"livePrev"->{stepChannel(-1);true};"liveLine"->{nextLine();true};"liveFull"->{showDrawer();true};"volumeUp","volumeDown"->{(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).adjustStreamVolume(AudioManager.STREAM_MUSIC,if(cmd=="volumeUp")AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,AudioManager.FLAG_SHOW_UI);true};else->false}}
     private fun updateAwake(){keepScreenOn=!released&&!paused&&nativePlayer?.let{it.isPlaying||(it.playWhenReady&&it.playbackState==Player.STATE_BUFFERING)}==true}
-    fun pause(){ui.removeCallbacks(selectNumber);channelDigits="";multicastFor(null);resumePlayback=nativePlayer?.playWhenReady==true;paused=true;cancelRecovery();nativePlayer?.pause();updateAwake();ui.removeCallbacks(timeout);ui.removeCallbacks(hide)}
+    fun pause(){readySince=0;ui.removeCallbacks(stablePlayback);ui.removeCallbacks(commitChannel);pendingChannel=null;ui.removeCallbacks(selectNumber);channelDigits="";multicastFor(null);resumePlayback=nativePlayer?.playWhenReady==true;paused=true;cancelRecovery();nativePlayer?.pause();updateAwake();ui.removeCallbacks(timeout);ui.removeCallbacks(hide)}
     fun releaseInBackground(){
         if(released||!paused)return
         parkedPosition=if(current?.id=="cast")nativePlayer?.currentPosition?:parkedPosition else 0L

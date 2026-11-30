@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -95,6 +96,10 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     private val collapseDip=382f
     private val pitchY get()=tileHeight/scale+108f
     private val plateView=View(context)
+    fun appMenuBounds():Rect?{
+        if(plateView.width<=0||plateView.height<=0||plateView.alpha<=0.01f)return null
+        return Rect().takeIf{plateView.getGlobalVisibleRect(it)}
+    }
     private var scrollY=0f
     private var scrollTarget=0f
     private var scrollVel=0f
@@ -200,7 +205,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             if(!catalogRefreshPending){
                 catalogRefreshPending=true
                 if(launcherApps.catalogReady())LauncherApps.invalidate(context)
-                AppThreads.onIo{
+                AppThreads.onIo(onRejected={catalogRefreshPending=false}){
                     runCatching{launcherApps.installed()}
                     mainHandler.post{catalogRefreshPending=false;refreshApps(false);if(findFocus()==null)focusFirst()}
                 }
@@ -237,7 +242,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                     mainHandler.post{fresh.forEach{applyTileTint(it)}}
                 }
                 fresh.forEach{entry->
-                    AppThreads.onIo{
+                    AppThreads.onIo(onRejected={artInFlight.remove(entry.component.flattenToString())}){
                         runCatching{launcherApps.squareIcon(entry)}
                         mainHandler.post{
                             artInFlight.remove(entry.component.flattenToString())
@@ -307,7 +312,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                     tile.role="app";tile.tag=stockHomeId
                     val old=oldTiles[stockHomeId]
                     tile.banner=if(launcherApps.squareCached(entry))try{launcherApps.squareIcon(entry)}catch(_:Exception){null} else old?.banner
-                    if(tile.banner==null)tile.icon=old?.icon?:try{launcherApps.icon(entry)}catch(_:Exception){null}
+                    if(tile.banner==null)tile.icon=old?.icon?:runCatching{launcherApps.icon(entry)}.getOrNull()
                     tile.placeholderTint=launcherApps.tileTint(entry)
                     tile.setOnClickListener{rememberedFocus=tileKey(tile);if(!placeMovingTile(tile))openStockHome()}
                     tile.setOnLongClickListener{appMenu.openerDownTime=appMenu.heldConfirmDownTime;appMenu.show(tile);true}
@@ -320,7 +325,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             tile.role="app";tile.tag=entry
             val old=oldTiles[id]
             tile.banner=if(launcherApps.squareCached(entry))try{launcherApps.squareIcon(entry)}catch(_:Exception){null} else old?.banner
-            if(tile.banner==null)tile.icon=old?.icon?:try{launcherApps.icon(entry)}catch(_:Exception){null}
+            if(tile.banner==null)tile.icon=old?.icon?:runCatching{launcherApps.icon(entry)}.getOrNull()
             tile.placeholderTint=launcherApps.tileTint(entry)
             tile.setOnClickListener{rememberedFocus=tileKey(tile);if(!placeMovingTile(tile)&&!launcherApps.launch(entry))NativeUi.notice(context,"应用已移除或无法打开")}
             tile.setOnLongClickListener{appMenu.openerDownTime=appMenu.heldConfirmDownTime;appMenu.show(tile);true}

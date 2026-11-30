@@ -22,6 +22,7 @@ open class BootReceiver : BroadcastReceiver() {
         val prefs=app.getSharedPreferences("startup",Context.MODE_PRIVATE)
         val wake = intent.action == "com.dangbei.action.STR_BOOT_COMPLETED"
         if(wake){
+            BootOpen.armWake(app)
             DesktopTakeover.resumeAfterStandby(app)
             if(!DesktopTakeover.returnsAfterStandby(app)){
                 DesktopTakeover.recover(app)
@@ -29,7 +30,7 @@ open class BootReceiver : BroadcastReceiver() {
             }
         }
         if(intent.action==Intent.ACTION_MY_PACKAGE_REPLACED){
-            val updatedSelf=InstallHandoff.consumeAfterSelfUpdate(app)
+            val updatedSelf=InstallHandoff.pendingAfterSelfUpdate(app)
             DesktopTakeover.recover(app)
             if(updatedSelf&&DesktopTakeover.wanted(app)&&Hub.activity?.visible!=true){
                 runCatching{app.startActivity(Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("show_home",true))}

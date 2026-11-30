@@ -38,11 +38,12 @@ object PlaylistParser {
         return true
     }
     fun streamUrl(value:String):String?=try {
-        val uri=URI(value.trim())
+        val request=StreamRequest.parse(value.trim())
+        val uri=URI(request.url)
         val scheme=uri.scheme?.lowercase(Locale.ROOT)
-        if(scheme !in listOf("http","https","rtsp","udp") || uri.host.isNullOrEmpty() || (uri.userInfo!=null&&scheme!="rtsp"&&!(scheme=="udp"&&uri.userInfo.isEmpty())) || (scheme=="udp"&&uri.port !in 1..65535)) null else uri.toASCIIString().let{if(scheme=="udp")it.replaceFirst(Regex("(?i)^udp://@"),"udp://")else it}
+        if(scheme !in listOf("http","https","rtsp","udp") || uri.host.isNullOrEmpty() || (uri.userInfo!=null&&scheme!="rtsp"&&!(scheme=="udp"&&uri.userInfo.isEmpty())) || (scheme=="udp"&&uri.port !in 1..65535)) null else uri.toASCIIString().let{if(scheme=="udp")it.replaceFirst(Regex("(?i)^udp://@"),"udp://")else it}.let{request.copy(url=it).encoded()}
     }catch(_:Exception){null}
-    fun httpUrl(value:String):String?=streamUrl(value)?.takeIf{URI(it).scheme.lowercase(Locale.ROOT) in listOf("http","https")}
+    fun httpUrl(value:String):String?=streamUrl(value)?.takeIf{'|' !in it&&URI(it).scheme.lowercase(Locale.ROOT) in listOf("http","https")}
     fun playlistAddress(value:String):String? {
         val url=httpUrl(value)?:return null
         val uri=URI(url)
@@ -50,6 +51,11 @@ object PlaylistParser {
         else url
     }
     fun digest(text:String)=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).take(12).joinToString(""){"%02x".format(it)}
+    fun digest(input:java.io.InputStream):String{
+        val digest=MessageDigest.getInstance("SHA-256");val bytes=ByteArray(65536)
+        while(true){val n=input.read(bytes);if(n<0)break;digest.update(bytes,0,n)}
+        return digest.digest().take(12).joinToString(""){"%02x".format(it)}
+    }
     @JvmStatic fun parse(input:String,scope:String="local",baseUrl:String?=streamUrl(scope)):List<LiveChannel> {
         require(fitsUtf8Limit(input,MAX_BYTES)){"节目单超过 20 MB，请使用精简版订阅。"}
         val text=input.removePrefix("\uFEFF").trim()
@@ -58,7 +64,7 @@ object PlaylistParser {
         fun add(nameValue:String,groupValue:String,urls:List<String>,keyValue:String=nameValue) {
             val streams=urls.mapNotNull {value->
                 val clean=value.trim().replace(streamDecoration,"")
-                streamUrl(clean)?:if(baseUrl!=null)try{streamUrl(URI(baseUrl).resolve(clean).toString())}catch(_:Exception){null}else null
+                streamUrl(clean)?:if(baseUrl!=null)try{val request=StreamRequest.parse(clean);streamUrl(request.copy(url=URI(baseUrl).resolve(request.url).toString()).encoded())}catch(_:Exception){null}else null
             }.distinct().take(100)
             if(streams.isEmpty())return
             val group=groupValue.trim().take(60).ifEmpty{"未分组"}
@@ -95,17 +101,23 @@ object PlaylistParser {
                 entries.values.forEach{add(it.first,"未分组",it.second)}
             }
             text.contains("#EXTINF:")->{
-                var name="";var group="未分组";var key=""
+                var name="";var group="未分组";var key="";val headers=linkedMapOf<String,String>()
                 text.lineSequence().forEach {raw->val line=raw.trim()
                     if(line.startsWith("#EXTINF:")){
+                        headers.clear()
                         val comma=infComma.find(line)?.range?.first
                             ?: line.lastIndexOf(',').takeIf{it>=0}
                         name=if(comma!=null)line.substring(comma+1).trim() else ""
                         group=groupTitle.find(line)?.groupValues?.get(1)?:"未分组"
                         key=(tvgId.find(line)?.groupValues?.get(1)?:name).replace(qualitySuffix,"")
                         if(key.matches(numericId))key=name
+                    }else if(line.startsWith("#EXTVLCOPT:")){
+                        val option=line.substringAfter(':').substringBefore('=').lowercase(Locale.ROOT)
+                        val header=when(option){"http-user-agent"->"User-Agent";"http-referrer","http-referer"->"Referer";"http-origin"->"Origin";else->null}
+                        if(header!=null)headers[header]=line.substringAfter('=',"")
                     }else if(line.isNotEmpty()&&!line.startsWith("#")){
-                        if(name.isNotEmpty())add(name,group,listOf(line),key)
+                        val stream=if(headers.isEmpty())line else runCatching{val request=StreamRequest.parse(line);request.copy(headers=headers+request.headers).encoded()}.getOrDefault(line)
+                        if(name.isNotEmpty())add(name,group,listOf(stream),key)
                         name="";group="未分组";key=""
                     }
                 }

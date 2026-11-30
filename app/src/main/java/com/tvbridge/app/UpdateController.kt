@@ -22,7 +22,7 @@ class UpdateController(private val activity:Activity,private val installer:ApkIn
         val work=GithubUpdates.Request();request=work
         val waiting=NativeUi.show(AlertDialog.Builder(activity).setTitle("检查更新").setMessage("正在检查更新，自动选择可用线路…").setNegativeButton("取消"){_,_->work.cancel();if(request===work)request=null});dialog=waiting
         waiting.setOnCancelListener{work.cancel();if(request===work)request=null}
-        AppThreads.onIo{
+        AppThreads.onIo(onRejected={work.cancel();if(request===work)request=null;waiting.dismiss();NativeUi.notice(activity,"任务繁忙，请稍后重试")}){
             var release:GithubUpdates.Release?=null
             val error=try{release=work.latest();null}catch(e:Exception){reason(e)}
             activity.runOnUiThread{
@@ -47,7 +47,7 @@ class UpdateController(private val activity:Activity,private val installer:ApkIn
         val bar=ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply{max=100}
         row.addView(label);row.addView(bar,LinearLayout.LayoutParams(-1,(12*NativeUi.scale(activity)).toInt().coerceAtLeast(4)))
         val waiting=NativeUi.show(AlertDialog.Builder(activity).setTitle("更新 One").setView(row).setNegativeButton("取消"){_,_->work.cancel();if(request===work)request=null});dialog=waiting;waiting.setOnCancelListener{work.cancel();if(request===work)request=null}
-        AppThreads.onIo{
+        AppThreads.onIo(onRejected={work.cancel();if(request===work)request=null;waiting.dismiss();NativeUi.notice(activity,"任务繁忙，请稍后重试")}){
             var file:java.io.File?=null
             val error=try{file=work.download(activity.applicationContext,release){percent->activity.runOnUiThread{if(waiting.isShowing){bar.progress=percent;label.text="下载中 · $percent%"}}};null}catch(e:Exception){reason(e)}
             activity.runOnUiThread{

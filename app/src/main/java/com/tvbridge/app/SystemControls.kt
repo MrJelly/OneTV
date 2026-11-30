@@ -102,7 +102,7 @@ object SystemControls {
         body.addView(loading,android.widget.FrameLayout.LayoutParams(-1,if(inSettings)0 else -2,Gravity.CENTER))
         val dialog=NativeUi.show(AlertDialog.Builder(activity).setTitle("信号源").setView(body).setNegativeButton("关闭",null),fillDetailWith=if(inSettings)list else null)
         if(inSettings)loading.layoutParams=loading.layoutParams.apply{height=-2}
-        AppThreads.onIo{val inputs=sources(activity.applicationContext);activity.runOnUiThread{
+        AppThreads.onIo(onRejected={dialog.dismiss();NativeUi.notice(activity,"任务繁忙，请稍后重试")}){val inputs=sources(activity.applicationContext);activity.runOnUiThread{
             if(!dialog.isShowing||activity.isFinishing||activity.isDestroyed)return@runOnUiThread
             if(inputs.isEmpty()){dialog.dismiss();inputPanel(activity);return@runOnUiThread}
             loading.visibility=android.view.View.GONE;list.visibility=android.view.View.VISIBLE

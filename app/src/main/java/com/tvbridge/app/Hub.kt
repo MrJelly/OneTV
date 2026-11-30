@@ -8,7 +8,7 @@ import java.util.concurrent.*
 
 object Hub {
     private val artworkCache=object:android.util.LruCache<String,ByteArray>(8*1024*1024){override fun sizeOf(key:String,value:ByteArray)=value.size}
-    fun trimMemory(){artworkCache.evictAll()}
+    fun trimMemory(){artworkCache.evictAll();if(::live.isInitialized)live.trimMemory()}
     @Volatile private var activityRef: java.lang.ref.WeakReference<MainActivity>? = null
     var activity: MainActivity?
         get() = activityRef?.get()
@@ -19,7 +19,18 @@ object Hub {
     @JvmField var error=""
     @Volatile private var textMessage="请先选中电视输入框，并连接系统遥控"
     private val main=Handler(Looper.getMainLooper())
-    @Synchronized fun start(context:Context){
+    private val repositoriesLock=Any()
+    fun prepare(context:Context)=synchronized(repositoriesLock){
+        val app=context.applicationContext
+        if(!::live.isInitialized)live=LiveRepository(app)
+        if(!::adb.isInitialized)adb=AdbRemote(app)
+    }
+    fun start(context:Context,onReady:()->Unit={}){
+        val app=context.applicationContext
+        prepare(app)
+        AppThreads.onBoot{startBlocking(app);main.post{onReady()}}
+    }
+    @Synchronized private fun startBlocking(context:Context){
         try{LegacyTls.install(context)}catch(_:Throwable){}
         if(server!=null)return
         val app=context.applicationContext
@@ -74,10 +85,10 @@ object Hub {
             if(known==version)return ""
             return JSONObject().put("version",version).put("apps",arr).put("folders",folders).put("artworkVersion",artVersion).put("columns",columns).toString()
         }
-        if(!::live.isInitialized)live=LiveRepository(app)
-        if(!::adb.isInitialized)adb=AdbRemote(app)
         try{
             server=LanServer(app.filesDir,app.assets.open("remote.html"),onFatal={dead->synchronized(this){if(server===dead)server=null}}){cmd,value->
+                BootRemotePromptState.input()
+                if(cmd!="back")main.post{activity?.remoteInputReceived()}
                 if (cmd == "browserSearchEngine") {
                     val ok = BrowserStores(app).settings.setEngine(value)
                     if (ok) main.post { BrowserActivity.active?.onBrowserSettingsChanged() }
@@ -165,7 +176,7 @@ object Hub {
                 }
                 if(cmd in setOf("liveImport","liveSubscribe","liveSource","liveFavorite","liveRemove","liveDirect")){
                     val ok=when(cmd){"liveImport"->live.importText(value);"liveSubscribe"->live.subscribe(value);"liveSource"->{live.selectSource(value);true};"liveFavorite"->{live.toggleFavorite(value);true};"liveRemove"->{live.removeSource(value);true};else->{val item=JSONObject(value);live.addDirect(item.optString("name"),item.optString("url"))}}
-                    main.post{activity?.liveUpdated()};return@LanServer ok
+                    main.post{activity?.liveUpdated(cmd=="liveSource")};return@LanServer ok
                 }
                 val done=CountDownLatch(1);var result=false
                 main.post{try{
@@ -203,7 +214,7 @@ object Hub {
                         BrowserActivity.active?.remoteCommand(cmd,value)==true->true
                         cmd=="home"&&a?.returnToOneHome()==true->true
                         cmd=="home"&&a?.visible==true->{a.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME));true}
-                        a?.visible==true&&(a.hasWindowFocus()||NativeUi.isDialogShowing())&&cmd !in setOf("home","recents","power")->a.command(cmd,value)
+                        a?.visible==true&&(a.hasWindowFocus()||NativeUi.isDialogShowing()||a.hasRemotePopup())&&cmd !in setOf("home","recents","power")->a.command(cmd,value)
                         else->false
                     }
                 }catch(_:Exception){result=false}finally{done.countDown()}}
@@ -220,9 +231,9 @@ object Hub {
                 false
             }.also{s->
                 s.capabilities{JSONObject().put("browserSettings",BrowserStores(app).settings.snapshot()).put("browser",JSONObject(BrowserActivity.active?.remotePlaybackState()?:"{}").apply{if(!has("history"))put("history",BrowserStores(app).history.toJson())}).put("appearance",if(HomeAppearance.dark(app))"dark"else "light").put("systemRemote",adb.ready).put("adbEnabled",adb.enabled()).put("adbReady",adb.ready).put("adbMessage",adb.message).put("engineNeeded",false).put("engineInstalled",true).put("pointerReady",GlobalPointer.enabled&&adb.ready).put("overlayAllowed",GlobalPointer.permitted(app)).put("foreground",activity?.visible==true||BrowserActivity.active!=null).put("version",app.packageManager.getPackageInfo(app.packageName,0).versionName).put("bootEnabled",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getBoolean("boot",false)).put("bootState",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getString("boot_status","unknown")).toString()}
-                s.liveData{live.snapshot(it)};s.appsData{appsSnapshot(it)};s.appArtwork{appArtwork(it)};s.liveMessage{live.lastMessage};s.playbackData{PlaybackDiagnostics.snapshot()};s.textMessage{textMessage};s.start()
+                s.liveImport{live.importReader(it)};s.liveData{live.snapshot(it)};s.appsData{appsSnapshot(it)};s.appArtwork{appArtwork(it)};s.liveMessage{live.lastMessage};s.playbackData{PlaybackDiagnostics.snapshot()};s.textMessage{textMessage};s.start()
             };error=""
         }catch(e:Exception){error=e.message.orEmpty();server=null}
     }
-    @Synchronized fun stop(){main.post{GlobalPointer.hide()};server?.close();server=null}
+    fun stop(){main.post{GlobalPointer.hide()};AppThreads.onBoot{synchronized(this){server?.close();server=null}}}
 }

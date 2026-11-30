@@ -30,6 +30,8 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     @Volatile private var lastAction="等待手机连接"
     private var capabilities=TextSource{"{}"}
     private var liveData:(String)->String={"{}"}
+    private var playlistImport:((Reader)->Boolean)?=null
+    fun liveImport(value:(Reader)->Boolean){playlistImport=value}
     private var appArtwork:(String)->ByteArray?={null}
     fun appArtwork(value:(String)->ByteArray?){appArtwork=value}
     private var appsData:(String)->String={"{}"}
@@ -177,8 +179,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                 reply(out, 411, "Content-Length required", keepAlive = false)
                 return false
             }
-            val clientClose = headers["connection"]?.lowercase(Locale.ROOT)?.contains("close") == true
-            val keepAlive = allowKeepAlive && !clientClose && first[2].equals("HTTP/1.1", ignoreCase = true)
+            val keepAlive = false
             val method = first[0]
             val path = first[1]
             val pagePath = path.substringBefore('?').substringBefore('#')
@@ -308,7 +309,9 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                         return false
                     }
                     try{
-                        val ok = commands.run(if (path.endsWith("import")) "liveImport" else "liveSubscribe", read(input, length.toInt()))
+                        val importer=playlistImport
+                        val ok = if(path.endsWith("import")&&importer!=null)importer(HttpBodies.reader(input,length.toInt()))
+                            else commands.run(if (path.endsWith("import")) "liveImport" else "liveSubscribe", read(input, length.toInt()))
                         reply(out, if (ok) 200 else 409, liveMessage.get(), keepAlive)
                     }finally{playlistImports.release()}
                     return keepAlive

@@ -1,5 +1,7 @@
 package com.tvbridge.app
 
+import android.app.Activity
+
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
@@ -45,10 +47,11 @@ object NativeUi {
     fun trailing(view:android.widget.TextView,value:String,ink:Boolean=false):Drawable {
         val unit=scale(view.context);val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{textSize=BODY_TEXT_SIZE*unit}
         val width=(paint.measureText(value)+56*unit).toInt();val height=(32*unit).toInt()
+        val arrow=AppIcons.Vector("chevron-right"){view.currentTextColor}
         return object:Drawable(){
             override fun draw(canvas:android.graphics.Canvas){
                 paint.color=if(ink)view.currentTextColor else GlassUi.muted(view.context);canvas.drawText(value,bounds.left.toFloat(),bounds.centerY()-(paint.ascent()+paint.descent())/2,paint)
-                val arrow=AppIcons.Vector("chevron-right"){view.currentTextColor};arrow.setBounds(bounds.right-(32*unit).toInt(),bounds.centerY()-(16*unit).toInt(),bounds.right,bounds.centerY()+(16*unit).toInt());arrow.draw(canvas)
+                arrow.setBounds(bounds.right-(32*unit).toInt(),bounds.centerY()-(16*unit).toInt(),bounds.right,bounds.centerY()+(16*unit).toInt());arrow.draw(canvas)
             }
             override fun setAlpha(alpha:Int){};override fun setColorFilter(filter:android.graphics.ColorFilter?){}
             @Deprecated("Legacy Drawable") override fun getOpacity()=android.graphics.PixelFormat.TRANSLUCENT
@@ -300,7 +303,13 @@ object NativeUi {
     fun registerQrBox(qrBox:android.view.View){
         if(dialogStack.mapNotNull{it.get()}.any{it.isShowing})hideQrBox(qrBox)
     }
-    fun dismissDialogs(){dialogStack.mapNotNull{it.get()}.asReversed().forEach{it.dismiss()}
+    fun dismissDialogs(owner:Activity?=null){dialogStack.mapNotNull{it.get()}.asReversed().filter{
+        if(owner==null)true else {
+            var context:android.content.Context=it.context
+            while(context is android.content.ContextWrapper&&context !is Activity){val base=context.baseContext;if(base===context)break;context=base}
+            context===owner
+        }
+    }.forEach{it.dismiss()}
     }
     fun isDialogShowing():Boolean=dialog.get()?.isShowing==true||dialogStack.any{it.get()?.isShowing==true}
     fun dialogCommand(cmd:String):Boolean? {

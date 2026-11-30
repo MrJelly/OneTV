@@ -55,6 +55,13 @@ internal class BrowserPageTools(private val activity: Activity, private val host
         fun pageRow(label: String, run: () -> Unit) = BrowserDropdown.Row(label) { if (!host.valid()) NativeUi.notice(activity, "请先打开网页") else run() }
         rows += pageRow("适配屏幕宽度") { host.fitPage() }
         rows += pageRow("原始比例") { host.originalScale() }
+        if(host.valid())rows += BrowserDropdown.Row("网站兼容",value=if(stores.settings.siteCompatibility(host.page.url.orEmpty()))"开" else "关"){
+            if(host.valid()){
+                val page=host.page;val url=page.url.orEmpty()
+                stores.settings.setSiteCompatibility(url,!stores.settings.siteCompatibility(url))
+                host.settingsChanged();page.reload()
+            }
+        }
         rows += BrowserDropdown.Row("桌面网页", value = if (host.desktopMode()) "开" else "关") { host.setDesktopMode(!host.desktopMode()) }
         rows += BrowserDropdown.Row("自动全屏", value = if (stores.settings.autoFullscreen()) "开" else "关") { stores.settings.setAutoFullscreen(!stores.settings.autoFullscreen()); host.settingsChanged() }
         rows += BrowserDropdown.Row("搜索引擎", value = BrowserNavigation.engines[stores.settings.engine()] + " ›") {

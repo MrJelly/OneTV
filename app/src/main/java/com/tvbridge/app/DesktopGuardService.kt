@@ -112,9 +112,12 @@ class DesktopGuardService:AccessibilityService(){
     private var bootStockHolding=false
     private var bootStockShown=false
     private var bootStockMs=0
+    private var bootStockUntil=0L
     private val endBootStockHold=Runnable{
         if(!bootStockHolding)return@Runnable
         bootStockHolding=false
+        if(allowStockUntil==bootStockUntil)allowStockUntil=0L
+        bootStockUntil=0L
         inspectFront()
     }
     private var windowCount=0L
@@ -127,6 +130,7 @@ class DesktopGuardService:AccessibilityService(){
     }
     private fun chooserThenHome(){
         chooserHomeAt=SystemClock.uptimeMillis()
+        ownHomeAt=chooserHomeAt
         performGlobalAction(GLOBAL_ACTION_HOME)
     }
     private var unlockPending=false
@@ -155,6 +159,7 @@ class DesktopGuardService:AccessibilityService(){
     private val bootChecks=listOf(1500L,4000L,12000L,25000L,45000L).associateWith{Runnable{inspectFront(woke=true)}}
     private var screenOff=false
     private var dreaming=false
+    private var dreamRevision=0L
     private var activeCacheAt=0L
     private var activeCache=false
     private fun active():Boolean{
@@ -162,7 +167,7 @@ class DesktopGuardService:AccessibilityService(){
         val now=SystemClock.uptimeMillis()
         if(now-activeCacheAt<1000)return activeCache
         activeCacheAt=now
-        activeCache=DesktopTakeover.wanted(this)&&!InstallHandoff.active(this)&&DesktopTakeover.screenReady(this)
+        activeCache=DesktopTakeover.wanted(this)&&(!InstallHandoff.active(this)||InstallHandoff.pendingAfterSelfUpdate(this))&&DesktopTakeover.screenReady(this)
         return activeCache
     }
     enum class Mode { OFF, PAUSED, GUARDING }
@@ -190,7 +195,7 @@ class DesktopGuardService:AccessibilityService(){
         hasScanned=false
         DesktopTakeover.afterUnlock(this)
         restoreStockVisit()
-        if(InstallHandoff.consumeAfterSelfUpdate(this)){
+        if(InstallHandoff.pendingAfterSelfUpdate(this)){
             ui.postDelayed({if(active()&&Hub.activity?.visible!=true)launch(explicit=true)},1500)
         }
         refresh(force=true)
@@ -268,6 +273,7 @@ class DesktopGuardService:AccessibilityService(){
         if(DesktopRecovery.leftForAnApp&&SystemClock.elapsedRealtime()<180000)return
         if(current==null){
             if(oneResumed||Hub.activity?.visible==true)return
+            if(!usageAllowed()&&onePausedAt>0)return
             if(SystemClock.uptimeMillis()-lastLaunch<1500)return
             if(SystemClock.elapsedRealtime()>=180000&&DesktopRecovery.diedAwayFromHome(this))return
             if(!DesktopTakeover.revivedOften(this)&&!DesktopPolicy.startsOnSignalSource(this))launch()
@@ -335,7 +341,7 @@ class DesktopGuardService:AccessibilityService(){
     }}
     private fun recoverAfterInstaller(){
         if(!DesktopTakeover.wanted(this))return
-        if(InstallHandoff.consumeAfterSelfUpdate(this)){
+        if(InstallHandoff.pendingAfterSelfUpdate(this)){
             if(active()&&Hub.activity?.visible!=true)launch(explicit=true)
             return
         }
@@ -370,13 +376,15 @@ class DesktopGuardService:AccessibilityService(){
     private val receiver=object:BroadcastReceiver(){override fun onReceive(context:Context,intent:Intent){
         when(intent.action){
             Intent.ACTION_DREAMING_STARTED->{
+                dreamRevision++
                 dreaming=true
                 bootChecks.values.forEach{ui.removeCallbacks(it)}
                 ui.removeCallbacks(recheck);ui.removeCallbacks(wakeCheck);ui.removeCallbacks(hold);ui.removeCallbacks(afterHome);ui.removeCallbacks(watch)
                 homeDown=false;configureKeys()
             }
-            Intent.ACTION_DREAMING_STOPPED->{dreaming=false;configureKeys();ui.removeCallbacks(watch);ui.post(watch)}
+            Intent.ACTION_DREAMING_STOPPED->{dreamRevision++;dreaming=false;configureKeys();ui.removeCallbacks(watch);ui.post(watch)}
             Intent.ACTION_CLOSE_SYSTEM_DIALOGS->if(intent.getStringExtra("reason")=="homekey"&&active()&&SystemClock.uptimeMillis()-ownHomeAt>1500){
+                BootRemotePromptState.input()
                 allowStockUntil=0;allowStockFrom=null;sourceGraceUntil=0;homeAt=SystemClock.uptimeMillis();homeWindows=windowCount;DesktopRecovery.noteHomeKey(this@DesktopGuardService);automaticLaunches.clear();automaticPausedUntil=0
                 val lastLaunchBefore=lastLaunch
                 if(BrowserActivity.active!=null||Hub.activity?.visible==true||front==null||stock(front))launch(explicit=true)
@@ -436,11 +444,17 @@ class DesktopGuardService:AccessibilityService(){
     }
     override fun onServiceConnected(){
         instance=this;connected=true
+        val dreamTicket=dreamRevision
+        dreaming=true
+        AppThreads.onState{
+            val current=DreamState.current()
+            ui.post{if(connected&&dreamTicket==dreamRevision){dreaming=current?:false;activeCacheAt=0;configureKeys();if(!dreaming)settle(boot=SystemClock.elapsedRealtime()<180000)}}
+        }
         DeviceProfile.ensure(this)
         val isUnlocked=DesktopTakeover.unlocked(this)
         if(isUnlocked){
             restoreStockVisit()
-            val selfUpdated=InstallHandoff.consumeAfterSelfUpdate(this)
+            val selfUpdated=InstallHandoff.pendingAfterSelfUpdate(this)
             if(selfUpdated){
                 ui.postDelayed({if(active()&&Hub.activity?.visible!=true)launch(explicit=true)},1500)
             }
@@ -470,7 +484,8 @@ class DesktopGuardService:AccessibilityService(){
             if(bootMs>0){
                 bootStockHolding=true;bootStockShown=false;bootStockMs=bootMs
                 val hold=maxOf(20000L,bootMs.toLong())
-                allowStockUntil=SystemClock.uptimeMillis()+hold+bootMs
+                bootStockUntil=SystemClock.uptimeMillis()+hold+bootMs
+                allowStockUntil=maxOf(allowStockUntil,bootStockUntil)
                 ui.postDelayed(endBootStockHold,hold)
             }
         }
@@ -481,6 +496,7 @@ class DesktopGuardService:AccessibilityService(){
     }
     override fun onKeyEvent(event:KeyEvent):Boolean{
         keySeen=true
+        if(event.action==KeyEvent.ACTION_DOWN&&SystemClock.uptimeMillis()-ownHomeAt>1500)BootRemotePromptState.input()
         if(event.keyCode!=KeyEvent.KEYCODE_HOME||(!homeDown&&mode()!=Mode.GUARDING))return false
         if(SystemClock.uptimeMillis()-ownHomeAt<=1500)return false
         if(!homeDown&&!TakeoverPolicy.resolve(this).filterHomeWhenDefault&&DesktopTakeover.defaultHome(this)?.packageName==packageName)return false

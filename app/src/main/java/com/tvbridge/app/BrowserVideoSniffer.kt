@@ -246,7 +246,8 @@ internal class BrowserVideoSniffer {
     fun isSegmentLike(lowerPath: String): Boolean {
         val name = lowerPath.substringAfterLast('/').substringBeforeLast('.')
         if (name.isEmpty()) return false
-        if (name.all { it.isDigit() }) return true
+        if (name.all { it.isDigit() }) return !DIRECT_MEDIA_SUFFIX.containsMatchIn(lowerPath) ||
+            (name.length>1&&name.startsWith("0")&&lowerPath.split('/').any{it in setOf("dash","segments","chunks")})
         val words = name.split(SEGMENT_SPLIT).filter { it.isNotEmpty() }
         if (words.any { it in SEGMENT_WORDS || SEGMENT_PREFIX.matches(it) }) return true
         val last = words.lastOrNull() ?: return false

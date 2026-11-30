@@ -38,15 +38,17 @@ object NativePlayback {
             .build()
     }
     fun source(context:Context,url:String,attempt:PlaybackAttempts,policy:LoadErrorHandlingPolicy):MediaSource {
+        val request=StreamRequest.parse(url)
         val item=MediaItem.Builder()
-            .setUri(url)
+            .setUri(request.url)
             .apply{attempt.format.mime?.let{setMimeType(it)}}
             .setLiveConfiguration(liveConfiguration())
             .build()
         if(url.startsWith("rtsp:",true))return RtspMediaSource.Factory()
-            .setForceUseRtpTcp(attempt.rtspTcp).setTimeoutMs(8000).setUserAgent("One/0.16 AndroidTV").createMediaSource(item)
+            .setForceUseRtpTcp(attempt.rtspTcp).setTimeoutMs(8000).setUserAgent(request.headers["User-Agent"]?:"One/0.16 AndroidTV").createMediaSource(item)
         val http=DefaultHttpDataSource.Factory()
-            .setUserAgent("One/0.16 AndroidTV").setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(request.headers)
+            .setUserAgent(request.headers["User-Agent"]?:"One/0.16 AndroidTV").setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(8000).setReadTimeoutMs(30000)
         val data=DefaultDataSource.Factory(context,http)
         return DefaultMediaSourceFactory(data).setLoadErrorHandlingPolicy(policy).createMediaSource(item)

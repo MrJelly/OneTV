@@ -299,13 +299,14 @@ class LauncherApps(context:Context){
     }
     fun orderedIds():List<String> = synchronized(orderLock){
         val modules=AppModules.all.map{it.id}
-        val defaults=modules+installed().sortedWith(Defaults.defaultComparator).map{it.component.flattenToString()}+listOfNotNull(stockHomeEntry()?.let{STOCK_HOME_ID})
+        val installedEntries=installed()
+        val defaults=modules+installedEntries.sortedWith(Defaults.defaultComparator).map{it.component.flattenToString()}+listOfNotNull(stockHomeEntry()?.let{STOCK_HOME_ID})
         val valid=defaults.toSet()
         val stored=readIds(Defaults.ORDER_KEY)
         val saved=stored.orEmpty().filter{it in valid}
         val base=if(saved.none{it in modules})modules+saved else saved
         val merged=(base+defaults).distinct()
-        if(merged!=stored)writeIds(Defaults.ORDER_KEY,merged)
+        if(merged!=stored&&!(stored!=null&&installedEntries.isEmpty()))writeIds(Defaults.ORDER_KEY,merged)
         merged
     }
     fun setOrder(ids:List<String>)=synchronized(orderLock){

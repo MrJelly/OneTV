@@ -254,6 +254,13 @@ internal object BrowserDropdown {
         dotView = dot
         outsideAnchor.clear()
         outsideAt = 0L
+        fun routeKeys(view:View){
+            view.setOnKeyListener{_,key,event->
+                if(key in intArrayOf(19,20,21,22,23,66,4)){activity.dispatchKeyEvent(event);true}else false
+            }
+            if(view is ViewGroup)for(i in 0 until view.childCount)routeKeys(view.getChildAt(i))
+        }
+        routeKeys(shell)
         if (showAbove) {
             val totalH = panel.tag as Int
             popup.showAsDropDown(anchor, 0, -(totalH + anchor.height + dp(4)))

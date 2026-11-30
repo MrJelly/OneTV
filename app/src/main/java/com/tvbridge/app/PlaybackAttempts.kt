@@ -17,10 +17,11 @@ class PlaybackAttempts {
     val software get()=softwareTracks!=0
     var rtspTcp=false; private set
     private var rtsp=false
+    private var observed:Format?=null
     val format get()=candidates.getOrElse(index){Format.AUTO}
     fun reset(url:String, hintMime:String?=null){
-        val uri=try{URI(url)}catch(_:Exception){null}
-        rtsp=uri?.scheme.equals("rtsp",true);softwareTracks=0;rtspTcp=false;index=0
+        val uri=try{URI(url.substringBefore('|'))}catch(_:Exception){null}
+        rtsp=uri?.scheme.equals("rtsp",true);softwareTracks=0;rtspTcp=false;index=0;observed=null
         val path=uri?.path.orEmpty().lowercase(Locale.ROOT)
         val initial=when {
             hintMime?.substringBefore(';')?.lowercase(Locale.ROOT) in listOf("application/x-mpegurl","application/vnd.apple.mpegurl")->Format.HLS
@@ -34,7 +35,19 @@ class PlaybackAttempts {
             (listOf(initial,Format.PROGRESSIVE,Format.HLS,Format.DASH,Format.SMOOTH)).distinct()
         else listOf(Format.AUTO)
     }
-    fun nextFormat():Boolean {if(index+1>=candidates.size)return false;index++;return true}
+    fun observeMime(mime:String?){
+        observed=when(mime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)){
+            "application/vnd.apple.mpegurl","application/x-mpegurl"->Format.HLS
+            "application/dash+xml"->Format.DASH
+            else->observed
+        }
+    }
+    fun nextFormat():Boolean {
+        val hint=observed;observed=null
+        val next=if(hint!=null)candidates.indexOf(hint)else -1
+        if(next>index){candidates=candidates.toMutableList().apply{removeAt(next);add(index+1,hint!!)};index++;return true}
+        if(index+1>=candidates.size)return false;index++;return true
+    }
     fun softwareFallback(available:Boolean,tracks:Int=2):Boolean {
         val requested=tracks and 3
         if(!available||requested==0||(softwareTracks and requested)==requested)return false

@@ -21,11 +21,13 @@ class HomeConnection(private val button:View,private val invalidate:()->Unit){
         address=base;code=pin;connected=count;button.contentDescription="控制中心"+(if(count>0)"，手机已连接" else "");notice=message
         if(payload!=invite){
             payload=invite;qr=null
-            if(invite.isNotEmpty())AppThreads.onIo{
+            if(invite.isNotEmpty())AppThreads.onIo(onRejected={payload="";invalidate()}){
                 val image=try{
-                    val matrix=QRCodeWriter().encode(invite,BarcodeFormat.QR_CODE,480,480,mapOf(EncodeHintType.MARGIN to 2))
-                    val pixels=IntArray(480*480){i->if(matrix[i%480,i/480])0xff191727.toInt()else Color.WHITE}
-                    Bitmap.createBitmap(pixels,480,480,Bitmap.Config.ARGB_8888)
+                    val matrix=QRCodeWriter().encode(invite,BarcodeFormat.QR_CODE,1,1,mapOf(EncodeHintType.MARGIN to 2))
+                    val moduleScale=(480/matrix.width).coerceAtLeast(1)
+                    val size=matrix.width*moduleScale
+                    val pixels=IntArray(size*size){i->if(matrix[(i%size)/moduleScale,(i/size)/moduleScale])0xff191727.toInt()else Color.WHITE}
+                    Bitmap.createBitmap(pixels,size,size,Bitmap.Config.ARGB_8888)
                 }catch(_:WriterException){null}
                 mainHandler.post{
                     if(payload==invite){qr=image;invalidate()}

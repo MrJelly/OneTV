@@ -23,7 +23,7 @@ object AppThreads {
 
     val persist: ExecutorService = Executors.newSingleThreadExecutor(daemonFactory("app-persist"))
 
-    val io: ExecutorService = ThreadPoolExecutor(
+    private val io: ExecutorService = ThreadPoolExecutor(
         8,
         8,
         30L,
@@ -39,5 +39,8 @@ object AppThreads {
     fun onState(block: () -> Unit) = state.execute(block)
     fun onBoot(block: () -> Unit) = boot.execute(block)
     fun onPersist(block: () -> Unit) = persist.execute(block)
-    fun onIo(block: () -> Unit) = try { io.execute(block) } catch (_: java.util.concurrent.RejectedExecutionException) {}
+    fun onIo(onRejected:()->Unit = {}, block: () -> Unit):Boolean = TaskSubmission.submit(io,{
+        android.util.Log.w("AppThreads","IO queue full; task rejected")
+        onRejected()
+    },block)
 }

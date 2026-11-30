@@ -7,13 +7,14 @@ internal object BootOpen {
     const val NONE=0
     const val PENDING=1
     const val DONE=2
-    private val procStart=SystemClock.elapsedRealtime()
     private fun prefs(context:Context)=context.getSharedPreferences("startup",0)
-    fun armWake(context:Context){
+    @Synchronized fun armWake(context:Context){
         val p=prefs(context)
-        p.edit().putLong("boot_open_wake_seq",p.getLong("boot_open_wake_seq",0L)+1L).apply()
+        val now=SystemClock.elapsedRealtime()
+        if(now-p.getLong("boot_open_last_wake",Long.MIN_VALUE/2) in 0L..15_000L)return
+        p.edit().putLong("boot_open_last_wake",now).putLong("boot_open_wake_seq",p.getLong("boot_open_wake_seq",0L)+1L).apply()
     }
-    fun sync(context:Context):Int{
+    @Synchronized fun sync(context:Context):Int{
         val p=prefs(context)
         val id=DesktopRecovery.BOOT_ID
         val stamp=System.currentTimeMillis()-SystemClock.elapsedRealtime()
@@ -21,13 +22,8 @@ internal object BootOpen {
         val storedWake=p.getLong("boot_open_mark_wake",-1L)
         val storedId=p.getString("boot_open_mark_id",null)
         val storedStamp=p.getLong("boot_open_mark_stamp",Long.MIN_VALUE)
-        val bootChanged=if(storedWake<0L)true
-            else if(id!=null&&storedId!=null)id!=storedId
-            else kotlin.math.abs(stamp-storedStamp)>=120000L
-        val storedProc=p.getLong("boot_open_proc",-1L)
-        val procChanged=storedProc!=procStart
-        if(procChanged)p.edit().putLong("boot_open_proc",procStart).apply()
-        if(bootChanged||wake!=storedWake||procChanged){
+        val bootChanged=BootCycle.changed(id,storedId,stamp,storedStamp,storedWake>=0L)
+        if(bootChanged||wake!=storedWake){
             val phase=if(LauncherApps(context).bootApp()!=null)PENDING else NONE
             val e=p.edit().putLong("boot_open_mark_wake",wake).putLong("boot_open_mark_stamp",stamp).putInt("boot_open_phase",phase)
             if(id!=null)e.putString("boot_open_mark_id",id) else e.remove("boot_open_mark_id")

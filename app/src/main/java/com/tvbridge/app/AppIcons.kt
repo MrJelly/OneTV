@@ -21,12 +21,13 @@ object AppIcons {
         override fun getIntrinsicHeight()=24
         private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{style=Paint.Style.STROKE;strokeWidth=1.7f;strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND}
         private val work=Path()
+        private val oval=RectF()
         override fun isStateful()=true
         override fun onStateChange(state:IntArray):Boolean{invalidateSelf();return true}
         override fun draw(c:Canvas){c.save();c.translate(bounds.left.toFloat(),bounds.top.toFloat());c.scale(bounds.width()/24f,bounds.height()/24f);
             paint.color=tint();paint.strokeWidth=when(key){"globe"->1.8f;"tv"->1.85f;"folder"->2f;else->1.7f}
             fun line(vararg xy:Float){work.reset();work.moveTo(xy[0],xy[1]);for(i in 2 until xy.size step 2)work.lineTo(xy[i],xy[i+1]);c.drawPath(work,paint)}
-            fun box(l:Float,t:Float,r:Float,b:Float,rad:Float=3f){c.drawPath(roundedRectPath(l,t,r,b,rad),paint)}
+            fun box(l:Float,t:Float,r:Float,b:Float,rad:Float=3f){c.drawPath(roundedRectPath(l,t,r,b,rad,work,oval),paint)}
             fun path(x:Float,y:Float,a:Float,b:Float,d:Float,e:Float,f:Float,g:Float){work.reset();work.moveTo(x,y);work.cubicTo(a,b,d,e,f,g);c.drawPath(work,paint)}
             when(key){
                 "move"->{line(12f,3f,12f,21f);line(3f,12f,21f,12f);line(9f,6f,12f,3f,15f,6f);line(9f,18f,12f,21f,15f,18f);line(6f,9f,3f,12f,6f,15f);line(18f,9f,21f,12f,18f,15f)}

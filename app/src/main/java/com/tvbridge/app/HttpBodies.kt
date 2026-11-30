@@ -4,7 +4,7 @@ import java.io.EOFException
 import java.io.InputStream
 
 internal object HttpBodies {
-    fun readText(input:InputStream,count:Int):String {
+    fun reader(input:InputStream,count:Int):java.io.Reader {
         require(count>=0)
         var remaining=count
         val bounded=object:InputStream(){
@@ -20,7 +20,10 @@ internal object HttpBodies {
                 remaining-=n;return n
             }
         }
-        val reader=bounded.reader(Charsets.UTF_8)
+        return bounded.reader(Charsets.UTF_8)
+    }
+    fun readText(input:InputStream,count:Int):String {
+        val reader=reader(input,count)
         val chars=CharArray(8192)
         val text=StringBuilder(minOf(count,64*1024))
         while(true){val n=reader.read(chars);if(n<0)break;text.append(chars,0,n)}

@@ -28,7 +28,7 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
             if(draft.busy){message("正在处理图片，请稍候");return}
             if(!draft.available(mode))return
             draft.selection=mode;draft.busy=true
-            AppThreads.onIo{val error=try{draft.commit();null}catch(e:Throwable){e.message?:"壁纸切换失败"}
+            AppThreads.onIo(onRejected={draft.busy=false;message("任务繁忙，请稍后重试")}){val error=try{draft.commit();null}catch(e:Throwable){e.message?:"壁纸切换失败"}
                 activity.runOnUiThread{draft.busy=false;if(error==null){if(draft.dismissed)draft.dispose()else dialog?.dismiss();if(!activity.isFinishing)changed(false)}else if(draft.dismissed)draft.dispose()else message(error)}
             }
         }
@@ -74,7 +74,7 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
         makeButton("确认"){confirm()}
         makeButton("刷新壁纸"){
             draft.busy=true
-            AppThreads.onIo{val error=draft.refresh();activity.runOnUiThread{draft.busy=false;if(!draft.dismissed){if(error==null){draft.selection="bing";refreshTiles()}else message(error)}else draft.dispose()}}
+            AppThreads.onIo(onRejected={draft.busy=false;message("任务繁忙，请稍后重试")}){val error=draft.refresh();activity.runOnUiThread{draft.busy=false;if(!draft.dismissed){if(error==null){draft.selection="bing";refreshTiles()}else message(error)}else draft.dispose()}}
         }
         makeButton("上传图片"){received()}
         val body=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;addView(row);addView(buttons,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(10)})}
@@ -109,7 +109,7 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
         val draft=wallpaperDraft?:return
         if(importing||draft.busy)return
         importing=true;draft.busy=true
-        AppThreads.onIo{val error=try{activity.contentResolver.openInputStream(uri)?.let{draft.importImage(it)}?:error("无法读取图片");null}catch(_:OutOfMemoryError){"图片尺寸过大"}catch(e:Throwable){e.message?:"图片导入失败"}
+        AppThreads.onIo(onRejected={importing=false;draft.busy=false;message("任务繁忙，请稍后重试")}){val error=try{activity.contentResolver.openInputStream(uri)?.let{draft.importImage(it)}?:error("无法读取图片");null}catch(_:OutOfMemoryError){"图片尺寸过大"}catch(e:Throwable){e.message?:"图片导入失败"}
             activity.runOnUiThread{
                 importing=false;draft.busy=false
                 if(draft.dismissed){draft.dispose();return@runOnUiThread}

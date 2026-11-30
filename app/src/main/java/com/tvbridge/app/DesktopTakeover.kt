@@ -242,7 +242,7 @@ object DesktopTakeover {
         }
         rescanIfMissing(app)
         watchEnabledList(app)
-        if (!ensureGuard(app) && !enabled(app)) return
+        ensureGuard(app)
         DesktopRecovery.ensure(app)
         val shouldSchedule = synchronized(stateLock) {
             if (DesktopGuardService.connected || recoveryPending) false
@@ -258,8 +258,9 @@ object DesktopTakeover {
         }, 5000)
     }
     internal fun rebindIfStalled(context: Context, unresponsive: Boolean = false) {
-        if (!wanted(context) || standbyOut || (!unresponsive && DesktopGuardService.connected) || !enabled(context)) return
+        if (!wanted(context) || standbyOut || (!unresponsive && DesktopGuardService.connected)) return
         if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_SECURE_SETTINGS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val wasMissing=!enabled(context)
         val now = SystemClock.elapsedRealtime()
         synchronized(stateLock) {
             if (now - lastRebind < 60000) return
@@ -278,7 +279,7 @@ object DesktopTakeover {
                 if (wanted(context) && !standbyOut) runCatching {
                     Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, (others() + me.flattenToString()).joinToString(":"))
                 }
-                if (reset && Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().isNotBlank()) {
+                if ((reset||wasMissing) && Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().isNotBlank()) {
                     runCatching { Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1) }
                 }
             }, 1500)
@@ -350,7 +351,7 @@ object DesktopTakeover {
     private fun handover(activity:Activity,done:()->Unit){
         if(!handoverRunning.compareAndSet(false,true)){done();return}
         NativeUi.notice(activity,"正在配置桌面，请确认设备上的授权提示")
-        AppThreads.onIo{
+        AppThreads.onIo(onRejected={handoverRunning.set(false);NativeUi.notice(activity,"任务繁忙，请稍后重试");done()}){
             try{
                 val needsGrant=androidx.core.content.ContextCompat.checkSelfPermission(activity,android.Manifest.permission.WRITE_SECURE_SETTINGS)!=android.content.pm.PackageManager.PERMISSION_GRANTED||
                     (Build.VERSION.SDK_INT>=21&&!DesktopPolicy.usageAllowed(activity))||

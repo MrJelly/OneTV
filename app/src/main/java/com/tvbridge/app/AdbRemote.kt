@@ -33,14 +33,24 @@ class AdbRemote(context:Context){
         else KeyPairGenerator.getInstance("RSA").apply{initialize(2048)}.generateKeyPair().also{privateFile.writeBytes(it.private.encoded);publicFile.writeBytes(it.public.encoded)}
     }
     private val adbLock=Any()
-    private var adbSocket:Socket?=null
+    @Volatile private var adbSocket:Socket?=null
+    private var lastAdbUse=0L
+    @Volatile private var connectingSocket:Socket?=null
+    @Volatile private var connectionGeneration=0L
+    private val connectionStateLock=Any()
     private var adbInput:DataInputStream?=null
     private var adbOutput:OutputStream?=null
     private var adbPort=-1
     private var adbLocalId=1
     fun enabled()=prefs.getBoolean("enabled",false)
     fun port()=prefs.getInt("port",5555)
-    fun disconnect(){prefs.edit().putBoolean("enabled",false).apply();ready=false;synchronized(adbLock){closeAdb()};message="已关闭 ADB 系统遥控"}
+    fun disconnect(){
+        synchronized(connectionStateLock){connectionGeneration++;prefs.edit().putBoolean("enabled",false).apply();ready=false}
+        runCatching{adbSocket?.close()}
+        runCatching{connectingSocket?.close()}
+        message="已关闭 ADB 系统遥控"
+        AppThreads.onIo{synchronized(adbLock){if(!enabled())closeAdb()}}
+    }
     fun restore():Boolean {
         if(!enabled())return false
         if(ready)return true
@@ -48,7 +58,8 @@ class AdbRemote(context:Context){
     }
     fun connect(port:Int):Boolean {
         if(port !in 1024..65535){message="端口应为 1024–65535";return false}
-        return try{val result=shell("echo tvbridge-adb-ready",port,true);check(result.contains("tvbridge-adb-ready")){"ADB 测试未通过"};prefs.edit().putInt("port",port).putBoolean("enabled",true).apply();ready=true;message="ADB 已授权，可跨应用遥控";true}catch(e:Exception){ready=false;message="连接未完成：${e.message?:"请检查调试端口和屏幕授权"}";false}
+        val generation=connectionGeneration
+        return try{val result=shell("echo tvbridge-adb-ready",port,true);check(result.contains("tvbridge-adb-ready")){"ADB 测试未通过"};synchronized(connectionStateLock){check(generation==connectionGeneration){"连接已取消"};prefs.edit().putInt("port",port).putBoolean("enabled",true).apply();ready=true};message="ADB 已授权，可跨应用遥控";true}catch(e:Exception){ready=false;message="连接未完成：${e.message?:"请检查调试端口和屏幕授权"}";false}
     }
     @Volatile var authReport:List<Pair<String,Boolean>> = emptyList()
         private set
@@ -100,7 +111,7 @@ class AdbRemote(context:Context){
                 val listed=current.split(':').mapNotNull{ComponentName.unflattenFromString(it)}
                 if(guard !in listed){
                     val joined=(listed.map{it.flattenToString()}+guard.flattenToString()).joinToString(":")
-                    shell("settings put secure enabled_accessibility_services $joined",port(),false)
+                    shell("settings put secure enabled_accessibility_services ${ShellArgument.quote(joined)}",port(),false)
                 }
                 shell("settings put secure accessibility_enabled 1",port(),false)
             }
@@ -135,7 +146,7 @@ class AdbRemote(context:Context){
         val prefs=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE)
         if(!prefs.contains("boot_app_previous"))prefs.edit().putString("boot_app_previous",current).putString("boot_mode_previous",mode).commit()
         if(mode=="none")shell("settings put system boot_app_mode boot_launcher",port(),false)
-        shell("settings put system boot_app_componentname $own",port(),false)
+        shell("settings put system boot_app_componentname ${ShellArgument.quote(own)}",port(),false)
         return cleanSetting(shell("settings get system boot_app_componentname",port(),false))==own
     }
     fun bootAppPending():Boolean=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE).contains("boot_app_previous")
@@ -148,9 +159,9 @@ class AdbRemote(context:Context){
         if((app!="none"&&!safe.matches(app))||(mode!="none"&&!safe.matches(mode)))return false
         return try{
             if(app=="none")shell("settings delete system boot_app_componentname",port(),false)
-            else shell("settings put system boot_app_componentname $app",port(),false)
+            else shell("settings put system boot_app_componentname ${ShellArgument.quote(app)}",port(),false)
             if(mode=="none")shell("settings delete system boot_app_mode",port(),false)
-            else shell("settings put system boot_app_mode $mode",port(),false)
+            else shell("settings put system boot_app_mode ${ShellArgument.quote(mode)}",port(),false)
             val nowApp=cleanSetting(shell("settings get system boot_app_componentname",port(),false))
             val nowMode=cleanSetting(shell("settings get system boot_app_mode",port(),false))
             if(nowApp!=app||nowMode!=mode)return false
@@ -241,12 +252,13 @@ class AdbRemote(context:Context){
     }
     private fun closeAdb(){
         runCatching{adbSocket?.close()}
-        adbSocket=null;adbInput=null;adbOutput=null;adbPort=-1
+        adbSocket=null;adbInput=null;adbOutput=null;adbPort=-1;lastAdbUse=0L
     }
     private fun ensureAdb(port:Int,authorize:Boolean,deadline:Long,timeout:Int){
         if(adbSocket!=null&&adbPort==port&&adbInput!=null&&adbOutput!=null)return
         closeAdb()
         val socket=Socket()
+        connectingSocket=socket
         try{
             socket.connect(InetSocketAddress("127.0.0.1",port),2500)
             socket.soTimeout=if(authorize)30000 else timeout
@@ -267,40 +279,51 @@ class AdbRemote(context:Context){
             }}}
             check(connected){"未获授权，请在投影仪确认后重试"}
             adbSocket=socket;adbInput=input;adbOutput=output;adbPort=port
-        }catch(e:Exception){runCatching{socket.close()};throw e}
+        }catch(e:Exception){runCatching{socket.close()};throw e}finally{if(connectingSocket===socket)connectingSocket=null}
     }
-    private fun shell(command:String,port:Int,authorize:Boolean,timeout:Int=5000,payload:File?=null):String {
+    private fun shell(command:String,port:Int,authorize:Boolean,timeout:Int=5000,payload:File?=null):String = synchronized(adbLock){
+        if(!authorize)check(enabled()){"ADB 已关闭"}
+        if(adbSocket!=null&&SystemClock.elapsedRealtime()-lastAdbUse>=15_000){
+            runCatching{check(shellExchange("echo one-connection-check",port,false,2500,null).contains("one-connection-check"))}
+                .onFailure{closeAdb()}
+        }
+        val output=shellExchange(command,port,authorize,timeout,payload)
+        if(!authorize)check(enabled()){"ADB 已关闭"}
+        lastAdbUse=SystemClock.elapsedRealtime()
+        output
+    }
+    private fun shellExchange(command:String,port:Int,authorize:Boolean,timeout:Int,payload:File?):String {
         val budget=if(payload!=null)timeout else if(authorize)60000 else 30000
         val deadline=SystemClock.elapsedRealtime()+budget
-        synchronized(adbLock){
+        try{
+            ensureAdb(port,authorize,deadline,timeout)
+            val socket=adbSocket!!;val input=adbInput!!;val output=adbOutput!!
+            val localId=adbLocalId++
+            if(adbLocalId>0x3fffffff)adbLocalId=1
+            fun readPacket():AdbWire.Packet{
+                val remaining=deadline-SystemClock.elapsedRealtime()
+                if(remaining<=0)throw SocketTimeoutException("ADB 命令总超时")
+                socket.soTimeout=minOf(remaining,if(authorize)30000L else timeout.toLong()).coerceAtLeast(1000).toInt()
+                return AdbWire.read(input)
+            }
+            AdbWire.write(output,"OPEN",localId,0,("shell:$command\u0000").toByteArray());val text=ByteArrayOutputStream();var remote=0
+            val upload=payload?.inputStream()
             try{
-                ensureAdb(port,authorize,deadline,timeout)
-                val socket=adbSocket!!;val input=adbInput!!;val output=adbOutput!!
-                val localId=adbLocalId++
-                if(adbLocalId>0x3fffffff)adbLocalId=1
-                fun readPacket():AdbWire.Packet{
-                    val remaining=deadline-SystemClock.elapsedRealtime()
-                    if(remaining<=0)throw SocketTimeoutException("ADB 命令总超时")
-                    socket.soTimeout=minOf(remaining,if(authorize)30000L else timeout.toLong()).coerceAtLeast(1000).toInt()
-                    return AdbWire.read(input)
-                }
-                AdbWire.write(output,"OPEN",localId,0,("shell:$command\u0000").toByteArray());val text=ByteArrayOutputStream();var remote=0
-                val upload=payload?.inputStream()
-                try{
-                    val buffer=ByteArray(4096)
-                    repeat(if(payload==null)64 else (payload.length()/4096+1024).coerceAtMost(300000).toInt()){
-                        val packet=readPacket()
-                        when(packet.command){
-                            "OKAY"->{remote=packet.arg0;if(upload!=null){val count=upload.read(buffer);if(count>0)AdbWire.write(output,"WRTE",localId,remote,buffer.copyOf(count))}}
-                            "WRTE"->{remote=packet.arg0;check(text.size()+packet.data.size<=65536){"ADB 响应过大"};text.write(packet.data);AdbWire.write(output,"OKAY",localId,remote)}
-                            "CLSE"->{AdbWire.write(output,"CLSE",localId,packet.arg0);return text.toString("UTF-8")}
-                            else->error("ADB 命令连接中断")
-                        }
+                val buffer=ByteArray(4096)
+                while(true){
+                    val packet=readPacket()
+                    if(packet.arg1!=localId)continue
+                    check(remote==0||packet.arg0==remote){"ADB 响应流不匹配"}
+                    when(packet.command){
+                        "OKAY"->{remote=packet.arg0;if(upload!=null){val count=upload.read(buffer);if(count>0)AdbWire.write(output,"WRTE",localId,remote,buffer.copyOf(count))}}
+                        "WRTE"->{remote=packet.arg0;check(text.size()+packet.data.size<=1024*1024){"ADB 响应过大"};text.write(packet.data);AdbWire.write(output,"OKAY",localId,remote)}
+                        "CLSE"->{AdbWire.write(output,"CLSE",localId,packet.arg0);return text.toString("UTF-8")}
+                        else->error("ADB 命令连接中断")
                     }
-                }finally{upload?.close()}
-                error("ADB 响应超出限制")
-            }catch(e:Exception){closeAdb();throw e}
-        }
+                }
+            }finally{upload?.close()}
+            error("ADB 响应连接中断")
+        }catch(e:Exception){closeAdb();throw e}
     }
 }
 

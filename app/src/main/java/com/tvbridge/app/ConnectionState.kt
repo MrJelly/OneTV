@@ -33,7 +33,7 @@ object ConnectionState {
 
         if (refreshing.compareAndSet(false, true)) {
             val app = context.applicationContext
-            AppThreads.onIo {
+            AppThreads.onIo(onRejected={refreshing.set(false)}) {
                 var changed = false
                 try {
                     val found = compute(app, port)

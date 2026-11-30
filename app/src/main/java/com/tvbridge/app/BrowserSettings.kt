@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLEncoder
+import java.util.Locale
 
 internal object BrowserNavigation {
     val engines = linkedMapOf("bing" to "必应", "baidu" to "百度", "google" to "Google")
@@ -27,6 +28,9 @@ internal class BrowserSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("browser-settings", Context.MODE_PRIVATE)
     fun engine() = prefs.getString("search_engine", "bing")?.takeIf { it in BrowserNavigation.engines } ?: "bing"
     fun autoFullscreen() = prefs.getBoolean("auto_fullscreen", false)
+    private fun siteKey(url:String)=runCatching{val uri=URI(url);if(uri.scheme !in listOf("http","https")||uri.host.isNullOrEmpty())null else "site_compat:${uri.scheme}://${uri.host.lowercase(Locale.ROOT)}:${uri.port.takeIf{it!=-1}?:if(uri.scheme=="https")443 else 80}"}.getOrNull()
+    fun siteCompatibility(url:String)=siteKey(url)?.let{prefs.getBoolean(it,false)}?:false
+    fun setSiteCompatibility(url:String,enabled:Boolean){siteKey(url)?.let{prefs.edit().putBoolean(it,enabled).apply()}}
     fun setEngine(engine: String): Boolean {
         if (engine !in BrowserNavigation.engines) return false
         prefs.edit().putString("search_engine", engine).apply(); return true

@@ -15,18 +15,18 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.view.View
 
-internal fun roundedRectPath(l:Float,t:Float,r:Float,b:Float,radius:Float):Path{
+internal fun roundedRectPath(l:Float,t:Float,r:Float,b:Float,radius:Float,p:Path=Path(),arc:RectF=RectF()):Path{
     val rr=minOf(radius,(r-l)/2f,(b-t)/2f).coerceAtLeast(0f)
-    val p=Path()
+    p.reset()
     p.moveTo(l+rr,t)
     p.lineTo(r-rr,t)
-    p.arcTo(RectF(r-2*rr,t,r,t+2*rr),-90f,90f)
+    arc.set(r-2*rr,t,r,t+2*rr);p.arcTo(arc,-90f,90f)
     p.lineTo(r,b-rr)
-    p.arcTo(RectF(r-2*rr,b-2*rr,r,b),0f,90f)
+    arc.set(r-2*rr,b-2*rr,r,b);p.arcTo(arc,0f,90f)
     p.lineTo(l+rr,b)
-    p.arcTo(RectF(l,b-2*rr,l+2*rr,b),90f,90f)
+    arc.set(l,b-2*rr,l+2*rr,b);p.arcTo(arc,90f,90f)
     p.lineTo(l,t+rr)
-    p.arcTo(RectF(l,t,l+2*rr,t+2*rr),180f,90f)
+    arc.set(l,t,l+2*rr,t+2*rr);p.arcTo(arc,180f,90f)
     p.close()
     return p
 }
@@ -54,6 +54,8 @@ class AppTileView(context:Context):View(context) {
     private val rimPath = Path()
     private val glowPath = Path()
     private val badgeClipPath = Path()
+    private val plateBounds=RectF()
+    private var fallbackShader:LinearGradient?=null
     private var cachedW = 0
     private var cachedH = 0
     private var rimStroke = 1f
@@ -119,6 +121,8 @@ class AppTileView(context:Context):View(context) {
         if (cachedW == width && cachedH == height) return
         cachedW = width
         cachedH = height
+        plateBounds.set(0f,0f,w,h)
+        fallbackShader=LinearGradient(0f,0f,0f,h,0xffaebfd0.toInt(),0xff71859a.toInt(),Shader.TileMode.CLAMP)
         val radius = cornerRadius
 
         clipPath.reset()
@@ -159,7 +163,7 @@ class AppTileView(context:Context):View(context) {
 
         canvas.save()
         canvas.clipPath(clipPath)
-        AppIconGlass.ready()?.let{canvas.drawBitmap(it,null,RectF(0f,0f,w,h),paint)}
+        AppIconGlass.ready()?.let{canvas.drawBitmap(it,null,plateBounds,paint)}
         val art = banner
         if (art != null) {
             val iw = art.intrinsicWidth.coerceAtLeast(1)
@@ -178,7 +182,7 @@ class AppTileView(context:Context):View(context) {
                     paint.color = placeholderTint
                     canvas.drawRect(0f, 0f, w, h, paint)
                 } else {
-                    paint.shader = LinearGradient(0f, 0f, 0f, h, 0xffaebfd0.toInt(), 0xff71859a.toInt(), Shader.TileMode.CLAMP)
+                    paint.shader = fallbackShader
                     canvas.drawRect(0f, 0f, w, h, paint)
                     paint.shader = null
                 }

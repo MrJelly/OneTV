@@ -32,6 +32,7 @@ internal class BrowserCursorOverlay(
         val address: EditText
         val hasCustomVideo: Boolean
         val videoBarView: View?
+        val speedRowView: View?
         val videoActive: Boolean
         fun isHomepageVisible(): Boolean
         fun onVideoTap(x: Float, y: Float)
@@ -121,7 +122,7 @@ internal class BrowserCursorOverlay(
             else -> 0f
         }
         val margin = dp(14).toFloat()
-        if (!host.isHomepageVisible() && !host.hasCustomVideo && py >= host.webView.top && dy != 0f && (py + dy < margin || py + dy > height - margin)) {
+        if (!host.hasCustomVideo && (host.isHomepageVisible() || py >= host.webView.top) && dy != 0f && (py + dy < margin || py + dy > height - margin)) {
             scroll(0f, dy * 4)
         }
         if (!host.hasCustomVideo && dx != 0f && (px + dx < margin || px + dx > width - margin)) {
@@ -194,7 +195,7 @@ internal class BrowserCursorOverlay(
                 if (BrowserDropdown.dispatchTap(sx, sy)) return
             }
         }
-        host.videoBarView?.let { bar ->
+        listOfNotNull(host.videoBarView,host.speedRowView).forEach { bar ->
             if (isOver(bar)) {
                 dispatchRootTap(px, py)
                 return

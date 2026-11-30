@@ -36,6 +36,7 @@ internal class BrowserVideoController(
 ) {
 
     interface Host {
+        val page: WebView?
         val webView: WebView
         val toolbar: View
         val cursor: View
@@ -82,6 +83,7 @@ internal class BrowserVideoController(
     private var nativeSurface: PlayerView? = null
     private var webPausedForNative = false
     private var speedRow: LinearLayout? = null
+    val speedRowView:View? get()=speedRow
     private var speedButton: Button? = null
     private var loopButton: Button? = null
     private var playlistButton: Button? = null
@@ -108,8 +110,6 @@ internal class BrowserVideoController(
     private var playbackPhase = "idle"
     private var sessionSources = emptyList<String>()
     private var sourceIndex = 0
-    private var dismissedAutoPageUrl: String? = null
-    private var preferWebPageUrl: String? = null
 
     private var resumeNativeOnForeground = false
     private var resumeWebOnForeground = false
@@ -124,15 +124,11 @@ internal class BrowserVideoController(
     }
 
     fun onNavigationStarted() {
-        dismissedAutoPageUrl = null
-        preferWebPageUrl = null
         exitVideo()
         host.onVideoAvailabilityChanged(0)
     }
 
     fun onSpaUrlChanged() {
-        dismissedAutoPageUrl = null
-        preferWebPageUrl = null
         host.onVideoAvailabilityChanged(0)
     }
 
@@ -140,9 +136,6 @@ internal class BrowserVideoController(
         if (!host.isDestroyed() && !host.isHomepageVisible()) host.onVideoAvailabilityChanged(total)
     }
 
-    fun onPageFinished(url: String) {
-        if (!host.isDestroyed() && !host.isHomepageVisible() && url.startsWith("http")) host.onVideoAvailabilityChanged(sniffer.count(SystemClock.uptimeMillis()))
-    }
 
     fun onActivityPause() {
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -244,7 +237,6 @@ internal class BrowserVideoController(
         }
         val page = host.webView
         val address = page.url
-        preferWebPageUrl = null
         val generation = ++videoGeneration
         publishPlayback("searching")
         done(true)
@@ -277,6 +269,10 @@ internal class BrowserVideoController(
 
             val domActiveUrl = payload?.optString("activeUrl")?.takeIf { it.isNotBlank() }
             val domFallbackUrl = payload?.optString("fallbackUrl")?.takeIf { it.isNotBlank() }
+            if(payload?.optBoolean("hasBlob")==true&&domActiveUrl==null&&payload.optBoolean("playingLarge")){
+                fallbackWebVideo{if(!it)publishPlayback("failed")}
+                return@evaluateJavascript
+            }
             val jsUrls = payload?.optJSONArray("jsUrls")?.let { arr ->
                 (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
             } ?: emptyList()
@@ -297,7 +293,6 @@ internal class BrowserVideoController(
 
     fun playSelectedWebVideo() {
         exitVideo()
-        preferWebPageUrl = host.webView.url
         fallbackWebVideo { if (!it) { publishPlayback("failed"); NativeUi.notice(activity, "无法控制该视频，请使用原网页播放器") } }
     }
 
@@ -383,14 +378,6 @@ internal class BrowserVideoController(
                         if (pagePlayer !== player) return
                         rendered = true
                         clearVideoDeadline()
-                        host.webView.evaluateJavascript(
-                            "Array.prototype.forEach.call(document.querySelectorAll('video'),function(v){v.pause();})",
-                            null
-                        )
-                        if (!webPausedForNative) {
-                            runCatching { host.webView.onPause() }
-                            webPausedForNative = true
-                        }
                         showVideoBar()
                     }
 
@@ -443,7 +430,7 @@ internal class BrowserVideoController(
                 }
                 player.prepare()
                 player.playWhenReady=autoPlay
-                if(!autoPlay){clearVideoDeadline();publishPlayback("paused")}
+                if(!autoPlay){clearVideoDeadline();publishPlayback("paused");showVideoBar()}
             } catch (_: RuntimeException) {
                 startAttempt(index + 1, resetAttempts = true)
             }
@@ -489,9 +476,6 @@ internal class BrowserVideoController(
     }
 
     private fun switchToWebPlayer() {
-        val pageUrl = host.webView.url
-        preferWebPageUrl = pageUrl
-        dismissedAutoPageUrl = pageUrl
         exitVideo()
         fallbackWebVideo { ok ->
             if (!ok) {
@@ -562,6 +546,7 @@ internal class BrowserVideoController(
     }
 
     fun exitVideo() {
+        val page=host.page
         parkedNative=null
         webVideoError=0
         videoGeneration++
@@ -571,10 +556,10 @@ internal class BrowserVideoController(
         resumeWebOnForeground = false
         pageGestureAt = -10_000L
         if (webPausedForNative) {
-            runCatching { host.webView.onResume() }
+            runCatching { page?.onResume() }
             webPausedForNative = false
         }
-        if (webExpanded) host.webView.evaluateJavascript(RESTORE_VIDEO_JS, null)
+        if (webExpanded) page?.evaluateJavascript(RESTORE_VIDEO_JS, null)
         webExpanded = false
         webVideoActive = false
         hideVideoBar()
@@ -590,15 +575,14 @@ internal class BrowserVideoController(
         val callback = customCallback
         customCallback = null
         callback?.onCustomViewHidden()
-        host.webView.visibility = View.VISIBLE
+        page?.visibility = View.VISIBLE
         host.cursor.visibility = if (GlobalPointer.enabled) View.GONE else View.VISIBLE
         host.toolbar.visibility = if (host.isToolsCollapsed()) View.GONE else View.VISIBLE
-        host.webView.requestFocus()
+        page?.requestFocus()
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     fun exitVideoBar() {
-        dismissedAutoPageUrl = host.webView.url
         if (customView != null || pagePlayer != null || playbackPhase == "searching") {
             exitVideo()
             return
@@ -610,12 +594,16 @@ internal class BrowserVideoController(
         exitVideo()
     }
 
+    fun containsControls(x:Float,y:Float):Boolean = listOfNotNull(videoBarView,speedRow).any{
+        val rect=android.graphics.Rect()
+        it.visibility==View.VISIBLE&&it.getGlobalVisibleRect(rect)&&rect.contains(x.toInt(),y.toInt())
+    }
+
     fun handleTouchDown(rawX: Float, rawY: Float) {
         if (!isVideoActive) return
         val bar = videoBarView
         if (bar != null && bar.visibility == View.VISIBLE) {
-            val rect = android.graphics.Rect()
-            if (bar.getGlobalVisibleRect(rect) && rect.contains(rawX.toInt(), rawY.toInt())) showVideoBar() else hideVideoBar()
+            if (containsControls(rawX,rawY)) showVideoBar() else hideVideoBar()
         } else showVideoBar()
     }
 
@@ -735,7 +723,7 @@ internal class BrowserVideoController(
         playbackState = JSONObject()
             .put("phase", phase)
             .put("errorCode",webVideoError)
-            .put("title", host.webView.title.orEmpty().take(120))
+            .put("title", host.page?.title.orEmpty().take(120))
             .put("position", position)
             .put("duration", duration)
             .put("seekable", seekable)
@@ -895,7 +883,7 @@ internal class BrowserVideoController(
     }
 
     private fun moveBarFocus(from: View, left: Boolean): Boolean {
-        val bar = videoBarView ?: return false
+        val bar = (from.parent as? LinearLayout)?.takeIf{it===speedRow} ?: videoBarView ?: return false
         val items = (0 until bar.childCount).map { bar.getChildAt(it) }.filter { it.visibility == View.VISIBLE && it.isFocusable }
         if (items.isEmpty()) return false
         val index = items.indexOf(from)

@@ -46,8 +46,8 @@ class BrowserActivity : Activity() {
         @Volatile var active: BrowserActivity? = null
             private set
 
-        private val DPAD_KEYS = setOf(19, 20, 21, 22, 23, 66)
-        private val OK_KEYS = setOf(23, 66)
+        private val DPAD_KEYS = setOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)
+        private val OK_KEYS = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)
         private const val VIEWPORT_ZOOM_JS =
             "(function(){var m=document.querySelector('meta[name=\"viewport\"]');if(!m){m=document.createElement('meta');m.name='viewport';m.content='width=1280';document.head.appendChild(m)}var c=(m.content||'').split(',').filter(function(v){return !/^\\s*(minimum-scale|maximum-scale|user-scalable)\\s*=/i.test(v)});c.push('minimum-scale=0.25','maximum-scale=5','user-scalable=yes');m.content=c.join(',');})();"
     }
@@ -92,6 +92,8 @@ class BrowserActivity : Activity() {
     private var autoFullscreenTask: Runnable? = null
     private var autoFullscreenEpoch = -1
     private var observedAutoFullscreen = false
+    private var cancelMediaPermission:((Boolean)->Unit)?=null
+    private var mediaPermissionToken:Any?=null
     private var unresponsiveTask:Runnable?=null
     private fun cancelUnresponsiveCheck(){unresponsiveTask?.let(root::removeCallbacks);unresponsiveTask=null}
 
@@ -154,6 +156,7 @@ class BrowserActivity : Activity() {
             override val address: EditText get() = this@BrowserActivity.address
             override val hasCustomVideo: Boolean get() = videoController.mode == BrowserVideoController.Mode.CUSTOM
             override val videoBarView: View? get() = videoController.videoBarView
+            override val speedRowView: View? get() = videoController.speedRowView
             override val videoActive: Boolean get() = videoController.isVideoActive
             override fun onVideoTap(x: Float, y: Float) = videoController.handleTouchDown(x, y)
             override fun isHomepageVisible(): Boolean = this@BrowserActivity::homepage.isInitialized && homepage.visibility == View.VISIBLE
@@ -164,6 +167,7 @@ class BrowserActivity : Activity() {
         }
 
         videoController = BrowserVideoController(this, root, sniffer, object : BrowserVideoController.Host {
+            override val page: WebView? get() = webInstance
             override val webView: WebView get() = web
             override val toolbar: View get() = this@BrowserActivity.toolbar
             override val cursor: View get() = this@BrowserActivity.cursor
@@ -310,7 +314,7 @@ class BrowserActivity : Activity() {
         search.setPadding(dp(8), dp(6), dp(8), dp(6))
         search.background = ColorDrawable(Color.TRANSPARENT)
         address.onFocusChangeListener = View.OnFocusChangeListener { _, focused ->
-            if (focused) editingAddress = true
+            editingAddress = focused
             addressGroup.isActivated = focused || search.hasFocus()
         }
         search.onFocusChangeListener = View.OnFocusChangeListener { _, focused ->
@@ -355,6 +359,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun disposePage() {
+        cancelMediaPermission?.invoke(false);cancelMediaPermission=null
         cancelUnresponsiveCheck()
         val old = webInstance ?: return
         webInstance = null
@@ -404,6 +409,7 @@ class BrowserActivity : Activity() {
         web.webViewClient = object : WebViewClient() {
             private var pageErrorShown = false
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                if(view===webInstance){cancelMediaPermission?.invoke(false);applySiteCompatibility(view,url)}
                 if (view === webInstance && ::homepage.isInitialized && homepage.visibility != View.VISIBLE) {
                     pageEpoch++
                     pageErrorShown = false
@@ -434,6 +440,9 @@ class BrowserActivity : Activity() {
             private fun openExternalLink(url: String): Boolean {
                 val intent=if(url.startsWith("intent://"))runCatching{Intent.parseUri(url,Intent.URI_INTENT_SCHEME)}.getOrNull() else Intent(Intent.ACTION_VIEW,Uri.parse(url))
                 if(intent==null){NativeUi.notice(this@BrowserActivity,"无法打开此链接");return true}
+                intent.component=null;intent.selector=null;intent.action=Intent.ACTION_VIEW
+                intent.addCategory(Intent.CATEGORY_BROWSABLE)
+                intent.flags=0
                 val ok=runCatching{this@BrowserActivity.packageManager.resolveActivity(intent,0)?.activityInfo?.exported==true}.getOrDefault(false)&&runCatching{this@BrowserActivity.startActivity(intent);true}.getOrDefault(false)
                 if(!ok)NativeUi.notice(this@BrowserActivity,"无法打开此链接")
                 return true
@@ -456,7 +465,7 @@ class BrowserActivity : Activity() {
 
             override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
                 handler.cancel()
-                if(view===webInstance){pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页证书有问题，无法打开")}
+                if(view===webInstance&&error.url==view.url){pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页证书有问题，无法打开")}
             }
 
             @android.annotation.TargetApi(21)
@@ -488,9 +497,16 @@ class BrowserActivity : Activity() {
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                 if (view === webInstance && homepage.visibility != View.VISIBLE) {
                     if(sniffer.clearForUrlChange(currentPageUrl,url)){
+                        pageEpoch++
+                        cancelAutoFullscreen();cancelPageScale()
+                        view.evaluateJavascript("window.__oneSniffed=[];",null)
                         pageTools.dismiss()
                         videoController.onSpaUrlChanged()
                         updateVideoAvailability(0)
+                        stores.history.record(url,view.title.orEmpty())
+                        if(!editingAddress)address.setText(url)
+                        autoFullscreenEpoch=-1
+                        scheduleAutoFullscreen()
                     }
                     currentPageUrl = url
                 }
@@ -541,6 +557,25 @@ class BrowserActivity : Activity() {
             false
         }
         web.webChromeClient = object : WebChromeClient() {
+            @android.annotation.TargetApi(21)
+            override fun onPermissionRequest(request:android.webkit.PermissionRequest){
+                runOnUiThread{
+                    cancelMediaPermission?.invoke(false)
+                    val page=webInstance
+                    val protectedResource=android.webkit.PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                    if(page==null||destroyed||request.origin.scheme!="https"||protectedResource !in request.resources){request.deny();return@runOnUiThread}
+                    val epoch=pageEpoch;var resolved=false
+                    mediaPermissionToken=request
+                    val dialog=NativeUi.show(android.app.AlertDialog.Builder(this@BrowserActivity)
+                        .setMessage("允许 ${request.origin.host.orEmpty()} 播放受保护内容？")
+                        .setPositiveButton("允许"){_,_->resolved=true;runCatching{if(!destroyed&&page===webInstance&&epoch==pageEpoch)request.grant(arrayOf(protectedResource))else request.deny()}}
+                        .setNegativeButton("取消"){_,_->resolved=true;runCatching{request.deny()}})
+                    dialog.setOnDismissListener{NativeUi.handleExternalDismiss(dialog);if(!resolved){resolved=true;runCatching{request.deny()}};if(mediaPermissionToken===request){cancelMediaPermission=null;mediaPermissionToken=null}}
+                    cancelMediaPermission={canceled->if(canceled)resolved=true;dialog.dismiss()}
+                }
+            }
+            @android.annotation.TargetApi(21)
+            override fun onPermissionRequestCanceled(request:android.webkit.PermissionRequest){runOnUiThread{if(mediaPermissionToken===request)cancelMediaPermission?.invoke(true)}}
             override fun onProgressChanged(view: WebView, value: Int) {
                 if (view !== webInstance) return
                 progress.progress = value
@@ -796,7 +831,15 @@ class BrowserActivity : Activity() {
         }
     }
 
+    private fun applySiteCompatibility(page:WebView,url:String?){
+        if(Build.VERSION.SDK_INT>=21){
+            val enabled=stores.settings.siteCompatibility(url.orEmpty())
+            page.settings.mixedContentMode=if(enabled)android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE else android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(page,enabled)
+        }
+    }
     fun onBrowserSettingsChanged() {
+        webInstance?.let{applySiteCompatibility(it,it.url)}
         if (::address.isInitialized) address.hint = "网址或关键词 · ${BrowserNavigation.engines[stores.settings.engine()]}"
         val enabled = stores.settings.autoFullscreen()
         if (enabled == observedAutoFullscreen) return
@@ -809,7 +852,7 @@ class BrowserActivity : Activity() {
     private fun cancelAutoFullscreen() { autoFullscreenTask?.let(root::removeCallbacks); autoFullscreenTask = null }
 
     private fun scheduleAutoFullscreen(attempt: Int = 0) {
-        if (!stores.settings.autoFullscreen() || autoFullscreenEpoch == pageEpoch || webInstance == null ||
+        if (attempt>=6 || !stores.settings.autoFullscreen() || autoFullscreenEpoch == pageEpoch || webInstance == null ||
             active !== this || homepage.visibility == View.VISIBLE || videoController.isBusyOrActive) return
         cancelAutoFullscreen()
         val epoch = pageEpoch
@@ -817,7 +860,7 @@ class BrowserActivity : Activity() {
             if (epoch != pageEpoch || active !== this || webInstance == null || !stores.settings.autoFullscreen() || videoController.isBusyOrActive) return@Runnable
             pageTools.autoVideoProbe { found ->
                 if (epoch != pageEpoch) return@autoVideoProbe
-                if (found) autoFullscreenEpoch = epoch else scheduleAutoFullscreen((attempt + 1).coerceAtMost(5))
+                if (found) autoFullscreenEpoch = epoch else scheduleAutoFullscreen(attempt + 1)
             }
         }.also { root.postDelayed(it, if (attempt == 0) 800L else if (attempt < 5) 1500L else 2500L) }
     }
@@ -952,9 +995,7 @@ class BrowserActivity : Activity() {
             videoController.handleTouchDown(event.rawX, event.rawY)
             swallowVideoTouch = false
             if (videoController.isVideoActive) {
-                val bar = videoController.videoBarView
-                val rect = android.graphics.Rect()
-                val overBar = bar != null && bar.visibility == View.VISIBLE && bar.getGlobalVisibleRect(rect) && rect.contains(event.rawX.toInt(), event.rawY.toInt())
+                val overBar = videoController.containsControls(event.rawX,event.rawY)
                 if (!overBar) swallowVideoTouch = true
             }
             swipeStartY = event.y
@@ -977,6 +1018,14 @@ class BrowserActivity : Activity() {
 
     override fun dispatchKeyEvent(event:KeyEvent):Boolean = dispatchBrowserKey(event)
     private fun dispatchBrowserKey(event: KeyEvent): Boolean {
+        if(BrowserDropdown.isShowing()&&(event.keyCode in DPAD_KEYS||event.keyCode==KeyEvent.KEYCODE_BACK)){
+            if(event.action==KeyEvent.ACTION_DOWN){
+                if(event.keyCode==KeyEvent.KEYCODE_BACK)BrowserDropdown.dismiss()
+                else if(event.keyCode in OK_KEYS){if(event.repeatCount==0)cursor.click()}
+                else cursor.move(event.keyCode,event.repeatCount)
+            }
+            return true
+        }
         if (videoController.handleKeyEvent(event)) return true
         if(event.keyCode in DPAD_KEYS&&address.hasFocus())return super.dispatchKeyEvent(event)
         if (videoController.isVideoActive && event.keyCode in DPAD_KEYS) {
@@ -1028,6 +1077,10 @@ class BrowserActivity : Activity() {
         }
     }
 
+    override fun onConfigurationChanged(config:android.content.res.Configuration){
+        super.onConfigurationChanged(config)
+        root.post{if(!destroyed){updateInsets();renderBookmarks();cursor.moveBy(0f,0f)}}
+    }
     override fun onSaveInstanceState(state: Bundle) {
         super.onSaveInstanceState(state)
         if (parkedHistory != null) {
@@ -1155,7 +1208,7 @@ class BrowserActivity : Activity() {
         if (command == "touchClick") {
             if (videoController.mode == BrowserVideoController.Mode.CUSTOM) {
                 val bar = videoController.videoBarView
-                if (bar != null && bar.visibility == View.VISIBLE && cursor.isOver(bar)) {
+                if ((bar != null && bar.visibility == View.VISIBLE && cursor.isOver(bar)) || videoController.speedRowView?.let{cursor.isOver(it)}==true) {
                     cursor.click()
                     return true
                 }
@@ -1202,6 +1255,7 @@ class BrowserActivity : Activity() {
     }
 
     override fun onDestroy() {
+        NativeUi.dismissDialogs(this)
         if (active === this) active = null
         BrowserDropdown.visibilityListener = null
         if (!destroyed) {

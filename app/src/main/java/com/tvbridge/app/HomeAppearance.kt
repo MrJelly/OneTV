@@ -30,7 +30,7 @@ object HomeAppearance {
     @Volatile private var photoShade: PhotoShade? = null
     fun drawBackdrop(context:Context,canvas:Canvas,width:Int,height:Int,dark:Boolean,paint:Paint,onReady:()->Unit){
         val currentMode=mode(context)
-        val w=if(currentMode=="custom"&&hasCustom(context))width.coerceIn(1,1920) else width.coerceIn(1,1280)
+        val w=if(currentMode=="custom")width.coerceIn(1,1920) else width.coerceIn(1,1280)
         val h=(height.toFloat()*w/width.coerceAtLeast(1)).toInt().coerceAtLeast(1)
         val requested="${key(context)}:$w:$h:$dark"
         val image=synchronized(backdropCache){backdropCache.get(requested)?.takeUnless{it.isRecycled}}
@@ -44,14 +44,14 @@ object HomeAppearance {
             }
             if(start){
                 val app=context.applicationContext
-                AppThreads.onIo{
+                AppThreads.onIo(onRejected={synchronized(pendingDraws){pendingDraws.remove(requested)}}){
                     runCatching{backdrop(app,w,h,dark)}
                     val callbacks=synchronized(pendingDraws){pendingDraws.remove(requested).orEmpty()}
                     AppThreads.main.post{callbacks.forEach{it()}}
                 }
             }
         }
-        if(currentMode=="bing"&&hasBing(context)){
+        if(currentMode=="bing"){
             val shade=photoShade?.takeIf{it.height==height}?:PhotoShade(height).also{photoShade=it}
             canvas.drawRect(0f,0f,width.toFloat(),height*0.28f,shade.top)
             canvas.drawRect(0f,height*0.62f,width.toFloat(),height.toFloat(),shade.bottom)
@@ -84,7 +84,7 @@ object HomeAppearance {
     fun refreshBingIfStale(context:Context,changed:()->Unit){
         if(!bingStale(context))return
         val now=System.currentTimeMillis();if(now-bingAttemptMs<3600*1000)return;bingAttemptMs=now
-        AppThreads.onIo{
+        AppThreads.onIo(onRejected={bingAttemptMs=0L}){
             val error=downloadBing(context)
             if(error==null)(context as? android.app.Activity)?.runOnUiThread{changed()}
         }
@@ -152,7 +152,7 @@ object HomeAppearance {
     fun importImage(context:Context,input:InputStream)=synchronized(importLock){
         val directory=File(context.filesDir,"wallpapers").apply{check(isDirectory||mkdirs())}
         val temp=File.createTempFile("import-",".image",directory)
-        var decoded:Bitmap?=null;var oriented:Bitmap?=null;var target:Bitmap?=null
+        var decoded:Bitmap?=null;var target:Bitmap?=null
         try{
             input.use{source->temp.outputStream().use{out->val bytes=ByteArray(65536);var total=0;while(true){val n=source.read(bytes);if(n<0)break;total+=n;require(total<=MAX_IMAGE_BYTES){"图片最大 20 MB"};out.write(bytes,0,n)}}}
             val options=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeFile(temp.path,options)
@@ -162,17 +162,22 @@ object HomeAppearance {
             decoded=BitmapFactory.decodeFile(temp.path,options)?:error("无法读取图片")
             val orientation=try{ExifInterface(temp.path).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL)}catch(_:Throwable){ExifInterface.ORIENTATION_NORMAL}
             val matrix=Matrix().apply{when(orientation){2->setScale(-1f,1f);3->setRotate(180f);4->setScale(1f,-1f);5->{setRotate(90f);postScale(-1f,1f)};6->setRotate(90f);7->{setRotate(270f);postScale(-1f,1f)};8->setRotate(270f)}}
-            oriented=if(matrix.isIdentity)decoded else Bitmap.createBitmap(decoded!!,0,0,decoded!!.width,decoded!!.height,matrix,true)
             target=Bitmap.createBitmap(1920,1080,Bitmap.Config.ARGB_8888)
-            val scale=maxOf(1920f/oriented!!.width,1080f/oriented!!.height);val w=oriented!!.width*scale;val h=oriented!!.height*scale
-            Canvas(target!!).drawBitmap(oriented!!,null,RectF((1920-w)/2,(1080-h)/2,(1920+w)/2,(1080+h)/2),Paint(Paint.FILTER_BITMAP_FLAG))
+            val bounds=RectF(0f,0f,decoded!!.width.toFloat(),decoded!!.height.toFloat())
+            matrix.mapRect(bounds)
+            val scale=maxOf(1920f/bounds.width(),1080f/bounds.height())
+            matrix.postTranslate(-bounds.left,-bounds.top)
+            matrix.postScale(scale,scale)
+            matrix.postTranslate((1920-bounds.width()*scale)/2,(1080-bounds.height()*scale)/2)
+            Canvas(target!!).drawBitmap(decoded!!,matrix,Paint(Paint.FILTER_BITMAP_FLAG))
+            decoded?.recycle();decoded=null
             var luminance=0.0;var count=0
             for(y in 0 until target!!.height step 32)for(x in 0 until target!!.width step 32){val c=target!!.getPixel(x,y);luminance+=(Color.red(c)*.2126+Color.green(c)*.7152+Color.blue(c)*.0722)/255;count++}
             val customTarget=customFile(context)
             val file=AtomicFile(customTarget);writingImagePath=customTarget.path
             try{val output=file.startWrite();try{check(target!!.compress(Bitmap.CompressFormat.JPEG,90,output));file.finishWrite(output)}catch(e:Exception){file.failWrite(output);throw e}}finally{writingImagePath=null}
             context.getSharedPreferences("appearance",0).edit().putBoolean("dark_home",luminance/count<.48).putBoolean("custom_dark",luminance/count<.48).putString("wallpaper_mode","custom").putLong("wallpaper_revision",System.nanoTime()).apply()
-        }finally{target?.recycle();if(oriented!==decoded)oriented?.recycle();decoded?.recycle();temp.delete()}
+        }finally{target?.recycle();decoded?.recycle();temp.delete()}
     }
     fun prewarm(context:Context){
         AppThreads.onIo{
