@@ -60,7 +60,7 @@ jobs:
           if [[ "$status" == true ]]; then
             mkdir staged
             gh release download "$GITHUB_REF_NAME" --dir staged
-            if [[ -f staged/SHA256SUMS.txt && -f "staged/One-$APK_VERSION.apk" && -f "staged/One-$APK_VERSION-arm64-v8a.apk" && -f "staged/One-$APK_VERSION-armeabi-v7a.apk" ]]; then
+            if [[ -f staged/SHA256SUMS.txt && -f "staged/One-$APK_VERSION.apk" && -f "staged/One-$APK_VERSION-arm64-v8a.apk" && -f "staged/One-$APK_VERSION-armeabi-v7a.apk" && -f "staged/One-$APK_VERSION-kitkat-armeabi-v7a.apk" && -f "staged/One-$APK_VERSION-modern-armeabi-v7a.apk" ]]; then
               echo 'ready=true' >> "$GITHUB_OUTPUT"
             fi
           fi
@@ -90,6 +90,8 @@ jobs:
             exit 1
           fi
           ./gradlew :app:assembleRelease
+          ./gradlew :app:assembleRelease -PoneKitkatApk=true
+          ./gradlew :app:assembleRelease -PoneModernArmv7Apk=true
       - name: Verify packages and prepare assets
         if: steps.stage.outputs.published != 'true'
         env:
@@ -125,6 +127,24 @@ jobs:
               grep -Fx "native-code: 'arm64-v8a' 'armeabi-v7a'" <<< "$badging"
             fi
             cp "$apk" "dist/$name.apk"
+          done
+          for variant in kitkat modern; do
+            min_sdk=19
+            variant_dir=kitkat
+            if [[ "$variant" == modern ]]; then
+              min_sdk=21
+              variant_dir=modern-armv7
+            fi
+            name="One-$APK_VERSION-$variant-armeabi-v7a.apk"
+            apk="build/$variant_dir/app/outputs/apk/release/app-armeabi-v7a-release.apk"
+            if [[ "$STAGED" == true ]]; then apk="staged/$name"; fi
+            cp "$apk" "dist/$name"
+            python3 scripts/verify-apks.py "dist/$name"
+            "$tools/apksigner" verify --min-sdk-version "$min_sdk" --print-certs "$apk" | grep -Fx "Signer #1 certificate SHA-256 digest: $expected"
+            badging="$("$tools/aapt" dump badging "$apk")"
+            grep -F "package: name='com.tvbridge.app' versionCode='$code' versionName='$APK_VERSION'" <<< "$badging"
+            grep -Fx "sdkVersion:'$min_sdk'" <<< "$badging"
+            grep -Fx "native-code: 'armeabi-v7a'" <<< "$badging"
           done
           if [[ "$VERSION" != "$APK_VERSION" ]]; then
             cp "dist/One-$APK_VERSION.apk" "dist/One-$VERSION.apk"

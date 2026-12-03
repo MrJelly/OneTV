@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><meta name="theme-color" content="#e2ebf9"><meta name="referrer" content="no-referrer"><title>One · 手机控制</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0b0c10" media="(prefers-color-scheme: dark)"><meta name="referrer" content="no-referrer"><title>One · 手机控制</title>
 <style>
 :root{color-scheme:light;--text:#292f32;--muted:#697775;--accent:#59616d;--primary:linear-gradient(135deg,#7e8794,#4c545f);--surface:#ffffff50;--strong:#ffffff80;--input:#ffffff57;--border:#ffffffa0;--shadow:inset 0 1px #ffffffb0,0 2px 12px #374b4410;--blur:blur(24px) saturate(135%);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;background:#edf1ec;color:var(--text)}
 *{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}body{margin:0;min-height:100vh;min-height:100dvh;background:linear-gradient(125deg,#fff1e389 0%,#e9ebefd0 53%,#e8eef1bd 100%),#efefeb;background-attachment:fixed}body:before{content:'';position:fixed;inset:0;z-index:-1;background:radial-gradient(ellipse at 80% 35%,#bcddd438,transparent 60%);pointer-events:none}button,input,textarea,select{font:inherit;color:inherit}input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}button{cursor:pointer;border:0;-webkit-tap-highlight-color:transparent;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}button:disabled{opacity:.48;cursor:wait}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}button:active{transform:scale(.98)}svg{display:block;width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}.symbols{display:none}[hidden]{display:none!important}
@@ -41,16 +41,13 @@ button.is-loading{opacity:1;cursor:wait}
 #panel-live #customLiveTools{gap:8px;margin-bottom:8px}#customLiveTools button{min-height:36px;padding:8px 12px;margin:0;font-size:14px;font-weight:500;background:var(--surface);border:1px solid var(--border);color:var(--text);box-shadow:none}#customLiveTools svg{width:17px;height:17px}#panel-live .search{margin:0 0 8px}#panel-live .channel-filters{margin:0 0 8px}#panel-live #channelList{margin:0 0 8px!important}#panel-live #moreChannels{margin:0 0 8px}#panel-live{padding-bottom:var(--live-content-inset,0px)}.live-actions{bottom:calc(66px + env(safe-area-inset-bottom,0px))}#panel-live #moreChannels{margin:0}.volume [data-c=volumeMute]{font-size:14px;gap:6px}.volume [data-c=volumeMute] svg{width:21px;height:21px}
 
 :root{
-  --text:#18283e;--muted:#475b72;--accent:#315a85;
-  --primary:#a8c9daaa;--selection-ink:#23445a;--surface:#ffffff70;--strong:#ffffffb5;
+  --text:#111;--muted:#111;--accent:#111;
+  --primary:#dededeaa;--selection-ink:#111;--surface:#ffffff70;--strong:#ffffffb5;
   --input:#ffffff85;--border:#ffffffae;--shadow:0 8px 28px #203c6a12;
-  --blur:blur(22px) saturate(135%);background:#e2ebf9
+  --blur:blur(22px) saturate(135%);--page-base:#ededed;--nav-base:#ededed;--sheet-base:#ededed;--app-icon-radius:24.5%;background:var(--page-base)
 }
 body{
-  background:radial-gradient(ellipse at 8% 28%,#b9e5e8,transparent 58%),
-    radial-gradient(ellipse at 94% 68%,#d4c7f0,transparent 60%),
-    linear-gradient(145deg,#f3f7ff,#d9e7f9 55%,#ebeffa);
-  background-attachment:fixed
+  background:var(--page-base)
 }
 body:before{content:none}
 .glass,.dpad,.tabs,dialog,.live-actions,.remote-row,.volume,.remote-input-tabs,
@@ -60,10 +57,10 @@ body:before{content:none}
 .glass,.tabs,dialog,.live-actions{
   -webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur)
 }
-.tabs{background:#e7effbc9;border-top:1px solid var(--border)}
+.tabs{background:var(--nav-base);border-top:1px solid var(--border)}
 #panel-remote .remote-row{background:transparent}
-dialog{background:#e8effbe6;border:1px solid var(--border);box-shadow:var(--shadow)}
-dialog::backdrop{background:#162b4866}
+dialog{background:var(--sheet-base);border:1px solid var(--border);box-shadow:var(--shadow)}
+dialog::backdrop{background:#1115}
 .dialog-header{background:transparent}
 .secondary,.dpad button,.remote-row button,.volume button,.drop,
 .drop svg,.file-line svg,.favorite,.channel-mark,.channel-play,.tabs button{
@@ -88,7 +85,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .app{padding:calc(12px + env(safe-area-inset-top,0px)) 14px calc(90px + env(safe-area-inset-bottom,0px))}
 .section{padding:14px;margin-bottom:8px}
 .remote-input-tabs{margin:0 0 8px}
-dialog{width:min(440px,calc(100% - 28px));border-radius:10px;color:var(--text);background:#e8effbf2}
+dialog{width:min(440px,calc(100% - 28px));border-radius:10px;color:var(--text);background:var(--sheet-base)}
 .dialog-header{padding:14px 14px 8px;gap:10px}
 .dialog-header h2{font-size:17px;font-weight:650}
 .dialog-body{padding:0 14px 14px}
@@ -187,7 +184,7 @@ body[data-page="remote"] .app{width:100%;max-width:680px;padding-inline:max(10px
 .app-layout-actions{display:flex;gap:6px}
 #appList{display:grid;grid-template-columns:repeat(var(--app-cols,6),minmax(0,1fr));gap:14px 10px}
 .home-app{min-width:0;display:grid;gap:4px;text-align:center;user-select:none;-webkit-user-select:none}
-.home-app-face{display:grid;place-items:center;aspect-ratio:1/1;border-radius:22.5%;background:var(--input);color:var(--selection-ink);overflow:hidden}
+.home-app-face{display:grid;place-items:center;aspect-ratio:1/1;border-radius:var(--app-icon-radius);background:var(--input);color:var(--selection-ink);overflow:hidden}
 .home-app-face svg{width:47%;height:65%;fill:none;stroke:currentColor;stroke-width:1.7}
 .home-app span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
 .home-app[data-dragging=true]{opacity:.5;touch-action:none}
@@ -207,10 +204,9 @@ body .live-actions{left:0;right:0;width:100%;transform:none;bottom:var(--nav-hei
 .file-line .set-background{color:#315f95;background:#e2eef9}
 #appList{position:relative;gap:14px 7px;padding:5px 7px 8px}
 .home-app{position:relative;gap:5px;padding:0;border:0;background:none;cursor:grab}
-.home-app-face{width:100%;border-radius:22.5%;box-shadow:0 1px 2px #0002}
+.home-app-face{width:100%;box-shadow:0 1px 2px #0002}
 .home-app-face{position:relative}
 .home-app-face img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none}
-.home-app-face::after{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(180deg,rgba(255,255,255,.35),rgba(255,255,255,0) 55%),linear-gradient(0deg,rgba(255,255,255,.19),rgba(255,255,255,0) 45%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.28);pointer-events:none}
 .home-app[data-dragging=true]{opacity:1;z-index:2}
 .home-app[data-dragging=true] .home-app-face{transform:scale(1.12);box-shadow:0 8px 16px #0005}
 .home-app[data-dragging=true] span{opacity:0}
@@ -223,9 +219,11 @@ body .live-actions{left:0;right:0;width:100%;transform:none;bottom:var(--nav-hei
 }
 #panel-apps>.section{background:none;border:0;box-shadow:none;padding:0;backdrop-filter:none;-webkit-backdrop-filter:none}
 #appList{padding:8px 7px 10px;gap:14px 7px}
-.home-app-face{background-color:transparent;background-image:var(--app-glass,linear-gradient(135deg,#b5b5b599,#82828270));background-size:cover;overflow:hidden}
+.home-app-face{background:linear-gradient(135deg,#ffffff44,#ffffff08),#78787866;box-shadow:none;overflow:hidden}
+.home-app-face::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #ffffff55,inset 0 1px #ffffffa0,inset 0 -1px #ffffff42;pointer-events:none}
 .home-app:focus-visible{outline:0}
 .home-app:focus-visible .home-app-face,.home-app:active .home-app-face,.home-app[data-dragging=true] .home-app-face{box-shadow:0 0 0 1px #fff,0 5px 14px #25354a40;transform:scale(1.05)}
+.home-app:focus-visible .home-app-face::after{opacity:0}
 .home-app:focus-visible .home-app-label{font-weight:700}
 #appHiddenSection h2{margin:18px 5px 6px;color:var(--muted);font-weight:500;font-size:14px}
 #appHiddenList{border-radius:12px;overflow:hidden}
@@ -257,7 +255,7 @@ body .live-actions{box-shadow:none}
 #appsHeading{font-size:16px;line-height:20px}
 #appList{border-radius:12px;padding:12px 9px;gap:14px 7px}
 .app-shelf{left:4px;right:4px;top:4px;background:#7676801c}
-#appEditDialog{background:#e8effbf2;color:var(--text)}
+#appEditDialog{background:var(--sheet-base);color:var(--text)}
 #appEditDialog h2{text-align:center;margin:10px 0 14px}
 .app-sheet-art{width:min(224px,65%);margin:14px auto 0;border-radius:22.5%;box-shadow:none}
 #appActions{background:transparent;overflow:visible}
@@ -275,10 +273,9 @@ body .app-name-form input:not([type=file]){background:transparent;border:0;box-s
 .home-app .home-app-face::before{content:"";display:block;padding-top:100%}
 .home-app .home-app-face>img{position:absolute;inset:0}
 .home-app .home-app-label{display:block;width:100%;margin-top:5px;font-size:12px;line-height:16px;color:var(--text)}
-.home-app .home-app-folder{background:linear-gradient(145deg,#ffffff88,#ffffff42);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur)}
-.folder-mini{position:relative;display:block;align-self:start;aspect-ratio:1/1;border-radius:22.5%;overflow:hidden;background:#ffffff38;line-height:0}
+.home-app .home-app-folder{background:#e2e2e2}
+.folder-mini{position:relative;display:block;align-self:start;aspect-ratio:1/1;border-radius:var(--app-icon-radius);overflow:hidden;line-height:0}
 .folder-mini img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.folder-mini::after{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(180deg,rgba(255,255,255,.35),rgba(255,255,255,0) 55%),linear-gradient(0deg,rgba(255,255,255,.19),rgba(255,255,255,0) 45%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.35);pointer-events:none}
 .home-app-folder-preview{position:absolute;inset:9%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-content:start;gap:4%}
 .home-app-folder-preview img{width:100%;height:auto;aspect-ratio:1/1;object-fit:cover;border-radius:22.5%}
 #appEditDialog[open]{display:block;overflow:auto;overscroll-behavior:contain;animation:app-dialog-in .18s ease-out}
@@ -309,6 +306,520 @@ body .app-name-form input:not([type=file]){background:transparent;border:0;box-s
 .browser-video-list{display:grid;gap:8px}.browser-video-list button{display:flex;flex-direction:column;align-items:flex-start;gap:5px;width:100%;padding:12px;text-align:left}
 .browser-video-detail{font-size:12px;font-weight:400;color:var(--muted)}
 .browser-choice-section button[aria-pressed=true]{background:var(--primary);color:var(--selection-ink);box-shadow:inset 0 0 0 1px #648fa65c}
+
+#browserControls button:disabled,
+#browserPreferencesDialog button:disabled,#browserHistoryDialog button:disabled,#browserChoices button:disabled{opacity:.5}
+#panel-live .channel{border-bottom-color:#e2e2e2}
+#panel-live .channel-filters.has-group-select{padding:0;border:0;background:none}
+#panel-live #channelSearch,#panel-live #channelGroup{
+  height:var(--control-height);min-height:var(--control-height);
+  border:1px solid var(--border);border-radius:6px;background:var(--input);
+}
+#panel-live #channelGroup{line-height:normal;padding-inline:12px}
+#panel-live #sourcesButton{height:var(--control-height);border-radius:6px}
+#panel-live .channel-filters #favoriteChannels{
+  border:1px solid var(--border);background:var(--input);box-shadow:inset 0 1px #ffffff80;
+}
+#panel-live .channel-filters #favoriteChannels[aria-selected=true]{background:var(--strong)}
+/* === iOS 18 Liquid Glass & Tactile Remote Theme === */
+:root{
+  --ios-blue:#007AFF;
+  --ios-blue-grad:linear-gradient(160deg,#2F95FF 0%,#007AFF 55%,#0062D6 100%);
+  --text:#1C1C1E;
+  --muted:#6E6E73;
+  --accent:#007AFF;
+  --primary:var(--ios-blue-grad);
+  --selection-ink:#FFFFFF;
+  --surface:rgba(255,255,255,.78);
+  --strong:rgba(255,255,255,.96);
+  --input:rgba(118,118,128,.09);
+  --border:rgba(255,255,255,.88);
+  --hairline:rgba(60,60,67,.10);
+  --shadow:inset 0 1px 0 rgba(255,255,255,.95),0 8px 28px rgba(15,23,42,.06),0 1px 3px rgba(15,23,42,.04);
+  --blur:blur(28px) saturate(180%);
+  --page-base:#F2F2F7;
+  --nav-base:rgba(249,249,251,.84);
+  --sheet-base:rgba(246,246,249,.94);
+  --seg-track:rgba(118,118,128,.12);
+  --seg-thumb:#FFFFFF;
+  --seg-shadow:0 2px 8px rgba(0,0,0,.09),0 1px 2px rgba(0,0,0,.05);
+  --control-height:40px;
+  --control-text:14px;
+  background:var(--page-base);
+}
+body{
+  background:
+    radial-gradient(ellipse 80% 55% at 15% 0%,rgba(0,122,255,.08),transparent 60%),
+    radial-gradient(ellipse 70% 50% at 88% 12%,rgba(88,86,214,.06),transparent 58%),
+    linear-gradient(180deg,#F5F6FA 0%,#EFEFF4 100%);
+  background-attachment:fixed;
+  color:var(--text);
+  -webkit-font-smoothing:antialiased;
+}
+body *{font-weight:inherit!important}
+body{font-weight:400}
+h2,.dialog-header h2,#appsHeading{font-weight:600!important;letter-spacing:-.02em;color:var(--text)}
+.primary,.dpad .ok,button[aria-selected=true],button[aria-pressed=true]{font-weight:600!important}
+.channel-info strong,.drop strong,.browser-player-heading strong{font-weight:600!important}
+
+button{transition:transform .16s cubic-bezier(.25,.8,.25,1),background-color .16s ease,box-shadow .16s ease,color .16s ease}
+button:active{transform:scale(.95)}
+
+.glass,.section{
+  border-radius:20px;
+  background:var(--surface);
+  border:1px solid var(--border);
+  box-shadow:var(--shadow);
+  -webkit-backdrop-filter:var(--blur);
+  backdrop-filter:var(--blur);
+}
+.section{padding:16px;margin-bottom:12px}
+
+/* Inputs & Selects */
+input:not([type=file]):not([type=range]),textarea,select,
+#panel-live #channelSearch,#panel-live #channelGroup{
+  border-radius:12px;
+  background:var(--input);
+  border:1px solid transparent;
+  color:var(--text);
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.03);
+  transition:background-color .15s ease,box-shadow .15s ease,border-color .15s ease;
+}
+input:not([type=file]):not([type=range]):focus,textarea:focus,select:focus{
+  background:var(--strong);
+  border-color:rgba(0,122,255,.45);
+  box-shadow:0 0 0 3.5px rgba(0,122,255,.14);
+}
+input::placeholder,textarea::placeholder{color:var(--muted);opacity:.78}
+
+/* Buttons */
+.primary{
+  background:var(--ios-blue-grad);
+  color:#FFFFFF;
+  border:0;
+  border-radius:13px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.32),0 6px 16px rgba(0,122,255,.26);
+}
+.secondary,.channel-play,.source-choices button,#customLiveTools button,#panel-live #sourcesButton{
+  background:var(--surface);
+  color:var(--text);
+  border:1px solid var(--border);
+  border-radius:12px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 2px 8px rgba(15,23,42,.05);
+}
+.text-button{color:var(--ios-blue);font-weight:500!important}
+
+/* iOS Segmented Controls */
+.remote-input-tabs,#panel-live .live-modes,#panel-live .channel-filters{
+  background:var(--seg-track);
+  border:0;
+  border-radius:13px;
+  padding:3px;
+  gap:3px;
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.05);
+}
+.remote-input-tabs button,#panel-live .live-modes button,#panel-live .channel-filters .category-tab,#panel-live .channel-filters #favoriteChannels{
+  border-radius:10px;
+  color:var(--muted);
+  background:transparent;
+  border:0;
+  box-shadow:none;
+}
+body .remote-input-tabs button[aria-pressed=true],
+body #panel-live .live-modes button[aria-selected=true],
+body #panel-live .channel-filters .category-tab[aria-selected=true],
+body #panel-live .channel-filters #favoriteChannels[aria-selected=true],
+body .source-choices button.active{
+  background:var(--seg-thumb);
+  color:var(--text);
+  box-shadow:var(--seg-shadow);
+}
+#panel-live .channel-filters #favoriteChannels[aria-selected=true]{color:var(--ios-blue)}
+
+/* Sculpted Apple TV Siri Remote D-Pad */
+#remoteControls .dpad,.dpad{
+  border-radius:50%;
+  background:
+    radial-gradient(circle at 32% 24%,rgba(255,255,255,.96),rgba(235,237,243,.86) 68%,rgba(222,226,235,.92) 100%);
+  border:1px solid rgba(255,255,255,.95);
+  box-shadow:
+    inset 0 2px 3px rgba(255,255,255,1),
+    inset 0 -3px 8px rgba(15,23,42,.05),
+    0 14px 34px rgba(15,23,42,.10),
+    0 3px 10px rgba(15,23,42,.05);
+}
+.dpad:before,.dpad:after{background:linear-gradient(180deg,transparent 10%,rgba(60,60,67,.08) 32%,rgba(60,60,67,.08) 68%,transparent 90%)}
+.dpad button{color:#3A3A3C}
+.dpad button:active{background:rgba(0,122,255,.10);color:var(--ios-blue);transform:scale(.92)}
+.dpad .ok{
+  background:var(--ios-blue-grad);
+  color:#FFFFFF;
+  border:1px solid rgba(255,255,255,.45);
+  box-shadow:
+    0 0 0 6px rgba(255,255,255,.78),
+    inset 0 1.5px 1px rgba(255,255,255,.45),
+    0 8px 22px rgba(0,122,255,.32);
+  font-size:17px;
+  letter-spacing:.02em;
+}
+.dpad .ok:active{background:linear-gradient(160deg,#0066E5,#0051B8);color:#FFFFFF;transform:scale(.94)}
+
+/* Tactile Action Grid & Volume Pill */
+#remoteControls .remote-action-grid{gap:10px;margin-top:12px}
+#remoteControls .remote-action-grid button{
+  height:58px;
+  border-radius:16px;
+  background:var(--surface);
+  border:1px solid var(--border);
+  color:var(--text);
+  box-shadow:var(--shadow);
+  -webkit-backdrop-filter:var(--blur);
+  backdrop-filter:var(--blur);
+}
+#remoteControls .remote-action-grid button svg{color:#3A3A3C}
+.volume{
+  border-radius:16px;
+  background:var(--surface);
+  border:1px solid var(--border);
+  box-shadow:var(--shadow);
+  -webkit-backdrop-filter:var(--blur);
+  backdrop-filter:var(--blur);
+  margin:12px 0 0;
+}
+.volume button{color:var(--text);min-height:46px;height:46px}
+.volume button+button{border-left:1px solid var(--hairline)}
+
+/* Precision Touchpad */
+.touchpad{
+  border-radius:22px;
+  background:
+    radial-gradient(circle,rgba(60,60,67,.12) 1px,transparent 1px) 0 0/20px 20px,
+    linear-gradient(160deg,rgba(255,255,255,.86),rgba(242,243,248,.74));
+  border:1px solid var(--border);
+  box-shadow:inset 0 2px 10px rgba(15,23,42,.04),0 8px 26px rgba(15,23,42,.06);
+}
+.touchpad.active{
+  border-color:rgba(0,122,255,.42);
+  box-shadow:inset 0 2px 12px rgba(0,122,255,.08),0 0 0 3px rgba(0,122,255,.12);
+}
+
+/* Channels, Files & Dropzone */
+.drop{
+  border-radius:18px;
+  border:1.5px dashed rgba(0,122,255,.32);
+  background:rgba(0,122,255,.04);
+  color:var(--text);
+}
+.drop svg{color:var(--ios-blue)}
+.channel{border-bottom:1px solid var(--hairline)}
+.channel-mark{background:rgba(0,122,255,.10);color:var(--ios-blue);border:0;border-radius:10px;font-weight:600!important}
+.channel-play{color:var(--ios-blue);background:rgba(0,122,255,.10);border:0;border-radius:10px;font-weight:600!important}
+.favorite{color:#AEAEB2}
+.favorite[aria-pressed=true]{color:#FF9500}
+.file-line{border-bottom:1px solid var(--hairline)}
+.file-line .set-background{background:rgba(0,122,255,.10);color:var(--ios-blue);border:0}
+
+/* Floating iOS Tab Bar & Live Actions */
+.tabs{
+  background:var(--nav-base);
+  border-top:0.5px solid var(--hairline);
+  border-radius:0;
+  box-shadow:0 -4px 24px rgba(15,23,42,.04);
+  -webkit-backdrop-filter:var(--blur);
+  backdrop-filter:var(--blur);
+}
+.tabs button{color:#8E8E93;border-radius:12px}
+body .tabs button[aria-selected=true]{color:var(--ios-blue);background:transparent}
+body .live-actions{
+  background:var(--nav-base);
+  border-top:0.5px solid var(--hairline);
+  border-bottom:0;border-left:0;border-right:0;
+  -webkit-backdrop-filter:var(--blur);
+  backdrop-filter:var(--blur);
+}
+
+/* iOS Dialogs & Dynamic-Island Toast */
+dialog{
+  border-radius:22px;
+  background:var(--sheet-base);
+  border:1px solid var(--border);
+  box-shadow:0 24px 64px rgba(15,23,42,.22),0 2px 8px rgba(15,23,42,.08);
+  -webkit-backdrop-filter:var(--blur);
+  backdrop-filter:var(--blur);
+}
+dialog::backdrop{background:rgba(0,0,0,.28);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+#appEditDialog{border-radius:0 0 24px 24px;background:var(--sheet-base)}
+.app-sheet-group,.app-name-form{border-radius:14px;background:var(--surface);border:1px solid var(--border)}
+.app-sheet-row{color:var(--ios-blue);font-weight:500!important}
+.app-sheet-row[data-danger=true],#folderDissolve{color:#FF3B30}
+.toast,.toast[data-error=true]{
+  border-radius:999px;
+  padding:10px 20px;
+  background:rgba(28,28,30,.88);
+  color:#FFFFFF;
+  border:1px solid rgba(255,255,255,.14);
+  box-shadow:0 12px 32px rgba(0,0,0,.24);
+  font-weight:500!important;
+}
+.toast[data-error=true]{background:rgba(190,45,38,.92);color:#FFFFFF}
+
+/* Auto Dark Mode (Apple TV Remote Obsidian Ceramic) */
+@media(prefers-color-scheme:dark){
+  :root{
+    color-scheme:dark;
+    --ios-blue:#0A84FF;
+    --ios-blue-grad:linear-gradient(160deg,#3CA0FF 0%,#0A84FF 55%,#006BE0 100%);
+    --text:#F5F5F7;
+    --muted:#98989F;
+    --accent:#0A84FF;
+    --surface:rgba(30,32,38,.78);
+    --strong:rgba(44,46,54,.96);
+    --input:rgba(118,118,128,.22);
+    --border:rgba(255,255,255,.11);
+    --hairline:rgba(255,255,255,.10);
+    --shadow:inset 0 1px 0 rgba(255,255,255,.10),0 10px 30px rgba(0,0,0,.38);
+    --page-base:#0B0C10;
+    --nav-base:rgba(20,21,26,.86);
+    --sheet-base:rgba(26,28,34,.95);
+    --seg-track:rgba(118,118,128,.24);
+    --seg-thumb:rgba(58,60,68,.96);
+    --seg-shadow:0 2px 8px rgba(0,0,0,.35);
+  }
+  body{
+    background:
+      radial-gradient(ellipse 80% 55% at 15% 0%,rgba(10,132,255,.14),transparent 60%),
+      radial-gradient(ellipse 70% 50% at 88% 12%,rgba(94,92,230,.11),transparent 58%),
+      linear-gradient(180deg,#0E1015 0%,#090A0D 100%);
+  }
+  .secondary,.channel-play,.source-choices button,#customLiveTools button,#panel-live #sourcesButton{
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 2px 10px rgba(0,0,0,.28);
+  }
+  #remoteControls .dpad,.dpad{
+    background:radial-gradient(circle at 32% 24%,rgba(48,51,60,.95),rgba(28,30,36,.92) 70%,rgba(20,22,28,.96) 100%);
+    border-color:rgba(255,255,255,.12);
+    box-shadow:inset 0 1.5px 2px rgba(255,255,255,.12),0 16px 38px rgba(0,0,0,.52);
+  }
+  .dpad:before,.dpad:after{background:linear-gradient(180deg,transparent 10%,rgba(255,255,255,.08) 32%,rgba(255,255,255,.08) 68%,transparent 90%)}
+  .dpad button,#remoteControls .remote-action-grid button svg{color:#E5E5EA}
+  .dpad .ok{
+    box-shadow:0 0 0 6px rgba(18,19,24,.88),inset 0 1.5px 1px rgba(255,255,255,.35),0 8px 24px rgba(10,132,255,.38);
+  }
+  .touchpad{
+    background:
+      radial-gradient(circle,rgba(255,255,255,.14) 1px,transparent 1px) 0 0/20px 20px,
+      linear-gradient(160deg,rgba(32,34,42,.88),rgba(22,24,30,.82));
+  }
+  .drop{background:rgba(10,132,255,.08);border-color:rgba(10,132,255,.38)}
+  .channel-mark,.channel-play,.file-line .set-background{background:rgba(10,132,255,.18);color:#5AC8FA}
+  .app-shelf{background:rgba(255,255,255,.08)}
+  .home-app .home-app-folder{background:rgba(255,255,255,.10)}
+  #browserEngine,#browserSpeedChoice{color:var(--text)}
+  .toast{background:rgba(44,44,48,.92);border-color:rgba(255,255,255,.16)}
+}
+
+/* === Unified iOS Search Fields, Custom Selects & Live Filter Bar === */
+input[type=search],#channelSearch,#browserQuery{
+  -webkit-appearance:none;
+  appearance:none;
+  width:100%;
+  box-sizing:border-box;
+  height:44px;
+  min-height:44px;
+  padding:0 16px;
+  border-radius:14px;
+  background:var(--strong)!important;
+  border:1px solid var(--border)!important;
+  color:var(--text);
+  box-shadow:inset 0 1px 2px rgba(15,23,42,.05),0 2px 10px rgba(15,23,42,.05)!important;
+}
+#browserControls .browser-query input{padding:0 36px 0 14px;height:var(--control-height);min-height:var(--control-height)}
+#channelSearch::-webkit-search-decoration,
+#channelSearch::-webkit-search-cancel-button{
+  -webkit-appearance:none;
+  appearance:none;
+}
+#channelSearch:focus,#browserQuery:focus{
+  background:var(--strong)!important;
+  border-color:rgba(0,122,255,.55)!important;
+  box-shadow:0 0 0 3.5px rgba(0,122,255,.16)!important;
+}
+
+/* Balanced downward triangle (CSP-safe) & custom engine popover */
+select,#panel-live #channelGroup,#browserEngine,#browserSpeedChoice,#browserSourceChoice{
+  -webkit-appearance:none;
+  appearance:none;
+  height:var(--control-height);
+  min-height:var(--control-height);
+  padding:0 28px 0 12px;
+  border-radius:13px;
+  background-color:var(--strong);
+  background-image:
+    linear-gradient(62deg,transparent 50%,var(--muted) 50%),
+    linear-gradient(118deg,var(--muted) 50%,transparent 50%);
+  background-position:
+    calc(100% - 15.5px) center,
+    calc(100% - 11px) center;
+  background-size:4.5px 7px,4.5px 7px;
+  background-repeat:no-repeat;
+  border:1px solid var(--border);
+  color:var(--text);
+  -webkit-text-fill-color:var(--text);
+  box-shadow:0 2px 8px rgba(15,23,42,.04);
+  font-size:var(--control-text);
+  font-weight:500!important;
+  line-height:normal;
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+}
+.engine-picker{position:relative;min-width:0}
+.engine-picker select{position:absolute;inset:0;opacity:0;pointer-events:none;width:100%;height:100%}
+.engine-trigger{
+  width:100%;
+  height:var(--control-height);
+  min-height:var(--control-height);
+  padding:0 26px 0 12px;
+  border-radius:13px;
+  background-color:var(--strong);
+  background-image:
+    linear-gradient(62deg,transparent 50%,var(--muted) 50%),
+    linear-gradient(118deg,var(--muted) 50%,transparent 50%);
+  background-position:
+    calc(100% - 14.5px) center,
+    calc(100% - 10px) center;
+  background-size:4.5px 7px,4.5px 7px;
+  background-repeat:no-repeat;
+  border:1px solid var(--border);
+  color:var(--text);
+  font-size:var(--control-text);
+  font-weight:500!important;
+  text-align:left;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  box-shadow:0 2px 8px rgba(15,23,42,.04);
+}
+.engine-menu{
+  position:absolute;
+  top:calc(100% + 6px);
+  left:0;
+  min-width:112px;
+  z-index:40;
+  padding:4px;
+  border-radius:14px;
+  background:var(--sheet-base);
+  border:1px solid var(--border);
+  box-shadow:0 12px 32px rgba(15,23,42,.18);
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+}
+.engine-menu[hidden]{display:none}
+.engine-menu button{
+  width:100%;
+  height:36px;
+  min-height:36px;
+  padding:0 12px;
+  border:0;
+  border-radius:10px;
+  background:transparent;
+  color:var(--text);
+  font-size:14px;
+  text-align:left;
+}
+.engine-menu button[aria-selected=true]{
+  background:rgba(0,122,255,.12);
+  color:var(--ios-blue);
+  font-weight:600!important;
+}
+#browserControls .browser-search-row{
+  grid-template-columns:minmax(80px,90px) minmax(0,1fr) var(--control-height);
+  gap:8px;
+  margin:0 0 10px;
+}
+#browserControls .browser-search-row button.primary{
+  border-radius:13px;
+  width:var(--control-height);
+  height:var(--control-height);
+}
+#browserSpeedChoice{
+  padding:0 24px 0 10px;
+  background-position:
+    calc(100% - 13.5px) center,
+    calc(100% - 9px) center;
+}
+
+/* Live source dialog buttons (使用中 / 更新频道 / 删除) */
+#sourceList .section{padding:14px;margin-bottom:10px}
+#sourceList .section h2{font-size:15px;margin:0 0 10px}
+#sourceList .split{gap:8px;align-items:center}
+#sourceList .split button{
+  margin:0;
+  height:36px;
+  min-height:36px;
+  border-radius:10px;
+  padding:0 10px;
+  font-size:13px;
+}
+#sourceList .split button:disabled{
+  opacity:1;
+  cursor:default;
+  background:rgba(0,122,255,.12);
+  color:var(--ios-blue);
+  border:1px solid rgba(0,122,255,.22);
+  box-shadow:none;
+  font-weight:600!important;
+}
+#sourceList .split .text-button{
+  flex:0 0 60px;
+  background:rgba(255,59,48,.10);
+  color:#FF3B30;
+  border:0;
+  font-weight:500!important;
+}
+
+/* Live filter row: dropdown + favorite button vs segmented tabs */
+#panel-live .search{margin:0 0 10px}
+#panel-live .channel-filters{margin:0 0 10px}
+#panel-live .channel-filters.has-group-select{
+  background:none;
+  border:0;
+  padding:0;
+  gap:8px;
+  box-shadow:none;
+}
+#panel-live .channel-filters.has-group-select #favoriteChannels{
+  flex:0 0 32%;
+  min-width:104px;
+  height:var(--control-height);
+  min-height:var(--control-height);
+  border-radius:13px;
+  background:var(--strong);
+  border:1px solid var(--border);
+  color:var(--text);
+  box-shadow:0 2px 8px rgba(15,23,42,.04);
+}
+#panel-live .channel-filters.has-group-select #favoriteChannels[aria-selected=true]{
+  background:var(--ios-blue-grad);
+  border-color:transparent;
+  color:#FFFFFF;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.32),0 5px 14px rgba(0,122,255,.26);
+}
+#panel-live #customLiveTools{gap:8px;margin-bottom:10px}
+#panel-live #customLiveTools button{
+  height:var(--control-height);
+  min-height:var(--control-height);
+  border-radius:13px;
+}
+#panel-live #addLive{
+  background:var(--ios-blue-grad);
+  color:#FFFFFF;
+  border:0;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.32),0 5px 14px rgba(0,122,255,.24);
+}
+@media(prefers-color-scheme:dark){
+  #sourceList .split button:disabled{background:rgba(10,132,255,.20);color:#5AC8FA;border-color:rgba(10,132,255,.30)}
+  #sourceList .split .text-button{background:rgba(255,69,58,.18);color:#FF453A}
+}
 </style></head><body data-page="remote">
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg"><defs>
 <symbol id="tabRemoteGlyph" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="12" cy="9" r="3"/><path d="M8 16h2m4 0h2"/></symbol>
@@ -356,7 +867,7 @@ body .app-name-form input:not([type=file]){background:transparent;border:0;box-s
 </div>
 <div id="browserControls" hidden>
 <form id="browserSearchForm" class="browser-search-row">
-<select id="browserEngine" aria-label="搜索引擎"><option value="bing">必应</option><option value="baidu">百度</option><option value="google">Google</option></select>
+<div class="engine-picker" id="browserEnginePicker"><select id="browserEngine" aria-label="搜索引擎"><option value="bing">必应</option><option value="baidu">百度</option><option value="google">Google</option></select><button type="button" class="engine-trigger" id="browserEngineTrigger" aria-haspopup="listbox" aria-expanded="false">必应</button><div class="engine-menu" id="browserEngineMenu" role="listbox" hidden><button type="button" role="option" data-val="bing" aria-selected="true">必应</button><button type="button" role="option" data-val="baidu" aria-selected="false">百度</button><button type="button" role="option" data-val="google" aria-selected="false">Google</button></div></div>
 <div class="browser-query"><input id="browserQuery" type="text" maxlength="2000" inputmode="search" enterkeyhint="search" placeholder="网址或关键词" aria-label="网址或关键词" required><button type="button" id="browserClear" aria-label="清空搜索" hidden><svg aria-hidden="true"><use href="#close"/></svg></button></div>
 <button class="primary compact" aria-label="搜索"><svg aria-hidden="true"><use href="#searchIcon"/></svg></button>
 </form>
@@ -430,8 +941,13 @@ async function ensurePad(status=null){
  if(padSync)return padSync;
  padSync=(async()=>{
   let s=status||JSON.parse(await post('/status','',5000));
-  if(!s.pointerReady&&s.adbReady&&s.overlayAllowed){await post('/command','pointerMode\non',10000);s=JSON.parse(await post('/status','',5000))}
-  padReady=!!s.pointerReady;return padReady;
+  padForeground=!!s.foreground;
+  if(!s.pointerReady&&(s.pointerInputReady??s.adbReady)&&s.overlayAllowed){
+   try{await post('/command','pointerMode\non',10000);s=JSON.parse(await post('/status','',5000))}
+   catch(e){if(!padForeground||!token)throw e}
+  }
+  padForeground=!!s.foreground;
+  padReady=!!s.pointerReady;refreshPadSetup();return padReady||padForeground;
  })();
  try{return await padSync}finally{padSync=null}
 }
@@ -441,10 +957,11 @@ async function check(){
  checkPending=(async()=>{
    let status;
    try{status=JSON.parse(await post('/status','',5000))}
-   catch(e){padReady=false;connection('offline','连接中断');if(token)offlineFails++;if(!token)say(e.message,true);return false}
+   catch(e){padReady=false;padForeground=false;refreshPadSetup();connection('offline','连接中断');if(token)offlineFails++;if(!token)say(e.message,true);return false}
    offlineFails=0;connection('online','已连接');
    if(browserMode)renderBrowser({...status.browser,settings:status.browserSettings||status.browser?.settings});
    padReady=!!status.pointerReady;
+   padForeground=!!status.foreground;
    refreshPadSetup();
    return true;
  })();
@@ -458,8 +975,9 @@ function showRemoteText(show){$('toggleRemoteText').setAttribute('aria-expanded'
 $('remoteTextDialog').addEventListener('close',()=>{$('toggleRemoteText').setAttribute('aria-expanded','false')});
 $('toggleRemoteText').onclick=()=>showRemoteText(!$('remoteTextDialog').open);
 $('remoteTextForm').onsubmit=async e=>{e.preventDefault();const value=$('remoteText').value;if(!value.length)return;const send=$('sendRemoteText');send.disabled=true;try{const result=await post('/command','inputText\n'+value,30000);$('remoteText').value='';showRemoteText(false);say(result||'已输入到电视')}catch(error){say(error.message,true)}finally{send.disabled=false}};
-let padReady=false,padSync=null,padMode=false,padGesture=null,padPending={x:0,y:0,scroll:false},padSending=false,padTimer=null;
-function resetPad(){padReady=false;padGesture=null;padPending={x:0,y:0,scroll:false};clearTimeout(padTimer);padTimer=null;$('touchpad').classList.remove('active')}
+let padReady=false,padForeground=false,padSync=null,padMode=false,padGesture=null,padPending={x:0,y:0,scroll:false},padSending=false,padTimer=null;
+let focusSwipe={x:0,y:0};
+function resetPad(){padReady=false;padForeground=false;padGesture=null;padPending={x:0,y:0,scroll:false};focusSwipe={x:0,y:0};clearTimeout(padTimer);padTimer=null;$('touchpad').classList.remove('active')}
 const pendingRemoteKeys=[];
 let sendingRemoteKeys=false;
 async function queueRemoteKey(key){
@@ -479,7 +997,12 @@ async function queueRemoteKey(key){
   }
 }
 let browserMode=false;
-function refreshPadSetup(){ $('pointerSetup').hidden=!padMode||browserMode||padReady; }
+function refreshPadSetup(){
+ const focusMode=padMode&&!browserMode&&!padReady&&padForeground;
+ $('pointerSetup').hidden=!padMode||browserMode||padReady;
+ $('touchPadTitle').textContent=browserMode?'滑动控制网页光标':focusMode?'滑动移动 One 焦点':'滑动控制全局光标';
+ $('touchpad').querySelector('.touchpad-note').textContent=focusMode?'滑动移动焦点 · 轻点确认':'单指移动 · 轻点选择 · 双指滚动';
+}
 function setRemoteMode(mode){
   resetPad();
   pendingRemoteKeys.length=0;
@@ -488,7 +1011,6 @@ function setRemoteMode(mode){
   $('remoteControls').hidden=browserMode;
   $('browserControls').hidden=!browserMode;
   $(browserMode?'browserPadSlot':'remotePadSlot').append($('touchPanel'));
-  $('touchPadTitle').textContent=browserMode?'滑动控制网页光标':'滑动控制全局光标';
   $('keyPanel').hidden=padMode;
   $('touchPanel').hidden=!padMode;
   $('keysMode').setAttribute('aria-pressed',String(mode==='keys'));
@@ -499,7 +1021,12 @@ function setRemoteMode(mode){
 }
 $('keysMode').onclick=()=>setRemoteMode('keys');
 $('padMode').onclick=()=>{setRemoteMode('pad');check()};
-$('pointerSetup').onclick=()=>command('pointerSetup','',true);
+$('pointerSetup').onclick=async()=>{
+ const button=$('pointerSetup');button.disabled=true;
+ try{
+  if(await command('pointerSetup','',true)&&await check()&&!padReady)say('请在运行 One 的设备上完成光标授权');
+ }finally{button.disabled=false}
+};
 $('browserTools').onclick=()=>{setRemoteMode('browser');check()};
 try{const saved=localStorage.getItem('one-pad-mode');setRemoteMode(saved==='pad'||saved==='browser'?saved:'keys')}catch{setRemoteMode('keys')}
 async function flushPad(){
@@ -507,16 +1034,30 @@ async function flushPad(){
  const p=padPending;if(!p.x&&!p.y)return;padPending={x:0,y:0,scroll:p.scroll};padSending=true;
  const body=(browserMode?(p.scroll?'browserTouchScroll':'browserTouchMove'):(p.scroll?'touchScroll':'touchMove'))+'\n'+Math.round(p.x)+','+Math.round(p.y);
  try{
-  if(!padReady&&!await ensurePad())throw Error('请先在遥控设置中开启系统遥控和全局光标');
+  if(!padReady&&!padForeground&&!await ensurePad())throw Error('请先打开电视上的 One，或启用全局光标');
   if(!padMode)return;
-  try{await post('/command',body,4000)}catch(e){padReady=false;if(e.status===409&&!p.scroll&&await ensurePad())await post('/command',body,4000);else throw e}
+  if(!browserMode&&!padReady){sendFocusSwipe(p);return}
+  try{await post('/command',body,4000)}catch(e){
+   padReady=false;
+   if(e.status!==409||p.scroll||!await ensurePad())throw e;
+   if(!browserMode&&!padReady)sendFocusSwipe(p);else await post('/command',body,4000);
+  }
  }catch(e){padReady=false;padPending.x=padPending.y=0;say(e.message,true)}finally{padSending=false;if(padMode&&(padPending.x||padPending.y))padTimer=setTimeout(flushPad,40)}
 }
-async function tapPad(){try{if(!padReady&&!await ensurePad())throw Error('请先在遥控设置中开启系统遥控和全局光标');if(padMode&&!await command(browserMode?'browserTouchClick':'touchClick','',true))padReady=false}catch(e){padReady=false;say(e.message,true)}}
+function sendFocusSwipe(p){
+ if(p.scroll)return;
+ focusSwipe.x+=p.x;focusSwipe.y+=p.y;
+ const horizontal=Math.abs(focusSwipe.x)>=Math.abs(focusSwipe.y);
+ const distance=horizontal?focusSwipe.x:focusSwipe.y;
+ if(Math.abs(distance)<36)return;
+ focusSwipe={x:0,y:0};
+ queueRemoteKey(horizontal?(distance>0?'right':'left'):(distance>0?'down':'up'));
+}
+async function tapPad(){try{if(!padReady&&!padForeground&&!await ensurePad())throw Error('请先打开电视上的 One，或启用全局光标');if(padMode&&!await command(browserMode?'browserTouchClick':padReady?'touchClick':'ok','',true))padReady=false}catch(e){padReady=false;say(e.message,true)}}
 function queuePad(x,y,scroll){if(padPending.scroll!==scroll){padPending.x=padPending.y=0}padPending.scroll=scroll;padPending.x=Math.max(-240,Math.min(240,padPending.x+x));padPending.y=Math.max(-240,Math.min(240,padPending.y+y));if(!padTimer&&!padSending)padTimer=setTimeout(flushPad,40)}
 const pad=$('touchpad');
 function touchCenter(touches){return {x:Array.from(touches).reduce((n,t)=>n+t.clientX,0)/touches.length,y:Array.from(touches).reduce((n,t)=>n+t.clientY,0)/touches.length}}
-pad.addEventListener('touchstart',e=>{e.preventDefault();const c=touchCenter(e.touches);if(!padGesture)padGesture={start:Date.now(),distance:0,multi:false};Object.assign(padGesture,{x:c.x,y:c.y,count:e.touches.length,multi:padGesture.multi||e.touches.length>1});pad.classList.add('active')},{passive:false});
+pad.addEventListener('touchstart',e=>{e.preventDefault();const c=touchCenter(e.touches);if(!padGesture){padGesture={start:Date.now(),distance:0,multi:false};focusSwipe={x:0,y:0}}Object.assign(padGesture,{x:c.x,y:c.y,count:e.touches.length,multi:padGesture.multi||e.touches.length>1});pad.classList.add('active')},{passive:false});
 pad.addEventListener('touchmove',e=>{e.preventDefault();if(!padGesture)return;const c=touchCenter(e.touches),g=padGesture;if(e.touches.length===g.count){const x=c.x-g.x,y=c.y-g.y;g.distance+=Math.hypot(x,y);queuePad(g.multi?-x*2:x*1.8,g.multi?-y*2:y*1.8,g.multi)}Object.assign(g,{x:c.x,y:c.y,count:e.touches.length})},{passive:false});
 pad.addEventListener('touchend',e=>{e.preventDefault();if(e.touches.length){if(padGesture){const c=touchCenter(e.touches);Object.assign(padGesture,{x:c.x,y:c.y,count:e.touches.length})}return}const g=padGesture;padGesture=null;pad.classList.remove('active');flushPad();if(g&&!g.multi&&g.distance<8&&Date.now()-g.start<350)tapPad()},{passive:false});
 pad.addEventListener('touchcancel',()=>{padGesture=null;padPending.x=padPending.y=0;clearTimeout(padTimer);padTimer=null;pad.classList.remove('active')});
@@ -527,7 +1068,11 @@ const engines={
   baidu:'https://www.baidu.com/s?wd=',
   google:'https://www.google.com/search?q='
 };
-$('browserEngine').onchange=async()=>{await command('browserSearchEngine',$('browserEngine').value,true);await check()};
+function syncEnginePicker(){const sel=$('browserEngine'),trig=$('browserEngineTrigger'),menu=$('browserEngineMenu');if(!sel||!trig||!menu)return;const opt=sel.options[sel.selectedIndex];trig.textContent=opt?opt.textContent:'必应';menu.querySelectorAll('button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.val===sel.value)));}
+$('browserEngineTrigger').onclick=(e)=>{e.stopPropagation();const m=$('browserEngineMenu');const open=m.hidden;m.hidden=!open;$('browserEngineTrigger').setAttribute('aria-expanded',String(open));};
+$('browserEngineMenu').onclick=async(e)=>{const btn=e.target.closest('button[data-val]');if(!btn)return;$('browserEngine').value=btn.dataset.val;syncEnginePicker();$('browserEngineMenu').hidden=true;$('browserEngineTrigger').setAttribute('aria-expanded','false');await command('browserSearchEngine',$('browserEngine').value,true);await check();};
+document.addEventListener('click',()=>{const m=$('browserEngineMenu');if(m&&!m.hidden){m.hidden=true;$('browserEngineTrigger').setAttribute('aria-expanded','false');}});
+$('browserEngine').onchange=async()=>{syncEnginePicker();await command('browserSearchEngine',$('browserEngine').value,true);await check()};
 const browserQuery=$('browserQuery'),browserClear=$('browserClear');
 browserQuery.addEventListener('input',()=>{browserClear.hidden=!browserQuery.value});
 browserClear.onclick=()=>{browserQuery.value='';browserClear.hidden=true;browserQuery.focus()};
@@ -544,7 +1089,7 @@ const browserTime=ms=>{const seconds=Math.floor((ms||0)/1000);return Math.floor(
 function renderBrowser(state={}){
   lastBrowserState=state;
   const settings=state.settings||{};
-  if(engines[settings.searchEngine]&&document.activeElement!==$('browserEngine'))$('browserEngine').value=settings.searchEngine;
+  if(engines[settings.searchEngine]&&document.activeElement!==$('browserEngine')){$('browserEngine').value=settings.searchEngine;syncEnginePicker();}
   $('browserAutoFullscreen').querySelector('.browser-setting-value').textContent=settings.autoFullscreen?'开启':'关闭';
   $('browserAutoFullscreen').setAttribute('aria-pressed',String(!!settings.autoFullscreen));
   const phase=state.phase||'idle',session=phase!=='idle';
@@ -715,12 +1260,12 @@ $('confirmDeleteFile').onclick=async()=>{
   }catch(error){say(error.message,true)}
   finally{button.disabled=false}
 };
-async function loadFiles(silent=false){try{const files=JSON.parse(await post('/files'));$('receivedFiles').replaceChildren(...files.map(file=>{const row=fileRow(file);if(/\.(jpe?g|png|webp|bmp|gif)$/i.test(file.name)){const background=document.createElement('button');background.className='secondary compact set-background';background.textContent='设为背景';background.onclick=async()=>{if(await command('wallpaperSet',file.name))say('桌面背景已更新')};row.append(background)}const save=document.createElement('button');save.className='secondary compact';save.textContent='保存';save.setAttribute('aria-label','保存 '+file.name);save.onclick=async()=>{try{const r=await fetch('/files/download',{method:'POST',headers:{'X-TV-Token':token,'Content-Type':'text/plain;charset=UTF-8'},body:file.name,cache:'no-store'});if(r.status===401){token='';store.set('');render();throw Error('连接已过期，请重新扫描电视二维码。')}if(!r.ok)throw Error(await r.text()||'保存失败');const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),4000);say('已保存 '+file.name);}catch(e){say(e.message,true)}};row.append(save);const remove=document.createElement('button');remove.className='channel-play';remove.textContent='删除';remove.setAttribute('aria-label','删除 '+file.name);remove.onclick=()=>{pendingDeleteFile=file.name;$('deleteFileName').textContent=file.name;openDialog('deleteFileDialog')};row.append(remove);return row}));if(!files.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='电视尚未收到文件';$('receivedFiles').append(empty);}}catch(e){if(!silent)say(e.message,true)}}
+async function loadFiles(silent=false){try{const files=JSON.parse(await post('/files'));$('receivedFiles').replaceChildren(...files.map(file=>{const row=fileRow(file);if(/\.(jpe?g|png|webp|bmp|gif)$/i.test(file.name)){const background=document.createElement('button');background.className='secondary compact set-background';background.textContent='设为背景';background.onclick=async()=>{if(await command('wallpaperSet',file.name))say('桌面背景已更新')};row.append(background)}const save=document.createElement('button');save.className='secondary compact';save.textContent='保存';save.setAttribute('aria-label','保存 '+file.name);save.onclick=async()=>{try{const ticket=await post('/files/download-ticket',file.name);const a=document.createElement('a');a.href='/files/download?ticket='+encodeURIComponent(ticket);a.download=file.name;document.body.append(a);a.click();a.remove();say('已开始下载 '+file.name);}catch(e){say(e.message,true)}};row.append(save);const remove=document.createElement('button');remove.className='channel-play';remove.textContent='删除';remove.setAttribute('aria-label','删除 '+file.name);remove.onclick=()=>{pendingDeleteFile=file.name;$('deleteFileName').textContent=file.name;openDialog('deleteFileDialog')};row.append(remove);return row}));if(!files.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='电视尚未收到文件';$('receivedFiles').append(empty);}}catch(e){if(!silent)say(e.message,true)}}
 $('refreshFiles').onclick=()=>loadFiles();$('refreshApps').onclick=()=>loadApps(true);$('cancel').onclick=()=>activeUpload?.abort();
 $('upload').onclick=async()=>{const files=Array.from($('files').files);if(!files.length)return;$('upload').disabled=true;$('files').disabled=true;$('cancel').hidden=false;$('progress').hidden=false;
 try{for(const file of files){if(file.size>1073741824)throw Error(file.name+' 超过 1 GB');$('progress').value=0;await new Promise((resolve,reject)=>{const x=new XMLHttpRequest();activeUpload=x;x.open('POST','/upload?name='+encodeURIComponent(file.name));x.setRequestHeader('X-TV-Token',token);x.timeout=3600000;x.upload.onprogress=e=>{if(e.lengthComputable){$('progress').value=e.loaded/e.total*100;$('uploadState').textContent='正在发送 '+file.name+' · '+Math.round(e.loaded/e.total*100)+'%';}};x.onload=()=>{if(x.status===200){$('uploadState').textContent=x.responseText;resolve();}else{if(x.status===401){token='';store.set('');render();}reject(Error(x.responseText||'上传失败'));}};x.onerror=()=>reject(Error('网络中断，请检查 Wi-Fi 后重试。'));x.onabort=()=>reject(Error('发送已取消，未完成文件会清理。'));x.ontimeout=()=>reject(Error('上传超时，请重试。'));x.send(file);});}say('文件已送达电视。');$('uploadState').textContent='全部文件发送完成。';$('files').value='';$('selectedFiles').replaceChildren();await loadFiles();}catch(e){$('uploadState').textContent=e.message;say(e.message,true);}finally{activeUpload=null;$('upload').disabled=!$('files').files.length;$('files').disabled=false;$('cancel').hidden=true;}};
 function categoryLabel(value){return {'全部频道':'全部','收藏频道':'收藏','地方卫视':'卫视'}[value]||value;}
-function renderCategoryFilters(){const groups=[...new Set(liveData.channels.map(c=>c.group).filter(g=>g!=='全部频道'&&g!=='收藏频道'))];const tabs=$('channelTabs');tabs.hidden=groups.length>3;$('channelGroup').hidden=!tabs.hidden;tabs.replaceChildren(...['全部频道',...groups].map(g=>{const b=document.createElement('button');b.textContent=categoryLabel(g);b.className='category-tab';b.setAttribute('role','tab');b.setAttribute('aria-selected',String(!favoriteOnly&&$('channelGroup').value===g));b.onclick=()=>{favoriteOnly=false;$('channelGroup').value=g;visibleLimit=80;updateFavoriteFilter();renderChannels()};return b}));}
+function renderCategoryFilters(){const groups=[...new Set(liveData.channels.map(c=>c.group).filter(g=>g!=='全部频道'&&g!=='收藏频道'))];const tabs=$('channelTabs');tabs.hidden=groups.length>3;$('channelGroup').hidden=!tabs.hidden;$('channelGroup').parentElement.classList.toggle('has-group-select',tabs.hidden);tabs.replaceChildren(...['全部频道',...groups].map(g=>{const b=document.createElement('button');b.textContent=categoryLabel(g);b.className='category-tab';b.setAttribute('role','tab');b.setAttribute('aria-selected',String(!favoriteOnly&&$('channelGroup').value===g));b.onclick=()=>{favoriteOnly=false;$('channelGroup').value=g;visibleLimit=80;updateFavoriteFilter();renderChannels()};return b}));}
 async function loadLive(force=false){
  if(livePending){await livePending;if(!force)return;}
  const task=(async()=>{try{
@@ -761,10 +1306,6 @@ function updateAppArtVersion(version){
   appArtVersion=version;
   for(const pending of appArt.values())pending.then(url=>{if(url)URL.revokeObjectURL(url)});
   appArt.clear();
-  const glass=fetch('/appArtwork',{method:'POST',headers:{'X-TV-Token':token,'Content-Type':'text/plain;charset=UTF-8'},body:'one:icon-glass'})
-    .then(r=>{if(!r.ok)throw Error();return r.blob()}).then(blob=>URL.createObjectURL(blob)).catch(()=>'');
-  appArt.set(version+':glass',glass);
-  glass.then(url=>{if(url&&version===appArtVersion)document.documentElement.style.setProperty('--app-glass','url("'+url+'")')});
 }
 function addAppArtwork(face,id){
   const img=document.createElement('img');img.alt='';img.draggable=false;
@@ -962,7 +1503,7 @@ $('directForm').onsubmit=async e=>{e.preventDefault();const body='liveDirect\n'+
 $('sourcesButton').onclick=async()=>{await loadLive();$('sourceList').replaceChildren(...liveData.sources.map(s=>{const section=document.createElement('div');section.className='section glass';const title=document.createElement('h2');title.textContent=(s.name)+' · '+s.count+' 个频道';const controls=document.createElement('div');controls.className='split';const choose=document.createElement('button');choose.className='secondary compact';choose.textContent=s.url===liveData.active?'使用中':'切换';choose.disabled=s.url===liveData.active;choose.onclick=async()=>{await command('liveSource',s.url,true);await loadLive();$('sourceDialog').close()};controls.append(choose);if(s.url!=='local'){const update=document.createElement('button');update.className='secondary compact';update.textContent='更新频道';update.onclick=()=>liveJob('/live/subscribe',s.url);controls.append(update)}const remove=document.createElement('button');remove.className='text-button';remove.textContent='删除';remove.onclick=async()=>{if(confirm('删除这个直播源？')){await command('liveRemove',s.url,true);await loadLive();section.remove()}};controls.append(remove);section.append(title,controls);return section}));openDialog('sourceDialog');};
 
 function resumeConnection(){resetPad();if(!document.hidden)check()}
-document.addEventListener('visibilitychange',resumeConnection);window.addEventListener('pageshow',resumeConnection);window.addEventListener('online',resumeConnection);setInterval(()=>{if(!document.hidden&&token){if(tab!=='remote'||!browserMode)check();if(tab==='files'&&!activeUpload)loadFiles(true);if(tab==='live'&&!liveSwitching)loadLive()}},6000);
+document.addEventListener('visibilitychange',resumeConnection);window.addEventListener('pageshow',resumeConnection);window.addEventListener('online',resumeConnection);setInterval(()=>{if(!document.hidden&&token){if(tab!=='remote'||!browserMode)check();if(tab==='files'&&!activeUpload)loadFiles(true);if(tab==='live'&&!liveSwitching)loadLive();if(tab==='apps')loadApps()}},6000);
 render();switchTab('remote');
 (async()=>{
   if(token)await check();

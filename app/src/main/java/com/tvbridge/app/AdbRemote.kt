@@ -54,12 +54,21 @@ class AdbRemote(context:Context){
     fun restore():Boolean {
         if(!enabled())return false
         if(ready)return true
-        return try{check(shell("echo tvbridge-adb-ready",port(),false).contains("tvbridge-adb-ready"));ready=true;message="系统遥控已连接";true}catch(_:Exception){ready=false;message="系统遥控暂未连接，请检查电视调试授权";false}
+        return try{check(shell("echo tvbridge-adb-ready",port(),false).contains("tvbridge-adb-ready"));ready=true;message="系统遥控已连接";true}catch(_:Exception){
+            if(WirelessAdbBackend.supported()){
+                val discovered=WirelessAdbBackend.discoverConnectPort(appContext)
+                if(discovered in 1024..65535&&discovered!=port()){
+                    val ok=runCatching{check(shell("echo tvbridge-adb-ready",discovered,false).contains("tvbridge-adb-ready"));prefs.edit().putInt("port",discovered).apply();ready=true;message="系统遥控已自动重连";true}.getOrDefault(false)
+                    if(ok)return true
+                }
+            }
+            ready=false;message="系统遥控暂未连接，请检查电视调试授权";false
+        }
     }
-    fun connect(port:Int):Boolean {
+    fun connect(port:Int):Boolean = synchronized(adbLock) {
         if(port !in 1024..65535){message="端口应为 1024–65535";return false}
         val generation=connectionGeneration
-        return try{val result=shell("echo tvbridge-adb-ready",port,true);check(result.contains("tvbridge-adb-ready")){"ADB 测试未通过"};synchronized(connectionStateLock){check(generation==connectionGeneration){"连接已取消"};prefs.edit().putInt("port",port).putBoolean("enabled",true).apply();ready=true};message="ADB 已授权，可跨应用遥控";true}catch(e:Exception){ready=false;message="连接未完成：${e.message?:"请检查调试端口和屏幕授权"}";false}
+        try{val result=shell("echo tvbridge-adb-ready",port,true);check(result.contains("tvbridge-adb-ready")){"ADB 测试未通过"};synchronized(connectionStateLock){check(generation==connectionGeneration){"连接已取消"};prefs.edit().putInt("port",port).putBoolean("enabled",true).apply();ready=true};message="ADB 已授权，可跨应用遥控";true}catch(e:Exception){if(generation!=connectionGeneration){closeAdb();return@synchronized false};ready=false;message="连接未完成：${e.message?:"请检查调试端口和屏幕授权"}";false}
     }
     @Volatile var authReport:List<Pair<String,Boolean>> = emptyList()
         private set
@@ -122,7 +131,19 @@ class AdbRemote(context:Context){
                     android.provider.Settings.Secure.getInt(appContext.contentResolver,android.provider.Settings.Secure.ACCESSIBILITY_ENABLED,0)==1
             }.getOrDefault(false)
             if(android.os.Build.VERSION.SDK_INT>=24){
-                runCatching{shell("cmd notification allow_listener $pkg/.DesktopRevivalService",port(),false)}
+                runCatching{
+                    if(android.os.Build.VERSION.SDK_INT>=26){
+                        shell("cmd notification allow_listener $pkg/.DesktopRevivalService",port(),false)
+                    }else{
+                        val listenerComp=ComponentName(appContext,DesktopRevivalService::class.java)
+                        val cur=cleanSetting(shell("settings get secure enabled_notification_listeners",port(),false))
+                        val listed=cur.split(':').mapNotNull{ComponentName.unflattenFromString(it)}
+                        if(listenerComp !in listed){
+                            val joined=(listed.map{it.flattenToString()}+listenerComp.flattenToString()).joinToString(":")
+                            shell("settings put secure enabled_notification_listeners ${ShellArgument.quote(joined)}",port(),false)
+                        }
+                    }
+                }
                 val listener=ComponentName(appContext,DesktopRevivalService::class.java)
                 report["通知监听"]=android.provider.Settings.Secure.getString(appContext.contentResolver,"enabled_notification_listeners").orEmpty()
                     .split(':').any{ComponentName.unflattenFromString(it)==listener}
@@ -262,32 +283,50 @@ class AdbRemote(context:Context){
         try{
             socket.connect(InetSocketAddress("127.0.0.1",port),2500)
             socket.soTimeout=if(authorize)30000 else timeout
-            val input=DataInputStream(BufferedInputStream(socket.getInputStream()));val output=socket.getOutputStream()
+            var activeSocket:Socket=socket
+            var input=DataInputStream(BufferedInputStream(activeSocket.getInputStream()));var output=activeSocket.getOutputStream()
             fun readPacket():AdbWire.Packet{
                 val remaining=deadline-SystemClock.elapsedRealtime()
                 if(remaining<=0)throw SocketTimeoutException("ADB 命令总超时")
-                socket.soTimeout=minOf(remaining,if(authorize)30000L else timeout.toLong()).coerceAtLeast(1000).toInt()
+                activeSocket.soTimeout=minOf(remaining,if(authorize)30000L else timeout.toLong()).coerceAtLeast(1000).toInt()
                 return AdbWire.read(input)
             }
             AdbWire.write(output,"CNXN",0x01000000,4096,"host::\u0000".toByteArray())
-            var sentSignature=false;var connected=false
-            repeat(5){if(!connected){val packet=readPacket();when(packet.command){
+            var sentSignature=false;var connected=false;var tlsUpgraded=false
+            repeat(6){if(!connected){val packet=readPacket();when(packet.command){
                 "CNXN"->connected=true
-                "STLS"->error("这是配对码无线调试端口。本版使用传统 ADB TCP，请启用设备的 ADB 调试端口；不支持 TLS 配对码。")
+                "STLS"->{
+                    check(WirelessAdbBackend.supported()&&!tlsUpgraded){"这是配对码无线调试端口，需要 Android 11+ 并先完成无线配对。"}
+                    AdbWire.write(output,"STLS",0x01000000,0)
+                    activeSocket=WirelessAdbBackend.upgradeToTls(activeSocket,keyPair,keyDir,if(authorize)30000 else timeout)
+                    input=DataInputStream(BufferedInputStream(activeSocket.getInputStream()))
+                    output=activeSocket.getOutputStream()
+                    tlsUpgraded=true
+                }
                 "AUTH"->{check(packet.arg0==1&&packet.data.size==20){"不支持的 ADB 授权格式"};if(!sentSignature){AdbWire.write(output,"AUTH",2,0,AdbWire.sign(keyPair.private,packet.data));sentSignature=true}else{check(authorize){"请在投影仪上重新确认 ADB 授权"};AdbWire.write(output,"AUTH",3,0,(AdbWire.publicKey(keyPair.public as RSAPublicKey)+" tvbridge@android\u0000").toByteArray())}}
                 else->error("设备未返回 ADB 协议")
             }}}
             check(connected){"未获授权，请在投影仪确认后重试"}
-            adbSocket=socket;adbInput=input;adbOutput=output;adbPort=port
+            adbSocket=activeSocket;adbInput=input;adbOutput=output;adbPort=port
         }catch(e:Exception){runCatching{socket.close()};throw e}finally{if(connectingSocket===socket)connectingSocket=null}
     }
     private fun shell(command:String,port:Int,authorize:Boolean,timeout:Int=5000,payload:File?=null):String = synchronized(adbLock){
         if(!authorize)check(enabled()){"ADB 已关闭"}
-        if(adbSocket!=null&&SystemClock.elapsedRealtime()-lastAdbUse>=15_000){
+        val wasConnected=adbSocket!=null
+        if(wasConnected&&SystemClock.elapsedRealtime()-lastAdbUse>=15_000){
             runCatching{check(shellExchange("echo one-connection-check",port,false,2500,null).contains("one-connection-check"))}
                 .onFailure{closeAdb()}
         }
-        val output=shellExchange(command,port,authorize,timeout,payload)
+        val output=try{
+            shellExchange(command,port,authorize,timeout,payload)
+        }catch(e:IOException){
+            if(wasConnected&&payload==null&&(!authorize||enabled())){
+                closeAdb()
+                shellExchange(command,port,authorize,timeout,null)
+            }else if(payload==null&&ShizukuBridge.isReady()){
+                ShizukuBridge.exec(command,timeout.toLong()) ?: throw e
+            }else throw e
+        }
         if(!authorize)check(enabled()){"ADB 已关闭"}
         lastAdbUse=SystemClock.elapsedRealtime()
         output

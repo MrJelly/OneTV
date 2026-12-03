@@ -34,6 +34,7 @@ internal class BrowserCursorOverlay(
         val videoBarView: View?
         val speedRowView: View?
         val videoActive: Boolean
+        fun onTopEdge()
         fun isHomepageVisible(): Boolean
         fun onVideoTap(x: Float, y: Float)
     }
@@ -130,6 +131,7 @@ internal class BrowserCursorOverlay(
         }
         px = (px + dx).coerceIn(margin, (width - margin).coerceAtLeast(margin))
         py = (py + dy).coerceIn(margin, (height - margin).coerceAtLeast(margin))
+        if (dy < 0f && py <= margin) host.onTopEdge()
         invalidate()
         syncPointer()
     }
@@ -142,6 +144,7 @@ internal class BrowserCursorOverlay(
         }
         px = (px + dx).coerceIn(0f, (width - 1).coerceAtLeast(0).toFloat())
         py = (py + dy).coerceIn(0f, (height - 1).coerceAtLeast(0).toFloat())
+        if (dy < 0f && py <= dp(14)) host.onTopEdge()
         invalidate()
         syncPointer()
     }

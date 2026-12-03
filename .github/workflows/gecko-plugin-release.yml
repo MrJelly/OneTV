@@ -1,0 +1,95 @@
+name: Gecko Plugin Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag for the standalone GeckoView plugin
+        type: string
+        default: gecko-plugin
+      verify_only:
+        description: Build and verify signed plugin APKs without publishing a release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare Android SDK and plugin version
+        run: |
+          set -euo pipefail
+          code="$(sed -n 's/^ *versionCode \([0-9]*\)$/\1/p' gecko-plugin/build.gradle)"
+          min_sdk="$(sed -n 's/^ *minSdk \([0-9]*\)$/\1/p' gecko-plugin/build.gradle)"
+          version="$(sed -n "s/^ *versionName '\([^']*\)'$/\1/p" gecko-plugin/build.gradle)"
+          if [[ -z "$code" || -z "$version" || -z "$min_sdk" ]]; then
+            echo "::error::Failed to read plugin versionCode/versionName/minSdk from gecko-plugin/build.gradle"
+            exit 1
+          fi
+          echo "PLUGIN_CODE=$code" >> "$GITHUB_ENV"
+          echo "PLUGIN_VERSION=$version" >> "$GITHUB_ENV"
+          echo "PLUGIN_MIN_SDK=$min_sdk" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+      - name: Build signed GeckoView plugin APKs
+        env:
+          KEY_DATA: ${{ secrets.ONE_KEYSTORE_BASE64 }}
+          ONE_KEYSTORE_PASSWORD: ${{ secrets.ONE_KEYSTORE_PASSWORD }}
+          ONE_KEY_ALIAS: ${{ secrets.ONE_KEY_ALIAS }}
+          ONE_KEY_PASSWORD: ${{ secrets.ONE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for variable in KEY_DATA ONE_KEYSTORE_PASSWORD ONE_KEY_ALIAS ONE_KEY_PASSWORD; do
+            if [[ -z "${!variable}" ]]; then
+              echo "::error::Missing release signing configuration: $variable"
+              exit 1
+            fi
+          done
+          umask 077
+          export ONE_KEYSTORE_PATH="$RUNNER_TEMP/one.keystore"
+          trap 'rm -f "$ONE_KEYSTORE_PATH"' EXIT
+          printf '%s' "$KEY_DATA" | base64 --decode > "$ONE_KEYSTORE_PATH"
+          expected=2157f906b100ae2b111f582978bc31cd56df6c40154741900cd336d391bc84ab
+          actual="$(keytool -exportcert -keystore "$ONE_KEYSTORE_PATH" -alias "$ONE_KEY_ALIAS" -storepass:env ONE_KEYSTORE_PASSWORD | sha256sum | cut -d' ' -f1)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Configured release certificate is $actual; expected $expected"
+            exit 1
+          fi
+          ./gradlew :gecko-plugin:assembleRelease
+      - name: Verify plugin APKs and prepare assets
+        run: |
+          set -euo pipefail
+          expected=2157f906b100ae2b111f582978bc31cd56df6c40154741900cd336d391bc84ab
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir dist
+          for abi in armeabi-v7a arm64-v8a; do
+            name="One-gecko-plugin-$PLUGIN_VERSION-$abi.apk"
+            apk="gecko-plugin/build/outputs/apk/release/gecko-plugin-$abi-release.apk"
+            cp "$apk" "dist/$name"
+            python3 scripts/verify-apks.py "dist/$name"
+            "$tools/apksigner" verify --min-sdk-version "$PLUGIN_MIN_SDK" --print-certs "$apk" | grep -Fx "Signer #1 certificate SHA-256 digest: $expected"
+            badging="$("$tools/aapt" dump badging "$apk")"
+            grep -F "package: name='com.tvbridge.app.gecko' versionCode='$PLUGIN_CODE' versionName='$PLUGIN_VERSION'" <<< "$badging"
+            grep -Fx "sdkVersion:'$PLUGIN_MIN_SDK'" <<< "$badging"
+            grep -Fx "native-code: '$abi'" <<< "$badging"
+          done
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+      - name: Publish standalone GeckoView plugin release
+        if: ${{ !inputs.verify_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "OneTV 增强浏览引擎插件 (GeckoView 115)" --notes "供 Android 4.4+（KitKat 及以上老旧系统 WebView 机型）选装的独立 GeckoView 115 ESR 浏览器插件，主包无需重复打包。按电视 CPU 架构下载安装 armeabi-v7a（多数老电视/机顶盒）或 arm64-v8a 版本后，在 OneTV 浏览器菜单中开启「增强引擎 (Gecko)」即可。" --latest=false
+          fi
+          gh release upload "$TAG" dist/* --clobber

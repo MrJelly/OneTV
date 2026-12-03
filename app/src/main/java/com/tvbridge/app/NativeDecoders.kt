@@ -9,9 +9,12 @@ import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object NativeDecoders {
-    fun available():Boolean=Build.VERSION.SDK_INT>=21&&Modern.available()
-    fun renderers(context:Context,softwareTracks:Int):DefaultRenderersFactory =
-        if(softwareTracks!=0&&available())Modern.renderers(context,softwareTracks) else DefaultRenderersFactory(context)
+    fun available():Boolean=!BuildConfig.KITKAT_APK&&Build.VERSION.SDK_INT>=21&&Modern.available()
+    fun asyncQueueingActive(sdkInt:Int,requested:Boolean):Boolean=sdkInt>=31||(sdkInt in 23..30&&requested)
+    fun renderers(context:Context,softwareTracks:Int,asyncCodecQueue:Boolean=false):DefaultRenderersFactory =
+        (if(available())Modern.renderers(context,softwareTracks) else DefaultRenderersFactory(context)).apply{
+            if(Build.VERSION.SDK_INT in 23..30&&asyncCodecQueue)forceEnableMediaCodecAsynchronousQueueing()
+        }
 
     @android.annotation.TargetApi(21)
     private object Modern {
@@ -20,10 +23,12 @@ object NativeDecoders {
         }catch(_:LinkageError){false}catch(_:Exception){false}
         fun renderers(context:Context,softwareTracks:Int)=NextRenderersFactory(context).apply{
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            setMediaCodecSelector { mime,secure,tunneling ->
-                val selected=if(mime.startsWith("audio/"))1 else if(mime.startsWith("video/"))2 else 0
-                if((softwareTracks and selected)!=0&&FfmpegLibrary.supportsFormat(mime))emptyList()
-                else MediaCodecSelector.DEFAULT.getDecoderInfos(mime,secure,tunneling)
+            if(softwareTracks!=0){
+                setMediaCodecSelector { mime,secure,tunneling ->
+                    val selected=if(mime.startsWith("audio/"))1 else if(mime.startsWith("video/"))2 else 0
+                    if((softwareTracks and selected)!=0&&FfmpegLibrary.supportsFormat(mime))emptyList()
+                    else MediaCodecSelector.DEFAULT.getDecoderInfos(mime,secure,tunneling)
+                }
             }
         }
     }

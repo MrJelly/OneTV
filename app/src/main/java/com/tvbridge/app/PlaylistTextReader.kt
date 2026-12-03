@@ -3,6 +3,7 @@ package com.tvbridge.app
 import java.io.Reader
 
 internal object PlaylistTextReader {
+    private val hlsTags = listOf("#EXT-X-TARGETDURATION", "#EXT-X-STREAM-INF", "#EXT-X-MEDIA-SEQUENCE", "#EXT-X-I-FRAME-STREAM-INF", "#EXT-X-PART", "#EXT-X-ENDLIST")
     fun parse(input:Reader,scope:String,baseUrl:String?):List<LiveChannel>{
         val reader=input.buffered()
         reader.mark(4096)
@@ -31,7 +32,7 @@ internal object PlaylistTextReader {
             val raw=line.toString();bytes+=raw.toByteArray(Charsets.UTF_8).size+1
             require(bytes<=PlaylistParser.MAX_BYTES){"节目单超过 20 MB"}
             val value=raw.removePrefix("\uFEFF").trim()
-            require(!value.startsWith("#EXT-X-")){"这是视频流清单，请使用在线地址添加为直播直链。"}
+            require(!hlsTags.any { value == it || value.startsWith("$it:") }){"这是视频流清单，请使用在线地址添加为直播直链。"}
             when{
                 value.startsWith("#EXTINF:")->{header=value;options=""}
                 value.startsWith("#EXTVLCOPT:")->{if(header.isNotEmpty())options+="\n$value"}

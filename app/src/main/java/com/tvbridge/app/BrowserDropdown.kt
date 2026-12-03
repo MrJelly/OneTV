@@ -4,7 +4,9 @@ import android.app.Activity
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.SystemClock
+import android.view.FocusFinder
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -17,7 +19,7 @@ import android.widget.TextView
 internal object BrowserChromeStyle {
     const val TEXT_SP = 13f
     const val RADIUS_DP = 18f
-    fun background(view: View) = GlassUi.surface(view, RADIUS_DP, video = true, dark = true, faint = true)
+    fun background(view: View) = GlassUi.surface(view, RADIUS_DP, video = true, dark = true, faint = true, brighterVideo = true)
 }
 
 internal object BrowserDropdown {
@@ -47,6 +49,28 @@ internal object BrowserDropdown {
     var visibilityListener: ((Boolean) -> Unit)? = null
 
     fun isShowing(): Boolean = window?.isShowing == true
+    fun handleKey(event: KeyEvent): Boolean {
+        val frame = frameView?.takeIf { isShowing() } ?: return false
+        val direction = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
+            KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
+            KeyEvent.KEYCODE_DPAD_LEFT -> View.FOCUS_LEFT
+            KeyEvent.KEYCODE_DPAD_RIGHT -> View.FOCUS_RIGHT
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU -> 0
+            else -> return false
+        }
+        if (event.action != KeyEvent.ACTION_DOWN) return true
+        hideDot()
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU -> if (event.repeatCount == 0) dismiss()
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER ->
+                if (event.repeatCount == 0) frame.findFocus()?.performClick()
+            else -> FocusFinder.getInstance().findNextFocus(frame, frame.findFocus(), direction)?.requestFocus(direction)
+        }
+        return true
+    }
+
     fun isShowingFor(anchor: View): Boolean = isShowing() && owner === anchor
 
     fun dismiss() {
@@ -174,7 +198,7 @@ internal object BrowserDropdown {
                 addView(android.widget.Button(activity).apply {
                     text = row.label
                     NativeUi.styleDialogAction(this, video = true, dark = true)
-                    background = GlassUi.settingsRow(this, video = true, dark = true, heightPx = dp(34))
+                    background = GlassUi.settingsRow(this, video = true, dark = true, heightPx = dp(34), brighterVideo = true)
                     textSize = BrowserChromeStyle.TEXT_SP
                     includeFontPadding = false
                     minWidth = dp(120)
@@ -203,7 +227,10 @@ internal object BrowserDropdown {
         anchor.getLocationOnScreen(location)
         val available = if (showAbove) location[1] - frame.top - dp(8) else frame.bottom - location[1] - anchor.height - dp(8)
         val panel = buildPanel(activity, anchor, rows, available)
-        val shell = android.widget.FrameLayout(activity)
+        val shell = object : android.widget.FrameLayout(activity) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+                handleKey(event) || super.dispatchKeyEvent(event)
+        }
         shell.systemUiVisibility = activity.window.decorView.systemUiVisibility
         shell.addView(panel, android.widget.FrameLayout.LayoutParams(-1, -2))
         dotSizePx = dp(36)
@@ -254,13 +281,6 @@ internal object BrowserDropdown {
         dotView = dot
         outsideAnchor.clear()
         outsideAt = 0L
-        fun routeKeys(view:View){
-            view.setOnKeyListener{_,key,event->
-                if(key in intArrayOf(19,20,21,22,23,66,4)){activity.dispatchKeyEvent(event);true}else false
-            }
-            if(view is ViewGroup)for(i in 0 until view.childCount)routeKeys(view.getChildAt(i))
-        }
-        routeKeys(shell)
         if (showAbove) {
             val totalH = panel.tag as Int
             popup.showAsDropDown(anchor, 0, -(totalH + anchor.height + dp(4)))
@@ -269,7 +289,10 @@ internal object BrowserDropdown {
         }
         visibilityListener?.invoke(true)
         shell.post { applyDot() }
-        (panel.getChildAt(0) as? ScrollView)?.getChildAt(0)?.let { (it as? LinearLayout)?.getChildAt(0)?.requestFocus() }
+        shell.post {
+            val first = (contentScroll?.getChildAt(0) as? LinearLayout)?.getChildAt(0) ?: panel.getChildAt(0)
+            if (window === popup) first?.requestFocusFromTouch()
+        }
         return true
     }
 
@@ -279,8 +302,9 @@ internal object BrowserDropdown {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(if (row.indent) 26 else 10), 0, dp(10), 0)
             isFocusable = true
+            isFocusableInTouchMode = true
             isSelected = row.checked
-            background = GlassUi.settingsRow(this, video = true, dark = true, heightPx = dp(34))
+            background = GlassUi.settingsRow(this, video = true, dark = true, heightPx = dp(34), brighterVideo = true)
         }
         val label = TextView(activity).apply {
             text = row.label

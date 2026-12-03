@@ -39,6 +39,8 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.media3.common.util.UnstableApi
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class BrowserActivity : Activity() {
@@ -54,6 +56,9 @@ class BrowserActivity : Activity() {
 
     private lateinit var root: FrameLayout
     @Volatile private var webInstance: WebView? = null
+    private var earlySniffRegistered = false
+    @Volatile private var directFocusMode = false
+    @Volatile private var siteFilterActive = false
     private val web: WebView get() = checkNotNull(webInstance)
     private lateinit var cursor: BrowserCursorOverlay
     private lateinit var videoController: BrowserVideoController
@@ -73,7 +78,8 @@ class BrowserActivity : Activity() {
 
     private var editingAddress = false
     private var toolsCollapsed = false
-    private var desktop = true
+    @Volatile private var desktop = true
+    @Volatile private var remotePageOpen = false
     private var destroyed = false
     private var swipeStartY = 0f
     private var swipeOnPage = false
@@ -99,7 +105,7 @@ class BrowserActivity : Activity() {
 
     fun remotePlaybackState(): String {
         val state = runCatching { org.json.JSONObject(if (::videoController.isInitialized) videoController.playbackState else "{}") }.getOrElse { org.json.JSONObject() }
-        return state.put("desktop", desktop).put("pageOpen", webInstance != null && ::homepage.isInitialized && homepage.visibility != View.VISIBLE).put("settings", stores.settings.snapshot())
+        return state.put("desktop", desktop).put("pageOpen", remotePageOpen).put("settings", stores.settings.snapshot())
             .put("history", stores.history.toJson())
             .put("discovery", org.json.JSONObject(if (::pageTools.isInitialized) pageTools.remoteSnapshot else "{}")).toString()
     }
@@ -128,6 +134,7 @@ class BrowserActivity : Activity() {
     private fun setToolsCollapsed(collapsed: Boolean) {
         if (toolsCollapsed == collapsed || videoController.mode == BrowserVideoController.Mode.CUSTOM) return
         toolsCollapsed = collapsed
+        if (collapsed && address.hasFocus()) finishAddressEditing()
         toolbar.visibility = if (collapsed) View.GONE else View.VISIBLE
         updateInsets()
     }
@@ -159,6 +166,9 @@ class BrowserActivity : Activity() {
             override val speedRowView: View? get() = videoController.speedRowView
             override val videoActive: Boolean get() = videoController.isVideoActive
             override fun onVideoTap(x: Float, y: Float) = videoController.handleTouchDown(x, y)
+            override fun onTopEdge() {
+                if (toolsCollapsed && !videoController.isVideoActive && !BrowserDropdown.isShowing()) showTools(true)
+            }
             override fun isHomepageVisible(): Boolean = this@BrowserActivity::homepage.isInitialized && homepage.visibility == View.VISIBLE
         })
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
@@ -240,14 +250,61 @@ class BrowserActivity : Activity() {
             showHomepage()
         } else if (state != null && restorePageState(state)) {
             homepage.visibility = View.GONE
+            remotePageOpen = true
             currentPageUrl = web.url.orEmpty()
             updateBookmarkButton()
             showTools(false)
         } else {
             showHomepage()
         }
-        if (state == null) intent.getStringExtra("address")?.let(::navigate)
+        if (!handleExternalTakeover(intent) && state == null) intent.getStringExtra("address")?.let(::navigate)
     }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (!handleExternalTakeover(intent)) intent.getStringExtra("address")?.let(::navigate)
+    }
+
+    private fun handleExternalTakeover(intent: android.content.Intent?): Boolean {
+        if (intent?.action != GeckoPluginBridge.ACTION_PLAY_SNIFFED) return false
+        val streamUrl = intent.getStringExtra(GeckoPluginBridge.EXTRA_STREAM_URL)?.trim().orEmpty()
+        if (!streamUrl.startsWith("http://", true) && !streamUrl.startsWith("https://", true)) return false
+        val headers = LinkedHashMap<String, String>()
+        val referer = intent.getStringExtra(GeckoPluginBridge.EXTRA_REFERER)?.trim().orEmpty()
+        val origin = intent.getStringExtra(GeckoPluginBridge.EXTRA_ORIGIN)?.trim().orEmpty()
+        val ua = intent.getStringExtra(GeckoPluginBridge.EXTRA_UA)?.trim().orEmpty()
+        val returnUrl = intent.getStringExtra(GeckoPluginBridge.EXTRA_RETURN_URL)?.trim().orEmpty()
+        val returnDesktop = intent.getBooleanExtra(GeckoPluginBridge.EXTRA_RETURN_DESKTOP, true)
+        android.util.Log.i("OneTakeover", "handoff received package=$packageName")
+        if (referer.isNotEmpty()) headers["Referer"] = referer
+        if (origin.isNotEmpty()) headers["Origin"] = origin
+        homepage.visibility = View.GONE
+        toolbar.visibility = View.GONE
+        cursor.visibility = View.GONE
+        active = this
+        root.post {
+            if (!destroyed) {
+                videoController.playExternalStream(
+                    url = streamUrl,
+                    headers = headers,
+                    userAgent = ua.ifEmpty { null },
+                    referer = referer.ifEmpty { null },
+                    onExit = { didRender ->
+                        if (!destroyed) {
+                            if (!didRender && returnUrl.isNotEmpty()) {
+                                NativeUi.notice(this, "原生播放器无法解码该流，已切回网页播放")
+                                GeckoPluginBridge.launch(this, returnUrl, returnDesktop, autoTakeover = false)
+                            }
+                            finish()
+                        }
+                    }
+                )
+            }
+        }
+        return true
+    }
+
 
     private fun updateVideoAvailability(sniffedCount: Int) {
         lastSniffedCount = sniffedCount
@@ -255,7 +312,7 @@ class BrowserActivity : Activity() {
         val hasVideo = onPage && sniffedCount > 0
         if (::playButton.isInitialized) {
             playButton.isEnabled = onPage
-            playButton.alpha = if (onPage) 1f else 0.35f
+            playButton.alpha = if (onPage) 1f else 0.5f
             playButton.contentDescription = if (hasVideo) "接管播放（已发现 $sniffedCount 路视频）" else "接管网页视频"
             playButton.invalidate()
         }
@@ -272,8 +329,7 @@ class BrowserActivity : Activity() {
             override fun onKeyPreIme(keyCode:Int,event:KeyEvent):Boolean{
                 if(keyCode==KeyEvent.KEYCODE_BACK&&hasFocus()){
                     if(event.action==KeyEvent.ACTION_UP&&!event.isCanceled){
-                        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken,0)
-                        editingAddress=false;clearFocus();root.requestFocus()
+                        finishAddressEditing()
                     }
                     return true
                 }
@@ -363,6 +419,8 @@ class BrowserActivity : Activity() {
         cancelUnresponsiveCheck()
         val old = webInstance ?: return
         webInstance = null
+        earlySniffRegistered = false
+        remotePageOpen = false
         old.webChromeClient = null
         old.webViewClient = WebViewClient()
         old.visibility = View.GONE
@@ -374,6 +432,15 @@ class BrowserActivity : Activity() {
     private fun restorePageState(state: Bundle): Boolean {
         if (webInstance == null) createPage()
         return web.restoreState(state) != null
+    }
+
+    private fun registerEarlySniff(view: WebView): Boolean {
+        if (BuildConfig.KITKAT_APK || Build.VERSION.SDK_INT < 21) return false
+        return runCatching {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
+            WebViewCompat.addDocumentStartJavaScript(view, BrowserVideoSniffer.INJECT_SNIFF_JS, setOf("*"))
+            true
+        }.getOrDefault(false)
     }
 
     private fun createPage() {
@@ -401,6 +468,7 @@ class BrowserActivity : Activity() {
             setSupportMultipleWindows(false)
         }
         setAgent()
+        earlySniffRegistered = registerEarlySniff(web)
         web.setDownloadListener { url, _, _, mimeType, _ ->
             val clean = url.lowercase().substringBefore('?').substringBefore('#')
             if (mimeType == "application/pdf" || clean.endsWith(".pdf")) NativeUi.notice(this, "该文件为 PDF，浏览器无法直接打开")
@@ -420,7 +488,7 @@ class BrowserActivity : Activity() {
                     sniffer.clear()
                     currentPageUrl = url
                     updateBookmarkButton()
-                    if (url.startsWith("http")) {
+                    if (url.startsWith("http") && !earlySniffRegistered) {
                         view.evaluateJavascript(BrowserVideoSniffer.INJECT_SNIFF_JS, null)
                     }
                 }
@@ -428,22 +496,22 @@ class BrowserActivity : Activity() {
 
             @android.annotation.TargetApi(21)
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                if(request.url.scheme in listOf("http","https","about","data","javascript","blob","file"))return false
-                return openExternalLink(request.url.toString())
+                if(request.url.scheme in listOf("http","https","about","data","javascript","blob"))return false
+                return request.url.scheme.equals("file",true) || openExternalLink(request.url.toString())
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
-                if(Uri.parse(url).scheme in listOf("http","https","about","data","javascript","blob","file"))return false
-                return openExternalLink(url)
+                if(Uri.parse(url).scheme in listOf("http","https","about","data","javascript","blob"))return false
+                return Uri.parse(url).scheme.equals("file",true) || openExternalLink(url)
             }
 
             private fun openExternalLink(url: String): Boolean {
                 val intent=if(url.startsWith("intent://"))runCatching{Intent.parseUri(url,Intent.URI_INTENT_SCHEME)}.getOrNull() else Intent(Intent.ACTION_VIEW,Uri.parse(url))
                 if(intent==null){NativeUi.notice(this@BrowserActivity,"无法打开此链接");return true}
-                intent.component=null;intent.selector=null;intent.action=Intent.ACTION_VIEW
+                intent.component=null;intent.selector=null;intent.setPackage(null);intent.action=Intent.ACTION_VIEW
                 intent.addCategory(Intent.CATEGORY_BROWSABLE)
                 intent.flags=0
-                val ok=runCatching{this@BrowserActivity.packageManager.resolveActivity(intent,0)?.activityInfo?.exported==true}.getOrDefault(false)&&runCatching{this@BrowserActivity.startActivity(intent);true}.getOrDefault(false)
+                val ok=runCatching{this@BrowserActivity.packageManager.resolveActivity(intent,android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.exported==true}.getOrDefault(false)&&runCatching{this@BrowserActivity.startActivity(intent);true}.getOrDefault(false)
                 if(!ok)NativeUi.notice(this@BrowserActivity,"无法打开此链接")
                 return true
             }
@@ -471,6 +539,9 @@ class BrowserActivity : Activity() {
             @android.annotation.TargetApi(21)
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 if (!request.isForMainFrame && view === webInstance) {
+                    if (siteFilterActive && BrowserAdFilter.shouldBlock(request.url.host)) {
+                        return WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                    }
                     sniffer.record(
                         url = request.url.toString(),
                         requestHeaders = request.requestHeaders ?: emptyMap(),
@@ -499,7 +570,7 @@ class BrowserActivity : Activity() {
                     if(sniffer.clearForUrlChange(currentPageUrl,url)){
                         pageEpoch++
                         cancelAutoFullscreen();cancelPageScale()
-                        view.evaluateJavascript("window.__oneSniffed=[];",null)
+                        view.evaluateJavascript(BrowserVideoSniffer.RESET_SNIFF_JS, null)
                         pageTools.dismiss()
                         videoController.onSpaUrlChanged()
                         updateVideoAvailability(0)
@@ -522,7 +593,7 @@ class BrowserActivity : Activity() {
                 }
                 if (view === webInstance && url.startsWith("http")) {
                     if (homepage.visibility != View.VISIBLE) stores.history.record(url, view.title.orEmpty())
-                    view.evaluateJavascript(BrowserVideoSniffer.INJECT_SNIFF_JS, null)
+                    if (!earlySniffRegistered) view.evaluateJavascript(BrowserVideoSniffer.INJECT_SNIFF_JS, null)
                     view.evaluateJavascript(VIEWPORT_ZOOM_JS, null)
                     if (view.url == url) schedulePageScale()
                     if (view.url == url) scheduleAutoFullscreen()
@@ -622,16 +693,23 @@ class BrowserActivity : Activity() {
         }
         disposePage()
         homepage.visibility = View.VISIBLE
+        remotePageOpen = false
         currentPageUrl = ""
         renderBookmarks()
         updateBookmarkButton()
         progress.visibility = View.GONE
         scrolledAwayFromTop = false
-        editingAddress = false
+        finishAddressEditing()
         showTools(true)
         address.setText("")
-        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(address.windowToken, 0)
-        address.clearFocus()
+    }
+
+    private fun finishAddressEditing() {
+        editingAddress = false
+        if (address.hasFocus()) {
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(address.windowToken, 0)
+        }
+        root.requestFocus()
     }
 
     private fun navigateHistory(offset: Int): Boolean {
@@ -644,6 +722,7 @@ class BrowserActivity : Activity() {
         if (!web.canGoBackOrForward(offset)) return false
         videoController.exitVideo()
         homepage.visibility = View.GONE
+            remotePageOpen = true
         web.visibility = View.VISIBLE
         web.onResume()
         web.goBackOrForward(offset)
@@ -657,7 +736,7 @@ class BrowserActivity : Activity() {
         val usable = ::homepage.isInitialized && homepage.visibility != View.VISIBLE &&
             uri.scheme in listOf("http", "https") && !uri.host.isNullOrEmpty()
         bookmarkButton.isEnabled = usable
-        bookmarkButton.alpha = if (usable) 1f else 0.35f
+        bookmarkButton.alpha = if (usable) 1f else 0.5f
         bookmarkButton.isSelected = usable && stores.bookmarks.contains(currentPageUrl)
         bookmarkButton.isActivated = bookmarkButton.isSelected
         bookmarkButton.contentDescription = if (bookmarkButton.isSelected) "取消收藏网页" else "收藏网页"
@@ -832,6 +911,8 @@ class BrowserActivity : Activity() {
     }
 
     private fun applySiteCompatibility(page:WebView,url:String?){
+        siteFilterActive=stores.settings.siteFilter(url.orEmpty())
+        directFocusMode=stores.settings.directFocus()
         if(Build.VERSION.SDK_INT>=21){
             val enabled=stores.settings.siteCompatibility(url.orEmpty())
             page.settings.mixedContentMode=if(enabled)android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE else android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -839,6 +920,8 @@ class BrowserActivity : Activity() {
         }
     }
     fun onBrowserSettingsChanged() {
+        directFocusMode = stores.settings.directFocus()
+        if (directFocusMode && ::cursor.isInitialized) cursor.visibility = View.GONE
         webInstance?.let{applySiteCompatibility(it,it.url)}
         if (::address.isInitialized) address.hint = "网址或关键词 · ${BrowserNavigation.engines[stores.settings.engine()]}"
         val enabled = stores.settings.autoFullscreen()
@@ -869,7 +952,7 @@ class BrowserActivity : Activity() {
         var iconKey = key
             set(value) {
                 field = value
-                setImageDrawable(AppIcons.Vector(value) { if (isSelected) 0xffb17b35.toInt() else Color.WHITE })
+                setImageDrawable(com.tvbridge.browserui.BrowserToolbarGlyph(value) { if (isSelected) 0xffb17b35.toInt() else Color.WHITE })
             }
 
         init {
@@ -886,7 +969,7 @@ class BrowserActivity : Activity() {
             }
             if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
             background = BrowserChromeStyle.background(this)
-            setImageDrawable(AppIcons.Vector(key) { if (isSelected) 0xffb17b35.toInt() else Color.WHITE })
+            setImageDrawable(com.tvbridge.browserui.BrowserToolbarGlyph(key) { if (isSelected) 0xffb17b35.toInt() else Color.WHITE })
         }
     }
 
@@ -898,7 +981,7 @@ class BrowserActivity : Activity() {
             setTextColor(Color.WHITE)
             textSize = 13f
             setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = GlassUi.surface(this, 12f, video = true, dark = true, dense = true)
+            background = GlassUi.surface(this, 12f, video = true, dark = true, dense = true, brighterVideo = true)
         }
         buttonHint = PopupWindow(label, -2, -2, false).apply {
             isTouchable = false
@@ -947,9 +1030,16 @@ class BrowserActivity : Activity() {
         sniffer.clear()
         updateVideoAvailability(0)
         web.stopLoading()
-        editingAddress = false
+        finishAddressEditing()
+        if (GeckoPluginBridge.isInstalled(this) && stores.settings.useGeckoPlugin()) {
+            finishAddressEditing()
+            address.setText(candidate)
+            stores.history.record(candidate, candidate)
+            if (GeckoPluginBridge.launch(this, candidate, desktop, autoTakeover = stores.settings.autoFullscreen())) return
+        }
         address.setText(candidate)
         homepage.visibility = View.GONE
+            remotePageOpen = true
         web.visibility = View.VISIBLE
         web.onResume()
         currentPageUrl = candidate
@@ -970,7 +1060,7 @@ class BrowserActivity : Activity() {
             if (!editingAddress) address.setText(webInstance?.url.orEmpty())
             root.requestFocus()
         } else if (!homeVisible) {
-            web.requestFocus()
+            webInstance?.requestFocus()
         }
     }
 
@@ -1018,14 +1108,7 @@ class BrowserActivity : Activity() {
 
     override fun dispatchKeyEvent(event:KeyEvent):Boolean = dispatchBrowserKey(event)
     private fun dispatchBrowserKey(event: KeyEvent): Boolean {
-        if(BrowserDropdown.isShowing()&&(event.keyCode in DPAD_KEYS||event.keyCode==KeyEvent.KEYCODE_BACK)){
-            if(event.action==KeyEvent.ACTION_DOWN){
-                if(event.keyCode==KeyEvent.KEYCODE_BACK)BrowserDropdown.dismiss()
-                else if(event.keyCode in OK_KEYS){if(event.repeatCount==0)cursor.click()}
-                else cursor.move(event.keyCode,event.repeatCount)
-            }
-            return true
-        }
+        if (BrowserDropdown.handleKey(event)) return true
         if (videoController.handleKeyEvent(event)) return true
         if(event.keyCode in DPAD_KEYS&&address.hasFocus())return super.dispatchKeyEvent(event)
         if (videoController.isVideoActive && event.keyCode in DPAD_KEYS) {
@@ -1041,6 +1124,10 @@ class BrowserActivity : Activity() {
             return true
         }
         if (event.keyCode in DPAD_KEYS) {
+            if (directFocusMode && !GlobalPointer.enabled && homepage.visibility != View.VISIBLE && toolsCollapsed) {
+                cursor.visibility = View.GONE
+                return super.dispatchKeyEvent(event)
+            }
             if (event.action == KeyEvent.ACTION_DOWN && (event.keyCode !in OK_KEYS || event.repeatCount == 0)) {
                 if (event.keyCode in OK_KEYS) {
                     if (GlobalPointer.enabled) {
@@ -1057,6 +1144,7 @@ class BrowserActivity : Activity() {
                         if (event.keyCode == 21) -step else if (event.keyCode == 22) step else 0f,
                         if (event.keyCode == 19) -step else if (event.keyCode == 20) step else 0f
                     )
+                    if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && GlobalPointer.position().second <= dp(14) && toolsCollapsed) showTools(true)
                 } else {
                     cursor.visibility = View.VISIBLE
                     cursor.bringToFront()
@@ -1265,6 +1353,7 @@ class BrowserActivity : Activity() {
             destroyed = true
             if (webInstance != null && ::videoController.isInitialized) videoController.exitVideo()
             disposePage()
+            Runtime.getRuntime().gc()
         }
         super.onDestroy()
     }

@@ -12,12 +12,14 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     private val directory=File(base,"received").apply{check(isDirectory||mkdirs()){"无法创建接收目录"}}
     private val page=html.use{it.readBytes()}
     private val random=SecureRandom()
-    private val sessions=ConcurrentHashMap<String,Boolean>()
+    private val sessions=LinkedHashMap<String,Boolean>(32,.75f,true)
     private val sessionFile=File(base,"paired-sessions")
     private val pool=ThreadPoolExecutor(8,8,30,TimeUnit.SECONDS,ArrayBlockingQueue(32)).apply{allowCoreThreadTimeOut(true)}
     private val playlistImports=java.util.concurrent.Semaphore(1)
     private val connections=java.util.Collections.newSetFromMap(ConcurrentHashMap<Socket,Boolean>())
     private val uploads=Semaphore(1)
+    private val keepAliveSlots=Semaphore(4)
+    private val downloadTickets=ConcurrentHashMap<String,Pair<String,Long>>()
     private var listener:ServerSocket?=null
     @Volatile private var boundPort=0
     fun port()=boundPort
@@ -68,7 +70,8 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     @Synchronized fun scanSecret():String {pin();return scan}
     private fun newPin(){code=String.format(Locale.US,"%06d",random.nextInt(1000000));scan=randomToken();codeExpires=System.currentTimeMillis()+600000}
     @Synchronized fun refreshInvite(){newPin();failures=0;blockedUntil=0}
-    fun sessionCount():Int=sessions.size
+    @Synchronized fun sessionCount():Int=sessions.size
+    @Synchronized private fun hasSession(token:String)=sessions[token]==true
     fun lastAction()=lastAction
     fun capabilities(value:TextSource){capabilities=value}
     fun liveData(value:(String)->String){liveData=value}
@@ -82,8 +85,8 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
         if(!MessageDigest.isEqual(code.toByteArray(),bytes)&&!MessageDigest.isEqual(scan.toByteArray(),bytes)){
             if(++failures>=5){blockedUntil=now+60000;failures=0};return null
         }
-        if(sessions.containsKey(existing)){failures=0;lastAction="手机已连接";return existing}
-        if(sessions.size>=32)return null
+        if(hasSession(existing)){failures=0;lastAction="手机已连接";return existing}
+        if(sessions.size>=32)sessions.remove(sessions.keys.first())
         val token=randomToken();sessions[token]=true;saveSessions();failures=0;lastAction="手机已连接";return token
     }
     private fun randomToken()=ByteArray(32).also{random.nextBytes(it)}.joinToString(""){"%02x".format(it)}
@@ -123,13 +126,14 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
         while(true){val c=input.read();if(c<0)throw EOFException();if(c==10)return out.toString("US-ASCII").replace("\r","");if(out.size()>=8192)throw IOException("Header too long");out.write(c)}
     }
     private fun handle(socket: Socket) {
+        var holdingKeepAlive = false
         try {
             socket.use { s ->
-                s.soTimeout = 15_000
                 val input = BufferedInputStream(s.getInputStream())
                 val out = s.getOutputStream()
                 var handled = 0
                 while (!closed && handled < 64) {
+                    s.soTimeout = if (handled == 0) 15_000 else 3_000
                     val requestLine = try {
                         line(input)
                     } catch (_: EOFException) {
@@ -139,11 +143,13 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                     }
                     if (requestLine.isEmpty()) continue
                     handled++
-                    if (!handleOne(requestLine, input, out, handled < 64)) return
+                    val wantsKeepAlive = handled < 64 && (holdingKeepAlive || keepAliveSlots.tryAcquire().also { if (it) holdingKeepAlive = true })
+                    if (!handleOne(requestLine, input, out, wantsKeepAlive)) return
                 }
             }
         } catch (_: Exception) {
         } finally {
+            if (holdingKeepAlive) keepAliveSlots.release()
             connections.remove(socket)
         }
     }
@@ -179,13 +185,27 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                 reply(out, 411, "Content-Length required", keepAlive = false)
                 return false
             }
-            val keepAlive = false
+            val clientClose = headers["connection"].orEmpty().contains("close", ignoreCase = true)
+            val reqPath = first[1].substringBefore('?').substringBefore('#')
+            val heavyPath = reqPath == "/files/download" || reqPath == "/upload" || reqPath == "/live/import"
+            val keepAlive = allowKeepAlive && !clientClose && !heavyPath
             val method = first[0]
             val path = first[1]
             val pagePath = path.substringBefore('?').substringBefore('#')
             if (method == "GET" && pagePath in setOf("/", "/index.html", "/remote", "/remote.html")) {
                 response(out, 200, "text/html; charset=utf-8", page, keepAlive)
                 return keepAlive
+            }
+            if (method == "GET" && pagePath == "/files/download") {
+                val query = path.substringAfter('?', "")
+                val ticket = query.split('&').firstOrNull { it.startsWith("ticket=") }?.removePrefix("ticket=").orEmpty()
+                val entry = if (ticket.matches(Regex("[0-9a-f]{32}"))) downloadTickets.remove(ticket) else null
+                if (entry == null || System.currentTimeMillis() > entry.second) {
+                    reply(out, 403, "下载链接已失效，请重新点击保存", keepAlive = false)
+                    return false
+                }
+                streamFileDownload(out, entry.first)
+                return false
             }
             if (method != "POST") {
                 reply(out, 405, "请通过手机控制页操作，或重新扫描电视二维码。", keepAlive = false)
@@ -214,7 +234,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                 reply(out, if (token == null) 403 else 200, token ?: "配对失败：请刷新电视二维码后重扫，连续失败请等待一分钟。", keepAlive)
                 return keepAlive
             }
-            if (!sessions.containsKey(headers["x-tv-token"].orEmpty())) return reject(401, "请重新配对")
+            if (!hasSession(headers["x-tv-token"].orEmpty())) return reject(401, "请重新配对")
             when (path) {
                 "/status" -> {
                     if (length > 8192) return reject(413, "请求体过大")
@@ -274,6 +294,29 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                     reply(out, if (deleted) 200 else 409, if (deleted) "已删除文件" else "无法删除文件", keepAlive)
                     return keepAlive
                 }
+                "/files/download-ticket" -> {
+                    if (length !in 1..1024) return reject(400, "无效文件名")
+                    val name = read(input, length.toInt())
+                    val file = validReceivedFile(name)
+                    if (file == null) {
+                        reply(out, 400, "无效文件名", keepAlive)
+                        return keepAlive
+                    }
+                    if (!file.isFile) {
+                        reply(out, 404, "文件已不存在", keepAlive)
+                        return keepAlive
+                    }
+                    val now = System.currentTimeMillis()
+                    if (downloadTickets.size >= 64) {
+                        downloadTickets.entries.removeIf { it.value.second < now }
+                        if (downloadTickets.size >= 64) downloadTickets.clear()
+                    }
+                    val bytes = ByteArray(16).also { random.nextBytes(it) }
+                    val ticket = bytes.joinToString("") { "%02x".format(it) }
+                    downloadTickets[ticket] = name to (now + 60_000L)
+                    reply(out, 200, ticket, keepAlive)
+                    return keepAlive
+                }
                 "/files/download" -> {
                     if (length !in 1..1024) return reject(400, "无效文件名")
                     val name = read(input, length.toInt())
@@ -291,7 +334,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                         reply(out, 404, "文件已不存在", keepAlive)
                         return keepAlive
                     }
-                    val conn = if (keepAlive) "keep-alive\r\nKeep-Alive: timeout=15, max=64" else "close"
+                    val conn = if (keepAlive) "keep-alive\r\nKeep-Alive: timeout=3, max=64" else "close"
                     val encoded = java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
                     val head = "HTTP/1.1 200 Response\r\nContent-Type: application/octet-stream\r\nContent-Length: ${file.length()}\r\nContent-Disposition: attachment; filename*=UTF-8''$encoded\r\nConnection: $conn\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n"
                     out.write(head.toByteArray(Charsets.US_ASCII))
@@ -325,7 +368,14 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                     val split = body.indexOf('\n')
                     val cmd = if (split < 0) body else body.substring(0, split)
                     val value = if (split < 0) "" else body.substring(split + 1)
-                    val ok = commands.run(cmd, value)
+                    val importsPlaylist = cmd == "liveImport" || cmd == "liveSubscribe"
+                    if (importsPlaylist && !playlistImports.tryAcquire()) {
+                        reply(out,409,"已有节目单正在导入，请稍后重试",keepAlive=false)
+                        return false
+                    }
+                    val ok = try { commands.run(cmd, value) } finally {
+                        if (importsPlaylist) playlistImports.release()
+                    }
                     reply(
                         out,
                         if (ok) 200 else 409,
@@ -415,11 +465,36 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
         append('"')
     }
 
+    private fun validReceivedFile(name: String): File? {
+        if (name.any { it == '\\' || it.isISOControl() }) return null
+        val file = File(directory, name)
+        val canonical = file.canonicalFile
+        if (file.name != name || name.endsWith(".part") || canonical.parentFile != directory.canonicalFile || canonical.name != name) return null
+        return file
+    }
+
+    private fun streamFileDownload(out: OutputStream, name: String) {
+        val file = validReceivedFile(name)
+        if (file == null) {
+            reply(out, 400, "无效文件名", keepAlive = false)
+            return
+        }
+        if (!file.isFile) {
+            reply(out, 404, "文件已不存在", keepAlive = false)
+            return
+        }
+        val encoded = java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+        val head = "HTTP/1.1 200 Response\r\nContent-Type: application/octet-stream\r\nContent-Length: ${file.length()}\r\nContent-Disposition: attachment; filename*=UTF-8''$encoded\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+        out.write(head.toByteArray(Charsets.US_ASCII))
+        file.inputStream().use { it.copyTo(out, 65536) }
+        out.flush()
+    }
+
     private fun reply(out: OutputStream, status: Int, text: String, keepAlive: Boolean = false) =
         response(out, status, "text/plain; charset=utf-8", text.toByteArray(), keepAlive)
 
     private fun response(out: OutputStream, status: Int, type: String, bytes: ByteArray, keepAlive: Boolean = false) {
-        val conn = if (keepAlive) "keep-alive\r\nKeep-Alive: timeout=15, max=64" else "close"
+        val conn = if (keepAlive) "keep-alive\r\nKeep-Alive: timeout=3, max=64" else "close"
         val headers = "HTTP/1.1 $status Response\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\nConnection: $conn\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'\r\n\r\n"
         out.write(headers.toByteArray(Charsets.US_ASCII))
         out.write(bytes)

@@ -2,7 +2,13 @@ package com.tvbridge.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.view.Gravity
 import android.webkit.WebView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -30,7 +36,7 @@ internal class BrowserPageTools(private val activity: Activity, private val host
     private var playlistScanAt = 0L
     private var remoteSelection = false
     private val expireRemote = Runnable { clearRemote() }
-    private val script by lazy { activity.assets.open("browser-page-tools.js").bufferedReader().use { it.readText() } }
+    private val script by lazy { activity.assets.open("sniffer/page-tools.js").bufferedReader().use { it.readText() } }
     private var injectedPage=java.lang.ref.WeakReference<WebView>(null)
     private var injectionEpoch=0
     fun onNavigation(){injectionEpoch++;injectedPage.clear();dismiss()}
@@ -60,6 +66,42 @@ internal class BrowserPageTools(private val activity: Activity, private val host
                 val page=host.page;val url=page.url.orEmpty()
                 stores.settings.setSiteCompatibility(url,!stores.settings.siteCompatibility(url))
                 host.settingsChanged();page.reload()
+            }
+        }
+        if(host.valid())rows += BrowserDropdown.Row("站点过滤",value=if(stores.settings.siteFilter(host.page.url.orEmpty()))"开" else "关"){
+            if(host.valid()){
+                val page=host.page;val url=page.url.orEmpty()
+                stores.settings.setSiteFilter(url,!stores.settings.siteFilter(url))
+                host.settingsChanged();page.reload()
+            }
+        }
+        rows += BrowserDropdown.Row("方向键模式", value = if (stores.settings.directFocus()) "直达焦点" else "虚拟光标") {
+            stores.settings.setDirectFocus(!stores.settings.directFocus()); host.settingsChanged()
+        }
+        if (GeckoPluginBridge.isSupportedDevice()) {
+            val geckoInstalled = GeckoPluginBridge.isInstalled(activity)
+            rows += BrowserDropdown.Row(
+                "增强引擎 (Gecko)",
+                value = if (!geckoInstalled) "去安装" else if (stores.settings.useGeckoPlugin()) "开" else "关"
+            ) {
+                if (!geckoInstalled) {
+                    promptInstallGeckoPlugin()
+                } else {
+                    val next = !stores.settings.useGeckoPlugin()
+                    stores.settings.setUseGeckoPlugin(next)
+                    host.settingsChanged()
+                    if (next && host.valid()) {
+                        GeckoPluginBridge.launch(activity, host.page.url.orEmpty(), host.desktopMode(), autoTakeover = stores.settings.autoFullscreen())
+                    }
+                }
+            }
+            if (geckoInstalled) {
+                rows += BrowserDropdown.Row("检查插件更新", value = GeckoPluginBridge.displayVersion(GeckoPluginBridge.installedVersion(activity))) {
+                    checkGeckoPluginUpdate()
+                }
+                rows += BrowserDropdown.Row("卸载插件", value = "") {
+                    uninstallGeckoPlugin()
+                }
             }
         }
         rows += BrowserDropdown.Row("桌面网页", value = if (host.desktopMode()) "开" else "关") { host.setDesktopMode(!host.desktopMode()) }
@@ -178,5 +220,105 @@ internal class BrowserPageTools(private val activity: Activity, private val host
             }
             showGroup(0)
         }
+    }
+
+    private fun promptInstallGeckoPlugin() {
+        NativeUi.show(AlertDialog.Builder(activity)
+            .setTitle("安装增强浏览引擎插件 (GeckoView)")
+            .setMessage("用于老旧电视 WebView 升级（Android 4.4+），约 57 MB，独立选装。")
+            .setPositiveButton("下载并安装") { _, _ -> startGeckoPluginDownload() }
+            .setNegativeButton("取消", null))
+    }
+
+    private fun uninstallGeckoPlugin() {
+        NativeUi.show(AlertDialog.Builder(activity)
+            .setTitle("卸载增强浏览引擎插件")
+            .setMessage("卸载后将无法使用 Gecko 增强引擎，浏览器会恢复使用系统 WebView。")
+            .setPositiveButton("卸载") { _, _ ->
+                try {
+                    val intent = Intent(Intent.ACTION_DELETE).apply {
+                        data = Uri.parse("package:${GeckoPluginBridge.PLUGIN_PACKAGE}")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    activity.startActivity(intent)
+                } catch (_: Exception) {
+                    NativeUi.notice(activity, "无法打开系统卸载页")
+                }
+            }
+            .setNegativeButton("取消", null))
+    }
+
+    private fun checkGeckoPluginUpdate() {
+        val req = GithubUpdates.Request()
+        val progressDialog = NativeUi.show(AlertDialog.Builder(activity)
+            .setTitle("正在检查插件更新")
+            .setMessage("正在获取插件信息…")
+            .setCancelable(false)
+            .setNegativeButton("取消") { _, _ -> req.cancel() })
+        Thread({
+            try {
+                val release = req.geckoPlugin() ?: error("尚未在 Releases 找到适配当前设备架构的插件包")
+                val installed = GeckoPluginBridge.installedVersion(activity)
+                val hasUpdate = installed == null || GithubUpdates.newer(release.version, installed)
+                activity.runOnUiThread {
+                    if (progressDialog.isShowing) progressDialog.dismiss()
+                    if (activity.isFinishing) return@runOnUiThread
+                    if (!hasUpdate) {
+                        NativeUi.notice(activity, "插件已是最新版本")
+                        return@runOnUiThread
+                    }
+                    NativeUi.show(AlertDialog.Builder(activity)
+                        .setTitle("发现插件新版本")
+                        .setMessage("当前版本：${GeckoPluginBridge.displayVersion(installed)}\n最新版本：${GeckoPluginBridge.displayVersion(release.version)}\n\n是否下载安装？")
+                        .setPositiveButton("下载并安装") { _, _ -> startGeckoPluginDownload(release) }
+                        .setNegativeButton("取消", null))
+                }
+            } catch (e: Exception) {
+                val cancelled = req.cancelled()
+                activity.runOnUiThread {
+                    if (progressDialog.isShowing) progressDialog.dismiss()
+                    if (!cancelled && !activity.isFinishing) {
+                        NativeUi.notice(activity, e.message?.takeIf { it.isNotBlank() } ?: "检查更新失败，请稍后重试")
+                    }
+                }
+            }
+        }, "gecko-plugin-update-check").start()
+    }
+
+    private fun startGeckoPluginDownload(prefetched: GithubUpdates.Release? = null) {
+        val req = GithubUpdates.Request()
+        val row = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+        val label = TextView(activity).apply { text = "下载中 · 0%"; gravity = Gravity.CENTER; NativeUi.textSize(this, 30f); setTextColor(GlassUi.ink(activity)) }
+        val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        row.addView(label); row.addView(bar, LinearLayout.LayoutParams(-1, (12 * NativeUi.scale(activity)).toInt().coerceAtLeast(4)))
+        val progressDialog = NativeUi.show(AlertDialog.Builder(activity).setTitle("正在下载增强引擎插件").setView(row).setNegativeButton("取消") { _, _ -> req.cancel() })
+        Thread({
+            try {
+                val release = prefetched ?: req.geckoPlugin() ?: error("尚未在 Releases 找到适配当前设备架构的插件包")
+                val sizeMb = String.format(java.util.Locale.ROOT, "%.1f MB", release.size / (1024.0 * 1024.0))
+                activity.runOnUiThread {
+                    if (progressDialog.isShowing) label.text = "下载中 · 0%（$sizeMb）"
+                }
+                val file = req.downloadGeckoPlugin(activity, release) { pct ->
+                    activity.runOnUiThread {
+                        if (progressDialog.isShowing) { bar.progress = pct; label.text = "下载中 · $pct%（$sizeMb）" }
+                    }
+                }
+                activity.runOnUiThread {
+                    if (progressDialog.isShowing) progressDialog.dismiss()
+                    if (!activity.isFinishing) {
+                        ApkInstaller(activity).request(file)
+                    }
+                }
+            } catch (e: Exception) {
+                val cancelled = req.cancelled()
+                activity.runOnUiThread {
+                    if (progressDialog.isShowing) progressDialog.dismiss()
+                    if (!cancelled && !activity.isFinishing) {
+                        NativeUi.show(AlertDialog.Builder(activity).setTitle("下载未完成").setMessage(e.message?.takeIf { it.isNotBlank() } ?: "插件下载失败").setPositiveButton("重试") { _, _ -> startGeckoPluginDownload(prefetched) }.setNegativeButton("关闭", null))
+                    }
+                }
+            }
+        }, "gecko-plugin-download").start()
     }
 }

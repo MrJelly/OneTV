@@ -9,7 +9,7 @@ class PlaybackAttempts {
     }
     enum class Format(val mime:String?) {
         AUTO(null), HLS("application/x-mpegURL"), DASH("application/dash+xml"),
-        SMOOTH("application/vnd.ms-sstr+xml"), PROGRESSIVE("video/mp2t")
+        PROGRESSIVE("video/mp2t")
     }
     private var candidates=emptyList<Format>()
     private var index=0
@@ -28,11 +28,10 @@ class PlaybackAttempts {
             hintMime?.substringBefore(';')?.lowercase(Locale.ROOT)=="application/dash+xml"->Format.DASH
             path.endsWith(".m3u8")->Format.HLS
             path.endsWith(".mpd")->Format.DASH
-            Regex("\\.ism[l]?(/manifest.*)?$").containsMatchIn(path)->Format.SMOOTH
             else->if(uri?.scheme?.lowercase(Locale.ROOT) in listOf("http","https"))Format.PROGRESSIVE else Format.AUTO
         }
         candidates=if(uri?.scheme?.lowercase(Locale.ROOT) in listOf("http","https"))
-            (listOf(initial,Format.PROGRESSIVE,Format.HLS,Format.DASH,Format.SMOOTH)).distinct()
+            (listOf(initial,Format.PROGRESSIVE,Format.HLS,Format.DASH)).distinct()
         else listOf(Format.AUTO)
     }
     fun observeMime(mime:String?){
