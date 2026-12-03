@@ -1,0 +1,94 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+def geckoVersion = '115.0.20230726201356'
+def signingVariables = ['ONE_KEYSTORE_PATH', 'ONE_KEYSTORE_PASSWORD', 'ONE_KEY_ALIAS', 'ONE_KEY_PASSWORD']
+def releaseSigning = signingVariables.collectEntries { [(it): System.getenv(it)] }
+def signRelease = releaseSigning.values().any { it }
+if (signRelease) {
+    def missing = signingVariables.findAll { !releaseSigning[it] }
+    if (missing) throw new GradleException("Incomplete release signing configuration: ${missing.join(', ')}")
+    def store = java.security.KeyStore.getInstance(file(releaseSigning.ONE_KEYSTORE_PATH),
+            releaseSigning.ONE_KEYSTORE_PASSWORD.toCharArray())
+    def certificate = store.getCertificate(releaseSigning.ONE_KEY_ALIAS)
+    def expected = '2157f906b100ae2b111f582978bc31cd56df6c40154741900cd336d391bc84ab'
+    def fingerprint = certificate == null ? null :
+            java.security.MessageDigest.getInstance('SHA-256').digest(certificate.encoded).encodeHex().toString()
+    if (fingerprint != expected || !store.isKeyEntry(releaseSigning.ONE_KEY_ALIAS)) {
+        throw new GradleException('Release signing requires the original OneTV signing key.')
+    }
+}
+
+android {
+    sourceSets.main.java.srcDir(rootProject.file("shared/browser-ui"))
+    sourceSets.main.assets.srcDir(rootProject.file("shared/browser-assets"))
+    namespace 'com.tvbridge.app.gecko'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'com.tvbridge.app.gecko'
+        minSdk 19
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+        resConfigs "zh", "en"
+    }
+
+    splits {
+        abi {
+            enable true
+            reset()
+            include 'armeabi-v7a', 'arm64-v8a'
+            universalApk false
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += [
+                'META-INF/AL2.0',
+                'META-INF/LGPL2.1',
+                'META-INF/*.kotlin_module',
+                'META-INF/versions/**',
+                'kotlin/**',
+                'DebugProbesKt.bin'
+            ]
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+
+    signingConfigs {
+        if (signRelease) {
+            release {
+                storeFile file(releaseSigning.ONE_KEYSTORE_PATH)
+                storePassword releaseSigning.ONE_KEYSTORE_PASSWORD
+                keyAlias releaseSigning.ONE_KEY_ALIAS
+                keyPassword releaseSigning.ONE_KEY_PASSWORD
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            if (signRelease) signingConfig signingConfigs.release
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    implementation "org.mozilla.geckoview:geckoview:${geckoVersion}"
+}

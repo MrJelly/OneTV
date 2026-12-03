@@ -55,42 +55,42 @@ class LiveRepository(private val context:Context) {
         var loadedLastChannel = ""
         var loadedLastPlayedAt = 0L
         try {
-            val stored = file.readFully()
-            val root = JSONObject(String(stored, Charsets.UTF_8))
-            loadedActive = root.optString("active", "local")
-            loadedLastChannel = root.optString("lastChannel")
-            loadedLastPlayedAt = root.optLong("lastPlayedAt")
-            val list = root.optJSONArray("sources")
-            val retireBuiltIn = list != null && (0 until minOf(list.length(), 11)).any { i ->
-                list.optJSONObject(i)?.let { isRetiredBuiltIn(it) } == true
-            } && backupBeforeRetiringBuiltIn(stored)
-            list?.let { entries ->
-                var total = 0
-                for (i in 0 until minOf(entries.length(), 11)) {
-                    try {
-                        val s = entries.getJSONObject(i)
-                        if (retireBuiltIn && isRetiredBuiltIn(s)) continue
-                        val saved = s.getJSONArray("channels")
-                        val limit = minOf(saved.length(), 20000, (20000 - total).coerceAtLeast(0))
-                        val channels = (0 until limit).mapNotNull { index ->
-                            try {
-                                val c = saved.getJSONObject(index)
-                                val urls = c.getJSONArray("streams")
-                                val streams = (0 until urls.length()).mapNotNull { savedStream(urls.getString(it)) }
-                                if (streams.isEmpty()) null else LiveChannel(c.getString("id"), c.getString("name"), c.getString("group"), streams)
-                            } catch (_: Exception) {
-                                null
+            val candidates = mutableListOf<Pair<Source, Boolean>>()
+            file.openRead().reader(Charsets.UTF_8).buffered().use { input ->
+                android.util.JsonReader(input).use { json ->
+                    json.beginObject()
+                    while (json.hasNext()) {
+                        when (json.nextName()) {
+                            "active" -> loadedActive = json.readSavedString() ?: "local"
+                            "lastChannel" -> loadedLastChannel = json.readSavedString().orEmpty()
+                            "lastPlayedAt" -> loadedLastPlayedAt = json.readSavedString()?.toLongOrNull() ?: 0
+                            "favorites" -> json.readSavedArray { json.readSavedString()?.let(loadedFavorites::add) }
+                            "sources" -> {
+                                var count = 0
+                                var remainingChannels = 20000
+                                json.readSavedArray {
+                                    if (count++ < 11) {
+                                        readSavedSource(json, remainingChannels)?.let { candidate ->
+                                            candidates.add(candidate)
+                                            if (!candidate.second) remainingChannels -= candidate.first.channels.size
+                                        }
+                                    } else json.skipValue()
+                                }
                             }
+                            else -> json.skipValue()
                         }
-                        total += channels.size
-                        val url = s.getString("url")
-                        loadedSources.add(Source(url, s.getString("name"), channels, s.optLong("updated")))
-                    } catch (e: Exception) {
-                        Log.w("LiveRepository", "跳过损坏的直播源 #$i: ${e.javaClass.simpleName} ${e.message}")
                     }
+                    json.endObject()
                 }
             }
-            root.optJSONArray("favorites")?.let { a -> for (i in 0 until a.length()) loadedFavorites.add(a.getString(i)) }
+            val retire = candidates.any { it.second } && backupBeforeRetiringBuiltIn()
+            var remaining = 20000
+            for ((source, legacy) in candidates) {
+                if (retire && legacy) continue
+                val channels = source.channels.take(remaining)
+                loadedSources.add(source.copy(channels = channels))
+                remaining -= channels.size
+            }
         } catch (_: Exception) {}
         val playedAt = playback.getLong("time", 0)
         val playedId = playback.getString("channel", "").orEmpty()
@@ -111,30 +111,82 @@ class LiveRepository(private val context:Context) {
             snapshotKey = null
         }
     }
-    private fun isRetiredBuiltIn(source:JSONObject):Boolean {
-        val url=source.optString("url")
-        val plugin="one-plugin://live"
-        val page="https://www.yangshipin.cn/tv/home"
-        if(url!=plugin&&url!=page)return false
-        val channels=source.optJSONArray("channels")?:return false
-        if(channels.length()==0)return url==plugin
-        val legacyId=Regex("^yangshipin-([0-9]{6,12})$")
-        return (0 until channels.length()).all { index->
-            val channel=channels.optJSONObject(index)?:return@all false
-            val pid=legacyId.matchEntire(channel.optString("id"))
-                ?.groupValues?.get(1) ?: return@all false
-            val streams=channel.optJSONArray("streams")?:return@all false
-            val expected=if(url==plugin)"$plugin/$pid" else "$page?pid=$pid"
-            streams.length()==1 && streams.optString(0)==expected
-        }
+    private fun android.util.JsonReader.readSavedString(): String? = when (peek()) {
+        android.util.JsonToken.STRING, android.util.JsonToken.NUMBER -> nextString()
+        else -> { skipValue(); null }
     }
 
-    private fun backupBeforeRetiringBuiltIn(stored:ByteArray):Boolean {
+    private inline fun android.util.JsonReader.readSavedArray(item: () -> Unit) {
+        if (peek() != android.util.JsonToken.BEGIN_ARRAY) { skipValue(); return }
+        beginArray()
+        while (hasNext()) item()
+        endArray()
+    }
+
+    private fun readSavedSource(json: android.util.JsonReader, limit: Int): Pair<Source, Boolean>? {
+        if (json.peek() != android.util.JsonToken.BEGIN_OBJECT) { json.skipValue(); return null }
+        var url: String? = null
+        var name: String? = null
+        var updated = 0L
+        val channels = mutableListOf<LiveChannel>()
+        var channelCount = 0
+        var pluginMatch = true
+        var pageMatch = true
+        val plugin = "one-plugin://live"
+        val page = "https://www.yangshipin.cn/tv/home"
+        val legacyId = Regex("^yangshipin-([0-9]{6,12})$")
+        json.beginObject()
+        while (json.hasNext()) {
+            when (json.nextName()) {
+                "url" -> url = json.readSavedString()
+                "name" -> name = json.readSavedString()
+                "updated" -> updated = json.readSavedString()?.toLongOrNull() ?: 0
+                "channels" -> json.readSavedArray {
+                    channelCount++
+                    var id: String? = null
+                    var title: String? = null
+                    var group: String? = null
+                    var firstStream: String? = null
+                    var streamCount = 0
+                    val streams = mutableListOf<String>()
+                    if (json.peek() == android.util.JsonToken.BEGIN_OBJECT) {
+                        json.beginObject()
+                        while (json.hasNext()) when (json.nextName()) {
+                            "id" -> id = json.readSavedString()
+                            "name" -> title = json.readSavedString()
+                            "group" -> group = json.readSavedString()
+                            "streams" -> json.readSavedArray {
+                                val stream = json.readSavedString()
+                                if (streamCount++ == 0) firstStream = stream
+                                if (channels.size < limit && streams.size < 100 && stream != null)
+                                    savedStream(stream)?.let(streams::add)
+                            }
+                            else -> json.skipValue()
+                        }
+                        json.endObject()
+                    } else json.skipValue()
+                    val pid = id?.let { legacyId.matchEntire(it)?.groupValues?.get(1) }
+                    pluginMatch = pluginMatch && pid != null && streamCount == 1 && firstStream == "$plugin/$pid"
+                    pageMatch = pageMatch && pid != null && streamCount == 1 && firstStream == "$page?pid=$pid"
+                    if (channels.size < limit && streams.isNotEmpty() && id != null && title != null && group != null)
+                        channels.add(LiveChannel(checkNotNull(id), checkNotNull(title), checkNotNull(group), streams))
+                }
+                else -> json.skipValue()
+            }
+        }
+        json.endObject()
+        val address = url ?: return null
+        val label = name ?: return null
+        val legacy = address == plugin && pluginMatch || address == page && channelCount > 0 && pageMatch
+        return Source(address, label, channels, updated) to legacy
+    }
+
+    private fun backupBeforeRetiringBuiltIn():Boolean {
         val backup=AtomicFile(java.io.File(context.filesDir,"live-sources.pre-v1.3.json"))
         return try {
             if(!backup.baseFile.isFile){
                 val out=backup.startWrite()
-                try{out.write(stored);backup.finishWrite(out)}catch(e:Exception){backup.failWrite(out);throw e}
+                try{file.openRead().use{it.copyTo(out)};backup.finishWrite(out)}catch(e:Exception){backup.failWrite(out);throw e}
             }
             true
         }catch(e:Exception){
@@ -344,12 +396,17 @@ class LiveRepository(private val context:Context) {
         }
     }
 
-    private fun replace(source: Source) {
+    private fun replace(incoming: Source, mergeLocal: Boolean = false) {
         awaitLoaded()
         synchronized(storeWriteLock){
+          val source:Source
           val before:Store
           val next:Store
           synchronized(this) {
+            source = if (mergeLocal) {
+                val old = sources.firstOrNull { it.url == incoming.url }?.channels.orEmpty()
+                incoming.copy(channels = (old + incoming.channels).associateBy { it.id }.values.toList())
+            } else incoming
             require(sources.size < 10 || sources.any { it.url == source.url }) { "最多保存 10 个订阅源" }
             require(source.channels.size + sources.filter { it.url != source.url }.sumOf { it.channels.size } <= 20000) { "总频道数最多 20000，请先删除不需要的源" }
             before=captureStore()
@@ -381,8 +438,7 @@ class LiveRepository(private val context:Context) {
         awaitLoaded()
         val channels = reader.use{PlaylistTextReader.parse(it,"local",null)}
         require(channels.isNotEmpty()) { "没有找到可用频道" }
-        val old = synchronized(this) { sources.firstOrNull { it.url == "local" }?.channels.orEmpty() }
-        replace(Source("local", "本地导入", (old + channels).associateBy { it.id }.values.toList(), System.currentTimeMillis()))
+        replace(Source("local", "本地导入", channels, System.currentTimeMillis()), mergeLocal = true)
     }
     fun addDirect(name:String,url:String):Boolean=attempt {
         val stream=PlaylistParser.streamUrl(url)?:error("请输入 HTTP、HTTPS、RTSP 或 UDP 直播地址")
@@ -423,20 +479,22 @@ class LiveRepository(private val context:Context) {
         }
         check(downloaded){"订阅读取失败"}
         val digests=context.getSharedPreferences("live-subscriptions",Context.MODE_PRIVATE)
-        val digest=download.inputStream().use{PlaylistParser.digest(it)}
-        if(digests.getString(original,null)==digest){
-            val refreshed=synchronized(this){
+        val digest=download.inputStream().use{PlaylistParser.digest(it)}+"\n"+next
+        val refreshed=synchronized(storeWriteLock){
+            digests.getString(original,null)==digest && synchronized(this){
                 val index=sources.indexOfFirst{it.url==original && it.channels.isNotEmpty()}
                 if(index>=0){sources[index]=sources[index].copy(updated=System.currentTimeMillis());saveAsync()}
                 index>=0
             }
-            if(refreshed){lastMessage="订阅内容未变化";return@attempt}
         }
+        if(refreshed){lastMessage="订阅内容未变化";return@attempt}
         val channels=download.reader().use{PlaylistTextReader.parse(it,original,next)}
         require(channels.isNotEmpty()){"节目单没有可用频道，已保留原频道"}
-        val name=synchronized(this){sources.firstOrNull{it.url==original}?.name}?:URL(original).host
-        replace(Source(original,name,channels,System.currentTimeMillis()))
-        digests.edit().putString(original,digest).apply()
+        synchronized(storeWriteLock){
+            val name=synchronized(this){sources.firstOrNull{it.url==original}?.name}?:URL(original).host
+            replace(Source(original,name,channels,System.currentTimeMillis()))
+            digests.edit().putString(original,digest).apply()
+        }
         }finally{download.delete()}
     }
     private fun attempt(block:()->Unit):Boolean=try{block();true}catch(e:Exception){lastMessage=LegacyTls.message(e);false}

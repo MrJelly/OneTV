@@ -119,7 +119,7 @@ class ApkInstaller(private val activity:Activity){
         }
         if(!awaitingPermission)return
         if(android.os.SystemClock.uptimeMillis()-permissionLaunchedAt<1000)return
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({resumePermission()},500)
+        main.postDelayed({resumePermission()},500)
     }
     fun onPause(){
         homeInFront=false
@@ -138,13 +138,11 @@ class ApkInstaller(private val activity:Activity){
         awaitingPermission=false;val name=pendingName;pendingName=null;InstallHandoff.finish(activity)
         if(name==null)return
         if(!allowed){
-            val file=File(activity.filesDir,"received/$name")
-            if(valid(file)&&installViaSession(file))return
             message("尚未允许安装应用");return
         }
         val file=File(activity.filesDir,"received/$name")
         if(!valid(file)){message("APK 文件已不存在");return}
-        launch(file)
+        if(!installViaSession(file))launch(file)
     }
     fun save(state:Bundle){
         state.putString("install.pending",pendingName);state.putBoolean("install.awaiting",awaitingPermission)
@@ -319,9 +317,19 @@ class ApkInstaller(private val activity:Activity){
         NativeUi.show(AlertDialog.Builder(activity).setTitle("兼容安装").setMessage("通过已授权的系统调试安装 ${file.name}？")
             .setPositiveButton("安装"){_,_->
                 message("正在安装")
-                AppThreads.onIo{
+                val selfUpdate = runCatching {
+                    activity.packageManager.getPackageArchiveInfo(file.absolutePath,0)?.packageName == activity.packageName
+                }.getOrDefault(false)
+                if(selfUpdate)InstallHandoff.begin(activity)
+                AppThreads.onIo(onRejected={
+                    if(selfUpdate)InstallHandoff.finish(activity)
+                    message("任务繁忙，请稍后重试")
+                }){
                     val result=(Hub.adb.ready||Hub.adb.connect(Hub.adb.port()))&&Hub.adb.installApk(file)
-                    activity.runOnUiThread{message(if(result)"安装完成"else "安装失败，请检查 APK 签名、版本和系统遥控连接")}
+                    activity.runOnUiThread{
+                        if(selfUpdate&&!result)InstallHandoff.finish(activity)
+                        if(!destroyed)message(if(result)"安装完成"else "安装失败，请检查 APK 签名、版本和系统遥控连接")
+                    }
                 }
             }.setNegativeButton("取消",null))
     }

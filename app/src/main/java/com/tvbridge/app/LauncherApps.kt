@@ -14,8 +14,10 @@ class LauncherApps(context:Context){
         private val catalogs=java.util.WeakHashMap<PackageManager,List<Entry>>()
         private val icons=android.util.LruCache<String,android.graphics.drawable.Drawable.ConstantState>(48)
         private val squares=object:android.util.LruCache<String,android.graphics.Bitmap>(6*1024*1024){override fun sizeOf(key:String,value:android.graphics.Bitmap)=value.byteCount}
+        private val tints=java.util.concurrent.ConcurrentHashMap<String,Int>()
         fun trimMemory(){synchronized(icons){icons.evictAll()};synchronized(squares){squares.evictAll()}}
-        fun invalidate(context:Context)=synchronized(catalogs){catalogGeneration++;catalogs.remove(context.applicationContext.packageManager);synchronized(icons){icons.evictAll()};synchronized(squares){squares.evictAll()}}
+        fun invalidateCatalog(context:Context)=synchronized(catalogs){catalogGeneration++;catalogs.remove(context.applicationContext.packageManager)}
+        fun invalidate(context:Context)=synchronized(catalogs){catalogGeneration++;catalogs.remove(context.applicationContext.packageManager);synchronized(icons){icons.evictAll()};synchronized(squares){squares.evictAll()};tints.clear()}
     }
     data class Entry(val component:ComponentName,val label:String,val category:String=Intent.CATEGORY_LAUNCHER,val updated:Long=0)
     private val prefs=context.getSharedPreferences("launcher-apps",Context.MODE_PRIVATE)
@@ -81,9 +83,8 @@ class LauncherApps(context:Context){
 
     private val tileMagic = 0x4F4E4554
     private val tileHeaderSize = 20
-    private val artVersion = 5
-    private val artSize = 144
-    private val tints = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val artVersion = 8
+    private val artSize = 192
 
     private fun artKey(entry: Entry) = "${entry.component.flattenToString()}:${entry.updated}"
 
@@ -130,7 +131,8 @@ class LauncherApps(context:Context){
     private fun writeTileArt(entry: Entry, bitmap: android.graphics.Bitmap, tint: Int) {
         runCatching {
             val file = tileFile(entry)
-            val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+            val tmp = java.io.File.createTempFile(file.name, ".tmp", file.parentFile)
+            try {
             java.io.DataOutputStream(tmp.outputStream().buffered()).use { out ->
                 out.writeInt(tileMagic)
                 out.writeLong(entry.updated)
@@ -138,7 +140,10 @@ class LauncherApps(context:Context){
                 out.writeInt(tint)
                 bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP, 90, out)
             }
-            if (!tmp.renameTo(file)) tmp.delete()
+                check(tmp.renameTo(file))
+            } finally {
+                tmp.delete()
+            }
         }
     }
 
@@ -146,7 +151,7 @@ class LauncherApps(context:Context){
         runCatching {
             val dir = java.io.File(context.cacheDir, "tiles")
             val valid = entries.map { it.component.packageName + ".tile" }.toSet()
-            dir.listFiles()?.forEach { file -> if (file.name !in valid) file.delete() }
+            dir.listFiles()?.forEach { file -> if (file.name.endsWith(".tile") && file.name !in valid) file.delete() }
             java.io.File(context.cacheDir, "square-icons-v1").deleteRecursively()
         }
     }
@@ -166,7 +171,8 @@ class LauncherApps(context:Context){
                 val pixel = bitmap.getPixel(x, y)
                 if (android.graphics.Color.alpha(pixel) >= 200) {
                     android.graphics.Color.RGBToHSV(android.graphics.Color.red(pixel), android.graphics.Color.green(pixel), android.graphics.Color.blue(pixel), hsv)
-                    val w = 0.25 + hsv[1]
+                    val neutralExtreme = hsv[1] < 0.15f && (hsv[2] > 0.88f || hsv[2] < 0.15f)
+                    val w = if (neutralExtreme) 0.02 else 0.05 + (hsv[1] * hsv[1]).toDouble()
                     r += android.graphics.Color.red(pixel) * w
                     g += android.graphics.Color.green(pixel) * w
                     b += android.graphics.Color.blue(pixel) * w
@@ -216,8 +222,8 @@ class LauncherApps(context:Context){
         if (tint != 0) tints[key] = tint
         if (android.os.Build.VERSION.SDK_INT >= 26 && original is android.graphics.drawable.AdaptiveIconDrawable) {
             tintBase(canvas, size, tint)
-            val lo = -size / 4
-            val hi = size + size / 4
+            val lo = -size / 5
+            val hi = size + size / 5
             original.background?.let { it.setBounds(lo, lo, hi, hi); it.draw(canvas) }
             original.foreground?.let { it.setBounds(lo, lo, hi, hi); it.draw(canvas) }
         } else {
@@ -225,17 +231,29 @@ class LauncherApps(context:Context){
             val iw = original.intrinsicWidth.coerceAtLeast(1)
             val ih = original.intrinsicHeight.coerceAtLeast(1)
             val nearSquare = maxOf(iw, ih) <= minOf(iw, ih) * 1.25f
-            if (bitmap != null && isOpaque(bitmap) && nearSquare) {
+            val solidArtwork = bitmap != null && isOpaque(bitmap, roundedCorners = nearSquare)
+            if (bitmap != null && solidArtwork && nearSquare) {
                 val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
                 val side = minOf(bitmap.width, bitmap.height)
+                val edge = (0..side / 12).firstOrNull { bitmap.hasOpaqueEdgeCenters(it) } ?: 0
+                val edgeBg = bitmap.edgeCenterColor(edge)
+                if (edgeBg != 0) canvas.drawColor(edgeBg) else tintBase(canvas, size, tint)
                 val src = android.graphics.Rect(
-                    (bitmap.width - side) / 2,
-                    (bitmap.height - side) / 2,
-                    (bitmap.width + side) / 2,
-                    (bitmap.height + side) / 2
+                    (bitmap.width - side) / 2 + edge,
+                    (bitmap.height - side) / 2 + edge,
+                    (bitmap.width + side) / 2 - edge,
+                    (bitmap.height + side) / 2 - edge
                 )
-                canvas.drawBitmap(bitmap, src, android.graphics.Rect(0, 0, size, size), paint)
-            } else if (bitmap != null && isOpaque(bitmap)) {
+                val cropSide = (side - 2 * edge).coerceAtLeast(1)
+                val drawScale = size.toFloat() / cropSide.toFloat()
+                val drawW = bitmap.width * drawScale
+                val drawH = bitmap.height * drawScale
+                val dl = ((size - drawW) / 2f).toInt()
+                val dt = ((size - drawH) / 2f).toInt()
+                original.setBounds(dl, dt, dl + drawW.toInt(), dt + drawH.toInt())
+                original.draw(canvas)
+            } else if (solidArtwork) {
+                tintBase(canvas, size, tint)
                 val inner = size * 0.88f
                 val s = inner / maxOf(iw, ih)
                 val dw = iw * s
@@ -243,6 +261,7 @@ class LauncherApps(context:Context){
                 original.setBounds(((size - dw) / 2).toInt(), ((size - dh) / 2).toInt(), ((size + dw) / 2).toInt(), ((size + dh) / 2).toInt())
                 original.draw(canvas)
             } else {
+                tintBase(canvas, size, tint)
                 val inner = size * 0.76f
                 val s = inner / maxOf(iw, ih)
                 val dw = iw * s
@@ -269,13 +288,35 @@ class LauncherApps(context:Context){
         return bytes.copyOfRange(tileHeaderSize, bytes.size)
     }
 
+    private fun android.graphics.Bitmap.edgeCenterColor(inset: Int): Int {
+        val x = width / 2
+        val y = height / 2
+        val pts = intArrayOf(getPixel(x, inset), getPixel(x, height - 1 - inset), getPixel(inset, y), getPixel(width - 1 - inset, y))
+        var r = 0; var g = 0; var b = 0; var n = 0
+        for (p in pts) {
+            if (android.graphics.Color.alpha(p) >= 240) {
+                r += android.graphics.Color.red(p); g += android.graphics.Color.green(p); b += android.graphics.Color.blue(p); n++
+            }
+        }
+        return if (n > 0) android.graphics.Color.rgb(r / n, g / n, b / n) else 0
+    }
+
+    private fun android.graphics.Bitmap.hasOpaqueEdgeCenters(inset: Int): Boolean {
+        val x = width / 2
+        val y = height / 2
+        return android.graphics.Color.alpha(getPixel(x, inset)) >= 250 &&
+            android.graphics.Color.alpha(getPixel(x, height - 1 - inset)) >= 250 &&
+            android.graphics.Color.alpha(getPixel(inset, y)) >= 250 &&
+            android.graphics.Color.alpha(getPixel(width - 1 - inset, y)) >= 250
+    }
+
     private fun isOpaque(bitmap: android.graphics.Bitmap, roundedCorners: Boolean = false): Boolean {
         val stepX = maxOf(1, bitmap.width / 16)
         val stepY = maxOf(1, bitmap.height / 16)
         var total = 0
         var clear = 0
-        val insetX = if (roundedCorners) bitmap.width / 8 else 0
-        val insetY = if (roundedCorners) bitmap.height / 8 else 0
+        val insetX = if (roundedCorners) bitmap.width / 6 else 0
+        val insetY = if (roundedCorners) bitmap.height / 6 else 0
         var y = insetY
         while (y < bitmap.height - insetY) {
             var x = insetX

@@ -1,5 +1,39 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 def playerVersion = '1.4.1'
+def kitkatApk = providers.gradleProperty('oneKitkatApk').orNull == 'true'
+def modernArmv7Apk = providers.gradleProperty('oneModernArmv7Apk').orNull == 'true'
+def arm64DecoderAarPath = providers.gradleProperty('oneArm64DecoderAar').orNull
+def arm64DecoderAar = arm64DecoderAarPath ? rootProject.file(arm64DecoderAarPath) : null
+def universalDecoderTrial = providers.gradleProperty('oneUniversalDecoderTrial').orNull == 'true'
+def originalDecoder = 'com.github.anilbeesetti.nextlib:nextlib-media3ext:v0.8.2'
+if (universalDecoderTrial && arm64DecoderAar == null) {
+    throw new GradleException('The universal decoder trial requires oneArm64DecoderAar')
+}
+if (arm64DecoderAar != null) {
+    if (kitkatApk || modernArmv7Apk || !arm64DecoderAar.isFile()) {
+        throw new GradleException('The experimental decoder requires an existing ARM64 AAR and cannot be used in an ARMv7-only variant')
+    }
+    def trialDir = universalDecoderTrial ? 'universal-decoder' : 'arm64-decoder'
+    layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("build/$trialDir/app"))
+}
+def trialDecoder = arm64DecoderAar == null ? null : files(arm64DecoderAar)
+if (universalDecoderTrial) {
+    def stock = configurations.detachedConfiguration(dependencies.create(originalDecoder))
+    stock.transitive = false
+    def merged = tasks.register('mergeTrialDecoder', Zip) {
+        archiveFileName.set('nextlib-universal-trial.aar')
+        destinationDirectory.set(layout.buildDirectory.dir('decoder'))
+        from(zipTree(arm64DecoderAar))
+        from({ zipTree(stock.singleFile) }) { include 'jni/armeabi-v7a/*.so' }
+    }
+    trialDecoder = files(merged.flatMap { it.archiveFile }).builtBy(merged)
+}
+if (kitkatApk && modernArmv7Apk) throw new GradleException('Select only one OneTV APK variant')
+def armv7Only = kitkatApk || modernArmv7Apk
+if (armv7Only) {
+    def variantDir = kitkatApk ? 'kitkat' : 'modern-armv7'
+    layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("build/$variantDir/app"))
+}
 def signingVariables = ['ONE_KEYSTORE_PATH', 'ONE_KEYSTORE_PASSWORD', 'ONE_KEY_ALIAS', 'ONE_KEY_PASSWORD']
 def releaseSigning = signingVariables.collectEntries { [(it): System.getenv(it)] }
 def signRelease = releaseSigning.values().any { it }
@@ -18,28 +52,29 @@ if (signRelease) {
     }
 }
 android {
+    sourceSets.main.java.srcDir(rootProject.file("shared/browser-ui"))
+    sourceSets.main.assets.srcDir(rootProject.file("shared/browser-assets"))
     buildFeatures { buildConfig true }
     namespace 'com.tvbridge.app'
     compileSdk 35
     buildToolsVersion '35.0.0'
     defaultConfig {
         applicationId 'com.tvbridge.app'
-        minSdk 19
+        minSdk (modernArmv7Apk ? 21 : 19)
         targetSdk 35
-        versionCode 84
-        versionName '1.11'
+        versionCode 85
+        versionName '1.12'
 
         resConfigs "zh", "en"
-
-        multiDexEnabled true
+        buildConfigField 'boolean', 'KITKAT_APK', kitkatApk.toString()
     }
 
     splits {
         abi {
             enable true
             reset()
-            include 'armeabi-v7a', 'arm64-v8a'
-            universalApk true
+            include(*(arm64DecoderAar != null && !universalDecoderTrial ? ['arm64-v8a'] : armv7Only ? ['armeabi-v7a'] : ['armeabi-v7a', 'arm64-v8a']))
+            universalApk (!armv7Only && (arm64DecoderAar == null || universalDecoderTrial))
         }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -55,6 +90,9 @@ android {
         }
     }
     buildTypes {
+        debug {
+            multiDexEnabled true
+        }
         release {
             minifyEnabled true
             shrinkResources true
@@ -62,12 +100,25 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
-    packagingOptions { jniLibs { excludes += ['**/arm64-v8a/libconscrypt_jni.so', '**/x86/**', '**/x86_64/**'] } }
+    packagingOptions {
+        resources {
+            excludes += ['kotlin/**', 'META-INF/*.kotlin_module', 'META-INF/versions/**', 'DebugProbesKt.bin']
+        }
+        jniLibs {
+            excludes += ['**/arm64-v8a/libconscrypt_jni.so', '**/x86/**', '**/x86_64/**']
+            if (kitkatApk) excludes += ['**/libavcodec.so', '**/libavutil.so', '**/libavformat.so', '**/libswscale.so', '**/libswresample.so', '**/libmedia3ext.so']
+            if (modernArmv7Apk) excludes += ['**/libconscrypt_jni.so']
+        }
+    }
 }
 dependencies {
     implementation 'org.conscrypt:conscrypt-android:2.5.3'
-    implementation 'androidx.multidex:multidex:2.0.1'
     implementation 'androidx.core:core:1.9.0'
+    if (kitkatApk) {
+        compileOnly 'androidx.webkit:webkit:1.11.0'
+    } else {
+        implementation 'androidx.webkit:webkit:1.11.0'
+    }
 
     implementation 'androidx.exifinterface:exifinterface:1.3.6'
     implementation files('libs/zxing-core-3.5.3.jar')
@@ -75,7 +126,9 @@ dependencies {
     implementation "androidx.media3:media3-exoplayer-hls:${playerVersion}"
     implementation "androidx.media3:media3-exoplayer-dash:${playerVersion}"
     implementation "androidx.media3:media3-exoplayer-rtsp:${playerVersion}"
-    implementation "androidx.media3:media3-exoplayer-smoothstreaming:${playerVersion}"
-    implementation 'com.github.anilbeesetti.nextlib:nextlib-media3ext:v0.8.2'
-    implementation "androidx.media3:media3-ui:${playerVersion}"
+    if (trialDecoder != null) {
+        implementation trialDecoder
+    } else {
+        implementation originalDecoder
+    }
 }

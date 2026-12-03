@@ -1,0 +1,5 @@
+<resources>
+    <bool name="pointer_gestures_available">false</bool>
+    <string name="pointer_gestures_label">One 光标遥控</string>
+    <string name="pointer_gestures_description">在屏幕上显示光标，根据已连接遥控器的操作执行点击和滚动。</string>
+</resources>

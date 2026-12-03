@@ -15,6 +15,8 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.view.View
 
+internal const val APP_TILE_CORNER_FRACTION = 0.245f
+
 internal fun roundedRectPath(l:Float,t:Float,r:Float,b:Float,radius:Float,p:Path=Path(),arc:RectF=RectF()):Path{
     val rr=minOf(radius,(r-l)/2f,(b-t)/2f).coerceAtLeast(0f)
     p.reset()
@@ -45,21 +47,22 @@ class AppTileView(context:Context):View(context) {
     var glyph:Drawable?=null
     var focusHook:((Boolean)->Unit)?=null
     var focusAnimHook:(()->Unit)?=null
+    var homeGridIndex = -1
     private var focusFrac=0f
     private var focusAnimator:android.animation.ValueAnimator?=null
     val focusFraction get()=focusFrac
     var plateFrac=1f
     private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val clipPath = Path()
-    private val rimPath = Path()
-    private val glowPath = Path()
     private val badgeClipPath = Path()
+    private val innerIconClipPath = Path()
     private val plateBounds=RectF()
+    private val rimRect = RectF()
+    private var rimRadius = 0f
     private var fallbackShader:LinearGradient?=null
     private var cachedW = 0
     private var cachedH = 0
     private var rimStroke = 1f
-    private var glowStroke = 1.5f
     private var glossShader: LinearGradient? = null
     private var bottomShader: LinearGradient? = null
     private var rimShader: LinearGradient? = null
@@ -71,7 +74,19 @@ class AppTileView(context:Context):View(context) {
         AppIconGlass.observe(this)
         isFocusable = true
         isFocusableInTouchMode = true
-        if (android.os.Build.VERSION.SDK_INT >= 21) stateListAnimator = null
+        if (android.os.Build.VERSION.SDK_INT < 21) {
+            setLayerType(LAYER_TYPE_SOFTWARE, null)
+        } else {
+            stateListAnimator = null
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    if (view.width > 0 && view.height > 0) {
+                        outline.setRoundRect(0, 0, view.width, view.height, view.height * APP_TILE_CORNER_FRACTION)
+                    }
+                }
+            }
+        }
         if (android.os.Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
     }
 
@@ -90,22 +105,24 @@ class AppTileView(context:Context):View(context) {
             return
         }
         val animator = focusAnimator ?: android.animation.ValueAnimator().also { created ->
-            created.interpolator = android.view.animation.DecelerateInterpolator()
             created.addUpdateListener {
                 focusFrac = it.animatedValue as Float
                 applyFocusFrac()
             }
             focusAnimator = created
         }
-        animator.duration = if (focused) 180L else 140L
+        animator.interpolator = if (focused) android.view.animation.OvershootInterpolator(1.15f) else android.view.animation.DecelerateInterpolator()
+        animator.duration = if (focused) 190L else 140L
         animator.setFloatValues(focusFrac, target)
         animator.start()
     }
 
     private fun applyFocusFrac() {
-        val s = 1f + 0.05f * focusFrac
+        val f = focusFrac
+        val s = if (homeGridIndex >= 0) 1f else 1f + 0.05f * f
         scaleX = s
         scaleY = s
+        if (android.os.Build.VERSION.SDK_INT >= 21) translationZ = if (f > 0.01f) 16f * f else 0f
         invalidate()
         focusAnimHook?.invoke()
     }
@@ -115,7 +132,7 @@ class AppTileView(context:Context):View(context) {
         super.onDetachedFromWindow()
     }
 
-    private val cornerRadius get() = height * .225f
+    private val cornerRadius get() = height * APP_TILE_CORNER_FRACTION
 
     private fun ensureGeometry(w: Float, h: Float) {
         if (cachedW == width && cachedH == height) return
@@ -128,15 +145,10 @@ class AppTileView(context:Context):View(context) {
         clipPath.reset()
         clipPath.addPath(roundedRectPath(0f, 0f, w, h, radius))
 
-        rimStroke = (h * 0.009f).coerceIn(1f, 3f)
+        rimStroke = (1.4f * resources.displayMetrics.density).coerceIn(1.5f, 3.2f)
         val rim = rimStroke / 2f
-        rimPath.reset()
-        rimPath.addPath(roundedRectPath(rim, rim, w - rim, h - rim, (radius - rim).coerceAtLeast(0f)))
-
-        glowStroke = (h * 0.014f).coerceIn(1.5f, 4f)
-        val gi = glowStroke / 2f
-        glowPath.reset()
-        glowPath.addPath(roundedRectPath(gi, gi, w - gi, h - gi, (radius - gi).coerceAtLeast(0f)))
+        rimRadius = (radius - rim).coerceAtLeast(0f)
+        rimRect.set(rim, rim, w - rim, h - rim)
 
         val badgeSize = h * 0.62f
         val bl = w / 2f - badgeSize / 2f
@@ -144,12 +156,17 @@ class AppTileView(context:Context):View(context) {
         badgeClipPath.reset()
         badgeClipPath.addPath(roundedRectPath(bl, bt, bl + badgeSize, bt + badgeSize, badgeSize * 0.24f))
 
+        val iconSize = h * 0.56f
+        val iconLeft = (w - iconSize) / 2f
+        val iconTop = (h - iconSize) / 2f
+        roundedRectPath(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize, iconSize * 0.08f, innerIconClipPath)
+
         glossShader = LinearGradient(0f, 0f, 0f, h * 0.55f, 0x59ffffff, 0x00ffffff, Shader.TileMode.CLAMP)
         bottomShader = LinearGradient(0f, h, 0f, h * 0.5f, 0x30ffffff, 0x00ffffff, Shader.TileMode.CLAMP)
         rimShader = LinearGradient(
             0f, 0f, 0f, h,
-            intArrayOf(0xe6ffffff.toInt(), 0x40ffffff, 0x2effffff, 0x8cffffff.toInt()),
-            floatArrayOf(0f, 0.4f, 0.6f, 1f),
+            intArrayOf(0xa0ffffff.toInt(), 0x10ffffff, 0x10ffffff, 0x66ffffff),
+            floatArrayOf(0f, 0.36f, 0.64f, 1f),
             Shader.TileMode.CLAMP
         )
         fillShader = null
@@ -161,10 +178,14 @@ class AppTileView(context:Context):View(context) {
         if (w <= 0f || h <= 0f) return
         ensureGeometry(w, h)
 
-        canvas.save()
-        canvas.clipPath(clipPath)
-        AppIconGlass.ready()?.let{canvas.drawBitmap(it,null,plateBounds,paint)}
+        val useClipPath = android.os.Build.VERSION.SDK_INT < 21
+        if (useClipPath) {
+            canvas.save()
+            canvas.clipPath(clipPath)
+        }
         val art = banner
+        val drawIconGlass = art == null || art is HomeFolderArtwork
+        if (drawIconGlass) AppIconGlass.ready()?.let{canvas.drawBitmap(it,null,plateBounds,paint)}
         if (art != null) {
             val iw = art.intrinsicWidth.coerceAtLeast(1)
             val ih = art.intrinsicHeight.coerceAtLeast(1)
@@ -221,8 +242,11 @@ class AppTileView(context:Context):View(context) {
                     val size = h * 0.56f
                     val cx = w / 2f
                     val cy = h * 0.50f
+                    canvas.save()
+                    canvas.clipPath(innerIconClipPath)
                     it.setBounds((cx - size / 2).toInt(), (cy - size / 2).toInt(), (cx + size / 2).toInt(), (cy + size / 2).toInt())
                     it.draw(canvas)
+                    canvas.restore()
                 }
             }
         }
@@ -236,31 +260,26 @@ class AppTileView(context:Context):View(context) {
             paint.clearShadowLayer()
         }
 
-        paint.style = Paint.Style.FILL
-        paint.alpha = (255 * (0.70f + 0.30f * focusFrac)).toInt().coerceIn(0, 255)
-        paint.shader = glossShader
-        canvas.drawRect(0f, 0f, w, h, paint)
-        paint.shader = bottomShader
-        canvas.drawRect(0f, 0f, w, h, paint)
-        paint.shader = null
+        if (drawIconGlass) {
+            paint.style = Paint.Style.FILL
+            paint.alpha = (255 * (0.70f + 0.30f * focusFrac)).toInt().coerceIn(0, 255)
+            paint.shader = glossShader
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = bottomShader
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = null
+        }
+
+        if (useClipPath) canvas.restore()
 
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = rimStroke
+        paint.color = Color.WHITE
         paint.shader = rimShader
-        canvas.drawPath(rimPath, paint)
+        canvas.drawRoundRect(rimRect, rimRadius, rimRadius, paint)
         paint.shader = null
-
-        val plateGlow = focusFrac
-        if (plateGlow > 0.01f) {
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = glowStroke
-            paint.color = Color.WHITE
-            paint.alpha = (plateGlow * 235).toInt().coerceIn(0, 255)
-            canvas.drawPath(glowPath, paint)
-        }
         paint.style = Paint.Style.FILL
         paint.alpha = 255
-        canvas.restore()
 
         if (badge) {
             val size = (h * 0.17f).toInt().coerceAtLeast(1)

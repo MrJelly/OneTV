@@ -21,8 +21,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -62,8 +60,8 @@ internal class BrowserVideoController(
 
     val mode: Mode
         get() = when {
-            customView != null -> Mode.CUSTOM
             pagePlayer != null -> Mode.PAGE
+            customView != null -> Mode.CUSTOM
             webVideoActive -> Mode.WEB
             else -> Mode.NONE
         }
@@ -80,8 +78,12 @@ internal class BrowserVideoController(
 
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private var pagePlayer: ExoPlayer? = null
-    private var nativeSurface: PlayerView? = null
+    private var nativeSurface: NativeVideoView? = null
     private var webPausedForNative = false
+    private var externalUserAgent: String? = null
+    private var externalReferer: String? = null
+    private var onExternalExit: ((Boolean) -> Unit)? = null
+    private var externalRendered = false
     private var speedRow: LinearLayout? = null
     val speedRowView:View? get()=speedRow
     private var speedButton: Button? = null
@@ -111,6 +113,14 @@ internal class BrowserVideoController(
     private var sessionSources = emptyList<String>()
     private var sourceIndex = 0
 
+    private var subtitleView: TextView? = null
+    private var subtitleCues: List<SubtitleCues.Cue> = emptyList()
+    private var subtitleUrl: String? = null
+    private var subtitleOffsetMs: Long = 0L
+    private var subtitleEnabled: Boolean = false
+    private var subtitleTicking: Boolean = false
+    private val subtitleTick = Runnable { tickSubtitles() }
+
     private var resumeNativeOnForeground = false
     private var resumeWebOnForeground = false
     private data class ParkedNative(val urls:List<String>,val index:Int,val position:Long,val play:Boolean)
@@ -129,6 +139,7 @@ internal class BrowserVideoController(
     }
 
     fun onSpaUrlChanged() {
+        exitVideo()
         host.onVideoAvailabilityChanged(0)
     }
 
@@ -141,6 +152,7 @@ internal class BrowserVideoController(
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideVideoBar()
         stopBarPoll()
+        stopSubtitleTick()
         pagePlayer?.let { player ->
             resumeNativeOnForeground = player.playWhenReady
             player.pause()
@@ -163,6 +175,7 @@ internal class BrowserVideoController(
         pagePlayer?.let { player ->
             if (resumeNativeOnForeground) player.play()
             resumeNativeOnForeground = false
+            startSubtitleTick()
             startBarPoll()
             refreshVideoBar()
             return
@@ -239,10 +252,22 @@ internal class BrowserVideoController(
         val address = page.url
         val generation = ++videoGeneration
         publishPlayback("searching")
-        done(true)
+        var completed = false
+        fun finish(found: Boolean) {
+            if (completed) return
+            completed = true
+            done(found && generation == videoGeneration)
+        }
+        root.postDelayed({ finish(false) }, 4800L)
+        fun tryWeb() {
+            fallbackWebVideo { found ->
+                if (!found && generation == videoGeneration) publishPlayback("failed")
+                finish(found)
+            }
+        }
 
         if (sniffer.sitePolicy(address) == BrowserVideoSniffer.SitePolicy.WEB_ONLY) {
-            fallbackWebVideo { if (!it) publishPlayback("failed") }
+            tryWeb()
             return
         }
 
@@ -251,9 +276,11 @@ internal class BrowserVideoController(
                 val sniffedOnly = sniffer.mergeCandidates(null, null, emptyList(), SystemClock.uptimeMillis())
                 if (sniffedOnly.isNotEmpty()) {
                     playNativeCandidates(sniffedOnly, generation)
+                    finish(true)
                 } else {
                     videoGeneration++
                     publishPlayback("failed")
+                    finish(false)
                 }
             }
         }.also { root.postDelayed(it, 4000L) }
@@ -262,6 +289,7 @@ internal class BrowserVideoController(
             if (host.isDestroyed() || !host.isActive() || host.isHomepageVisible() || page !== host.webView ||
                 page.url != address || customView != null || videoGeneration != generation
             ) {
+                finish(false)
                 return@evaluateJavascript
             }
             clearVideoDeadline()
@@ -270,7 +298,7 @@ internal class BrowserVideoController(
             val domActiveUrl = payload?.optString("activeUrl")?.takeIf { it.isNotBlank() }
             val domFallbackUrl = payload?.optString("fallbackUrl")?.takeIf { it.isNotBlank() }
             if(payload?.optBoolean("hasBlob")==true&&domActiveUrl==null&&payload.optBoolean("playingLarge")){
-                fallbackWebVideo{if(!it)publishPlayback("failed")}
+                tryWeb()
                 return@evaluateJavascript
             }
             val jsUrls = payload?.optJSONArray("jsUrls")?.let { arr ->
@@ -284,10 +312,11 @@ internal class BrowserVideoController(
                 nowMs = SystemClock.uptimeMillis()
             )
             if (playable.isEmpty()) {
-                fallbackWebVideo { if (!it) publishPlayback("failed") }
+                tryWeb()
                 return@evaluateJavascript
             }
             playNativeCandidates(playable, generation)
+            finish(true)
         }
     }
 
@@ -314,7 +343,7 @@ internal class BrowserVideoController(
     ) {
         videoSpeed = 1f
         sessionSources = urls
-        var surface: PlayerView? = null
+        var surface: NativeVideoView? = null
         val attempts = PlaybackAttempts()
 
         fun startAttempt(index: Int, resetAttempts: Boolean) {
@@ -335,7 +364,8 @@ internal class BrowserVideoController(
                 return
             }
             if(!webPausedForNative){
-                val page=host.webView
+                val page=host.page
+                if(page==null){webPausedForNative=true;startAttempt(index,resetAttempts);return}
                 videoDeadline=Runnable{
                     if(generation==videoGeneration){videoGeneration++;publishPlayback("failed");NativeUi.notice(activity,"网页未响应，请重试或使用原网页播放器")}
                 }.also{root.postDelayed(it,4000)}
@@ -353,19 +383,18 @@ internal class BrowserVideoController(
             publishPlayback("loading")
             try {
                 val swTracks = if (manualSoftwareDecode && NativePlayback.softwareAvailable()) 3 else attempts.softwareTracks
-                val player = NativePlayback.player(activity, softwareTracks = swTracks)
+                val player = NativePlayback.player(activity, softwareTracks = swTracks, live = url.contains(".m3u8", true))
                 pagePlayer = player
-                val view = surface ?: PlayerView(activity).apply {
+                val view = surface ?: NativeVideoView(activity).apply {
                     setBackgroundColor(Color.BLACK)
                     setShutterBackgroundColor(Color.BLACK)
-                    useController = false
                     surface = this
                     nativeSurface = this
                     customView = this
                     applyAspectMode(this)
                     root.addView(this, FrameLayout.LayoutParams(-1, -1))
                     host.showTools(false)
-                    host.webView.visibility = View.GONE
+                    host.page?.visibility = View.GONE
                     host.cursor.visibility = View.GONE
                     activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
@@ -373,15 +402,24 @@ internal class BrowserVideoController(
                 var rendered = false
                 player.repeatMode = if (loopVideo) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 player.setPlaybackSpeed(videoSpeed)
+                fun retryBeforeFirstFrame(): Boolean {
+                    if (manualSoftwareDecode || player.videoFormat == null ||
+                        !attempts.softwareFallback(NativePlayback.softwareAvailable(), 2)) return false
+                    startAttempt(index, resetAttempts = false)
+                    return true
+                }
                 player.addListener(object : Player.Listener {
                     override fun onRenderedFirstFrame() {
                         if (pagePlayer !== player) return
+                        android.util.Log.i("OneTakeover", "onRenderedFirstFrame w=${player.videoFormat?.width} h=${player.videoFormat?.height}")
                         rendered = true
+                        externalRendered = true
                         clearVideoDeadline()
                         showVideoBar()
                     }
 
                     override fun onPlaybackStateChanged(state: Int) {
+                        if (pagePlayer === player) android.util.Log.i("OneTakeover", "state=$state isPlaying=${player.isPlaying} pos=${player.currentPosition}")
                         if (rendered && pagePlayer === player) refreshVideoBar()
                     }
 
@@ -391,6 +429,8 @@ internal class BrowserVideoController(
 
                     override fun onPlayerError(error: PlaybackException) {
                         if (pagePlayer !== player) return
+                        android.util.Log.e("OneTakeover", "onPlayerError code=${error.errorCodeName}")
+                        if (!rendered && error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT && retryBeforeFirstFrame()) return
                         if (isDecoderError(error)) {
                             val mime = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType.orEmpty()
                             val track = when {
@@ -411,26 +451,32 @@ internal class BrowserVideoController(
                     }
                 })
                 videoDeadline = Runnable {
-                    if (pagePlayer === player && !rendered) startAttempt(index + 1, resetAttempts = true)
+                    if (pagePlayer === player && !rendered && !retryBeforeFirstFrame()) startAttempt(index + 1, resetAttempts = true)
                 }.also { root.postDelayed(it, NATIVE_FIRST_FRAME_TIMEOUT_MS) }
 
-                val headers = sniffer.playbackHeaders(url, host.webView.url)
+                val headers = sniffer.playbackHeaders(url, externalReferer ?: host.page?.url)
+                val ua = externalUserAgent?.takeIf { it.isNotBlank() } ?: host.page?.settings?.userAgentString ?: "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 Chrome/115.0.0.0 Mobile Safari/537.36"
                 player.setMediaSource(
                     NativePlayback.browserSource(
                         activity,
                         url,
-                        host.webView.settings.userAgentString,
+                        ua,
                         headers,
                         attempts,
                         sniffer.mimeHint(url)
                     )
                 )
+                loadSubtitles(url)
                 if (seekToMs > 0L && index == startAt) {
                     player.seekTo(seekToMs)
                 }
-                player.prepare()
-                player.playWhenReady=autoPlay
-                if(!autoPlay){clearVideoDeadline();publishPlayback("paused");showVideoBar()}
+                val startPlay = Runnable {
+                    if (pagePlayer !== player || host.isDestroyed()) return@Runnable
+                    player.prepare()
+                    player.playWhenReady = autoPlay
+                    if (!autoPlay) { clearVideoDeadline(); publishPlayback("paused"); showVideoBar() }
+                }
+                if (Build.VERSION.SDK_INT < 23) view.postDelayed(startPlay, 120L) else startPlay.run()
             } catch (_: RuntimeException) {
                 startAttempt(index + 1, resetAttempts = true)
             }
@@ -438,12 +484,193 @@ internal class BrowserVideoController(
         startAttempt(startAt, resetAttempts = true)
     }
 
-    private fun applyAspectMode(view: PlayerView? = nativeSurface) {
+    private fun loadSubtitles(videoUrl: String) {
+        val generation = videoGeneration
+        val candidates = sniffer.subtitleUrls(SystemClock.uptimeMillis())
+        if (candidates.isEmpty()) {
+            clearSubtitles()
+            return
+        }
+        if (subtitleUrl != null && subtitleUrl == candidates.firstOrNull() && subtitleCues.isNotEmpty()) {
+            if (subtitleEnabled) {
+                ensureSubtitleView()
+                layoutSubtitleView()
+                startSubtitleTick()
+            }
+            return
+        }
+        stopSubtitleTick()
+        subtitleCues = emptyList()
+        subtitleUrl = null
+        subtitleEnabled = false
+        subtitleView?.visibility = View.GONE
+        val pageUrl = host.webView.url
+        val headers = sniffer.playbackHeaders(videoUrl, pageUrl)
+        val userAgent = host.webView.settings.userAgentString
+        AppThreads.onIo {
+            val loaded = fetchSubtitle(candidates, headers, userAgent)
+            root.post {
+                if (generation != videoGeneration || pagePlayer == null) return@post
+                if (loaded == null) {
+                    clearSubtitles()
+                    return@post
+                }
+                subtitleCues = loaded.first
+                subtitleUrl = loaded.second
+                subtitleOffsetMs = 0L
+                subtitleEnabled = true
+                ensureSubtitleView()
+                layoutSubtitleView()
+                startSubtitleTick()
+                tickSubtitles()
+                NativeUi.notice(activity, "字幕已加载，可在设置里开关与微调")
+            }
+        }
+    }
+
+    private fun fetchSubtitle(
+        candidates: List<String>,
+        headers: Map<String, String>,
+        userAgent: String
+    ): Pair<List<SubtitleCues.Cue>, String>? {
+        for (candidate in candidates.take(MAX_SUBTITLE_ATTEMPTS)) {
+            val text = runCatching { downloadText(candidate, headers, userAgent) }.getOrNull() ?: continue
+            if (text.isEmpty()) continue
+            val cues = SubtitleCues.parse(text)
+            if (cues.isNotEmpty()) return cues to candidate
+        }
+        return null
+    }
+
+    private fun downloadText(url: String, headers: Map<String, String>, userAgent: String): String {
+        val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        try {
+            connection.connectTimeout = 8000
+            connection.readTimeout = 10000
+            connection.setRequestProperty("User-Agent", userAgent)
+            headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
+            if (connection.responseCode != java.net.HttpURLConnection.HTTP_OK) return ""
+            val stream = connection.inputStream
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > MAX_SUBTITLE_BYTES) return ""
+                out.write(buffer, 0, read)
+            }
+            return out.toString("UTF-8").removePrefix("\uFEFF")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun startSubtitleTick() {
+        if (subtitleTicking) return
+        subtitleTicking = true
+        root.removeCallbacks(subtitleTick)
+        root.post(subtitleTick)
+    }
+
+    private fun stopSubtitleTick() {
+        subtitleTicking = false
+        root.removeCallbacks(subtitleTick)
+    }
+
+    private fun tickSubtitles() {
+        if (!subtitleTicking) return
+        val player = pagePlayer
+        if (player == null || !subtitleEnabled || subtitleCues.isEmpty()) {
+            subtitleTicking = false
+            subtitleView?.visibility = View.GONE
+            return
+        }
+        layoutSubtitleView()
+        val position = player.currentPosition.coerceAtLeast(0L) + subtitleOffsetMs
+        val text = SubtitleCues.activeText(subtitleCues, position)
+        val view = subtitleView
+        if (view != null) {
+            if (text.isEmpty()) {
+                if (view.visibility != View.GONE) view.visibility = View.GONE
+            } else {
+                if (view.text.toString() != text) view.text = text
+                if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
+            }
+        }
+        root.postDelayed(subtitleTick, SUBTITLE_TICK_MS)
+    }
+
+    private fun ensureSubtitleView() {
+        val view = subtitleView ?: TextView(activity).apply {
+            setTextColor(Color.WHITE)
+            NativeUi.textSize(this, 34f)
+            setShadowLayer(6f, 0f, 3f, Color.BLACK)
+            gravity = Gravity.CENTER
+            maxLines = 3
+            isFocusable = false
+            visibility = View.GONE
+            setPadding(videoBarSize(32), videoBarSize(8), videoBarSize(32), videoBarSize(8))
+        }.also {
+            root.addView(it, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+            subtitleView = it
+        }
+        view.bringToFront()
+        layoutSubtitleView()
+    }
+
+    private fun layoutSubtitleView() {
+        val view = subtitleView ?: return
+        val params = view.layoutParams as? FrameLayout.LayoutParams ?: return
+        val scale = NativeUi.scale(activity)
+        val barHeight = videoBarView?.takeIf { it.visibility == View.VISIBLE }?.height ?: 0
+        val margin = if (barHeight > 0) barHeight + (16 * scale).toInt() else (64 * scale).toInt()
+        if (params.bottomMargin != margin) {
+            params.bottomMargin = margin
+            view.layoutParams = params
+        }
+    }
+
+    private fun setSubtitleEnabled(enabled: Boolean) {
+        if (subtitleCues.isEmpty()) return
+        subtitleEnabled = enabled
+        if (enabled) {
+            ensureSubtitleView()
+            layoutSubtitleView()
+            startSubtitleTick()
+            tickSubtitles()
+            NativeUi.notice(activity, "字幕已开启")
+        } else {
+            stopSubtitleTick()
+            subtitleView?.visibility = View.GONE
+            NativeUi.notice(activity, "字幕已关闭")
+        }
+    }
+
+    private fun adjustSubtitleOffset(deltaMs: Long) {
+        if (!subtitleEnabled || subtitleCues.isEmpty()) return
+        subtitleOffsetMs = (subtitleOffsetMs + deltaMs).coerceIn(-MAX_SUBTITLE_OFFSET_MS, MAX_SUBTITLE_OFFSET_MS)
+        val label = if (deltaMs > 0) "快" else "慢"
+        val seconds = String.format(java.util.Locale.US, "%+.1f", subtitleOffsetMs / 1000.0)
+        NativeUi.notice(activity, "字幕已调$label 0.5 秒（当前 $seconds 秒）")
+        tickSubtitles()
+    }
+
+    private fun clearSubtitles() {
+        stopSubtitleTick()
+        subtitleCues = emptyList()
+        subtitleUrl = null
+        subtitleEnabled = false
+        subtitleView?.visibility = View.GONE
+    }
+
+    private fun applyAspectMode(view: NativeVideoView? = nativeSurface) {
         val target = view ?: return
         target.resizeMode = when (aspectMode) {
-            1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-            2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            1 -> NativeVideoView.RESIZE_MODE_FILL
+            2 -> NativeVideoView.RESIZE_MODE_ZOOM
+            else -> NativeVideoView.RESIZE_MODE_FIT
         }
     }
 
@@ -505,7 +732,7 @@ internal class BrowserVideoController(
 
     private fun fallbackWebVideo(done: (Boolean) -> Unit) {
         val generation = videoGeneration
-        val page = host.webView
+        val page = host.page ?: run { done(false); return }
         val url = page.url
         if (webPausedForNative) {
             runCatching { page.onResume() }
@@ -545,7 +772,35 @@ internal class BrowserVideoController(
         showVideoBar()
     }
 
+    fun playExternalStream(
+        url: String,
+        headers: Map<String, String>,
+        userAgent: String? = null,
+        referer: String? = null,
+        onExit: ((Boolean) -> Unit)? = null
+    ) {
+        onExternalExit = null
+        exitVideo()
+        sniffer.clear()
+        externalRendered = false
+        externalUserAgent = userAgent
+        externalReferer = referer
+        onExternalExit = onExit
+        val merged = HashMap(headers)
+        if (!referer.isNullOrBlank() && merged.keys.none { it.equals("Referer", true) }) merged["Referer"] = referer
+        sniffer.record(url, merged, sniffer.generation, SystemClock.elapsedRealtime())
+        host.page?.let { runCatching { it.onPause() } }
+        webPausedForNative = true
+        playNativeCandidates(listOf(url), ++videoGeneration)
+    }
+
     fun exitVideo() {
+        val exitCallback = onExternalExit
+        val didRender = externalRendered
+        onExternalExit = null
+        externalRendered = false
+        externalUserAgent = null
+        externalReferer = null
         val page=host.page
         parkedNative=null
         webVideoError=0
@@ -565,10 +820,13 @@ internal class BrowserVideoController(
         hideVideoBar()
         sessionSources = emptyList()
         sourceIndex = 0
+        nativeSurface?.player = null
         pagePlayer?.release()
         pagePlayer = null
         nativeSurface = null
         stopBarPoll()
+        clearSubtitles()
+        subtitleOffsetMs = 0L
         customView?.let { root.removeView(it) }
         customView = null
         publishPlayback("idle")
@@ -580,6 +838,7 @@ internal class BrowserVideoController(
         host.toolbar.visibility = if (host.isToolsCollapsed()) View.GONE else View.VISIBLE
         page?.requestFocus()
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        exitCallback?.invoke(didRender)
     }
 
     fun exitVideoBar() {
@@ -795,7 +1054,31 @@ internal class BrowserVideoController(
             bar.addView(it, LinearLayout.LayoutParams(widest, videoBarSize(40)).apply { marginEnd = videoBarSize(8) })
         }
         bar.addView(forwardButton, LinearLayout.LayoutParams(widest, videoBarSize(40)).apply { marginEnd = videoBarSize(8) })
-        barSeek = SeekBar(activity).apply {
+        barSeek = object : SeekBar(activity) {
+            private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            private val track = android.graphics.RectF()
+
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                val start = paddingLeft.toFloat()
+                val end = (width - paddingRight).coerceAtLeast(paddingLeft).toFloat()
+                val center = height / 2f
+                val radius = videoBarSize(2).coerceAtLeast(1).toFloat()
+                val fraction = if (max > 0) progress.toFloat() / max else 0f
+                val thumbX = start + (end - start) * fraction
+                track.set(start, center - radius, end, center + radius)
+                paint.color = if (isEnabled) 0x80ffffff.toInt() else 0x40ffffff
+                canvas.drawRoundRect(track, radius, radius, paint)
+                paint.color = if (isEnabled) Color.WHITE else 0x80ffffff.toInt()
+                if (thumbX > start) {
+                    track.right = thumbX
+                    canvas.drawRoundRect(track, radius, radius, paint)
+                }
+                canvas.drawCircle(thumbX, center, videoBarSize(6).coerceAtLeast(1).toFloat(), paint)
+            }
+        }.apply {
+            thumb = null
+            setThumbOffset(0)
+            setPadding(videoBarSize(10), 0, videoBarSize(10), 0)
             max = 0
             progress = 0
             isFocusable = true
@@ -829,13 +1112,9 @@ internal class BrowserVideoController(
                     else -> false
                 }
             }
-            if (Build.VERSION.SDK_INT >= 21) {
-                progressTintList = ColorStateList.valueOf(Color.WHITE)
-                thumbTintList = ColorStateList.valueOf(Color.WHITE)
-                progressBackgroundTintList = ColorStateList.valueOf(0x80ffffff.toInt())
-            }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                    seekBar.invalidate()
                     if (fromUser) updateBarTime(progress.toLong(), barDurationMs())
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar) {
@@ -874,8 +1153,21 @@ internal class BrowserVideoController(
         addOption(videoBarButton("设置") {
             val options=mutableListOf("切换软／硬解","画面比例：${aspectLabel()}","切回网页播放")
             if(sessionSources.size>1)options.add("下一条线路")
+            if(subtitleCues.isNotEmpty()){
+                options.add(if(subtitleEnabled)"字幕：关" else "字幕：开")
+                if(subtitleEnabled){options.add("字幕快 0.5 秒");options.add("字幕慢 0.5 秒")}
+            }
             NativeUi.show(android.app.AlertDialog.Builder(activity).setTitle("原生播放设置").setItems(options.toTypedArray()){_,i->
-                when(i){0->toggleSoftwareDecode();1->cycleAspectMode();2->switchToWebPlayer();3->handleRemoteCommand("browserSelectSource",((sourceIndex+1)%sessionSources.size).toString())}
+                when(options[i]){
+                    "切换软／硬解"->toggleSoftwareDecode()
+                    "切回网页播放"->switchToWebPlayer()
+                    "下一条线路"->handleRemoteCommand("browserSelectSource",((sourceIndex+1)%sessionSources.size).toString())
+                    "字幕：开"->setSubtitleEnabled(true)
+                    "字幕：关"->setSubtitleEnabled(false)
+                    "字幕快 0.5 秒"->adjustSubtitleOffset(SUBTITLE_STEP_MS)
+                    "字幕慢 0.5 秒"->adjustSubtitleOffset(-SUBTITLE_STEP_MS)
+                    else->if(options[i].startsWith("画面比例"))cycleAspectMode()
+                }
             })
         }.apply { tag = "native-settings" })
         root.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
@@ -883,7 +1175,7 @@ internal class BrowserVideoController(
     }
 
     private fun moveBarFocus(from: View, left: Boolean): Boolean {
-        val bar = (from.parent as? LinearLayout)?.takeIf{it===speedRow} ?: videoBarView ?: return false
+        val bar = from.parent as? LinearLayout ?: return false
         val items = (0 until bar.childCount).map { bar.getChildAt(it) }.filter { it.visibility == View.VISIBLE && it.isFocusable }
         if (items.isEmpty()) return false
         val index = items.indexOf(from)
@@ -909,6 +1201,7 @@ internal class BrowserVideoController(
         if (speedRow == null) root.postDelayed(barHide, BAR_AUTO_HIDE_MS)
         startBarPoll()
         refreshVideoBar()
+        layoutSubtitleView()
     }
 
     fun hideVideoBar() {
@@ -920,6 +1213,7 @@ internal class BrowserVideoController(
         root.removeCallbacks(barHide)
         if (!isVideoActive) stopBarPoll()
         videoBarView?.visibility = View.GONE
+        layoutSubtitleView()
     }
 
     private fun startBarPoll() {
@@ -1132,8 +1426,13 @@ internal class BrowserVideoController(
 
     companion object {
         private const val BAR_AUTO_HIDE_MS = 5000L
-        private const val NATIVE_FIRST_FRAME_TIMEOUT_MS = 10_000L
+        private const val NATIVE_FIRST_FRAME_TIMEOUT_MS = 22_000L
         private const val CUSTOM_VIEW_GESTURE_WINDOW_MS = 2500L
+        private const val SUBTITLE_TICK_MS = 150L
+        private const val SUBTITLE_STEP_MS = 500L
+        private const val MAX_SUBTITLE_OFFSET_MS = 30_000L
+        private const val MAX_SUBTITLE_ATTEMPTS = 3
+        private const val MAX_SUBTITLE_BYTES = 1_048_576
         private val DPAD_KEYS = setOf(19, 20, 21, 22, 23, 66)
 
         private const val PICK_VIDEO_JS =

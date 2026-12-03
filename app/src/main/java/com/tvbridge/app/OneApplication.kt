@@ -1,12 +1,12 @@
 package com.tvbridge.app
 
+import android.app.Application
 import android.content.Context
 import android.util.Log
-import androidx.multidex.MultiDexApplication
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-class OneApplication : MultiDexApplication() {
+class OneApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return

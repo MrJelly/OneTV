@@ -39,6 +39,7 @@ internal class BootRemotePrompt(
     private var displayedBitmap:Bitmap?=null
     private var previewCheck:Runnable?=null
     private fun dp(value:Int)=(value*2*NativeUi.scale(activity)).toInt()
+    private val verticalPadding get()=dp(12)
     private val check=object:Runnable{
         override fun run(){
             if(!resumed||activity.isFinishing||activity.isDestroyed){monitoring=false;return}
@@ -86,7 +87,7 @@ internal class BootRemotePrompt(
         menuBounds()?.let{menu->
             val next=cardLayout(menu)
             val old=panel.layoutParams as FrameLayout.LayoutParams
-            if(old.width!=next.width||old.height!=next.height||old.bottomMargin!=next.bottomMargin||old.marginEnd!=next.marginEnd){
+            if(old.width!=next.width||old.height!=next.height||old.bottomMargin!=next.bottomMargin||old.rightMargin!=next.rightMargin){
                 panel.layoutParams=next
                 image?.layoutParams=LinearLayout.LayoutParams(qrSize(menu),qrSize(menu))
             }
@@ -104,13 +105,13 @@ internal class BootRemotePrompt(
     private fun label(text:String,size:Float,color:Int=Color.WHITE)=TextView(activity).apply{
         this.text=text;setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,size*NativeUi.scale(activity));setTextColor(color);isFocusable=false
     }
-    private fun qrSize(menu:Rect)=minOf(menu.height()-dp(12),dp(118)).coerceAtLeast(1)
+    private fun qrSize(menu:Rect)=minOf(menu.height()-2*verticalPadding,dp(108)).coerceAtLeast(1)
     private fun cardLayout(menu:Rect):FrameLayout.LayoutParams{
-        val origin=IntArray(2);root.getLocationOnScreen(origin)
-        val edge=(origin[1]+root.height-menu.bottom).coerceAtLeast(0)
-        val end=(origin[0]+root.width-menu.right).coerceAtLeast(0)
-        return FrameLayout.LayoutParams(dp(300).coerceAtMost((root.width-dp(24)).coerceAtLeast(dp(180))),menu.height(),Gravity.BOTTOM or Gravity.END).apply{
-            marginEnd=end;bottomMargin=edge
+        val bounds=Rect();root.getGlobalVisibleRect(bounds)
+        val inset=dp(12)
+        val width=minOf(dp(300),(root.width-2*inset).coerceAtLeast(1))
+        return FrameLayout.LayoutParams(width,menu.height(),Gravity.BOTTOM or Gravity.RIGHT).apply{
+            rightMargin=inset;bottomMargin=(bounds.bottom-menu.bottom).coerceAtLeast(0)
         }
     }
     private fun show(bitmap:Bitmap,elapsed:Long,menu:Rect,preview:Boolean=false){
@@ -118,15 +119,15 @@ internal class BootRemotePrompt(
         val panel=LinearLayout(activity).apply{
             tag="boot-remote-prompt"
             orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
-            setPadding(dp(12),dp(6),dp(12),dp(6))
+            setPadding(dp(18),verticalPadding,dp(18),verticalPadding)
             isFocusable=false;isClickable=true
-            background=GlassUi.surface(this,26f,video=false,dark=true,dense=true)
+            background=GlassUi.homeGlass(this,24f)
         }
         image=ImageView(activity).apply{
             tag="boot-remote-qr";contentDescription="手机扫码连接 One"
             scaleType=ImageView.ScaleType.FIT_CENTER
             setPadding(dp(1),dp(1),dp(1),dp(1))
-            background=GradientDrawable().apply{setColor(Color.WHITE);cornerRadius=dp(5).toFloat()}
+            background=GradientDrawable().apply{setColor(Color.WHITE);cornerRadius=dp(8).toFloat()}
             setImageBitmap(bitmap)
         }
         panel.addView(image,LinearLayout.LayoutParams(qrSize(menu),qrSize(menu)))
@@ -137,12 +138,12 @@ internal class BootRemotePrompt(
             gravity=Gravity.CENTER;contentDescription="关闭连接提示"
             background=GlassUi.surface(this,100f,video=false,dark=true,border=false,faint=true)
             setOnClickListener{input()};NativeUi.touchClicks(this)
-        },LinearLayout.LayoutParams(dp(32),dp(32)))
+        },LinearLayout.LayoutParams(dp(32),dp(32)).apply{marginStart=dp(6)})
         words.addView(header,LinearLayout.LayoutParams(-1,-2))
         words.addView(label("手机扫码连接",28f).apply{setTypeface(null,Typeface.BOLD)},LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(3)})
         words.addView(label("连接同一网络即可",23f,0xffc6d4e2.toInt()),LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(5)})
         words.addView(label("按返回键关闭",21f,0xff9eafc0.toInt()),LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(9)})
-        panel.addView(words,LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(12)})
+        panel.addView(words,LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(16)})
         if(!preview&&!BootRemotePromptState.shown(elapsed)){image?.setImageDrawable(null);image=null;return}
         card=panel;displayedBitmap=bitmap
         root.addView(panel,cardLayout(menu))

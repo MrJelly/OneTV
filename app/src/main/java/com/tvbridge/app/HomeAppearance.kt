@@ -135,18 +135,23 @@ object HomeAppearance {
             .putString("bing_date",bingDate(draft)).putInt("bing_idx",bingIdx(draft)).apply()
     }
     fun label(context:Context)=when(mode(context)){"custom"->"自定义";"bing"->"壁纸";else->"默认"}
-    @Volatile private var keyMemo:String?=null
-    @Volatile private var keyMemoInputs:String?=null
+    private data class AppearanceKey(val mode:String,val dark:Boolean,val revision:Long,val columns:Int)
+    @Volatile private var keyMemo:Pair<AppearanceKey,String>?=null
     fun key(context:Context):String{
         val mode=mode(context);val dark=dark(context);val revision=context.getSharedPreferences("appearance",0).getLong("wallpaper_revision",0);val cols=homeColumns(context)
-        val inputs="$mode|$dark|$revision|$cols"
-        keyMemo?.let{if(keyMemoInputs==inputs)return it}
+        val inputs=AppearanceKey(mode,dark,revision,cols)
+        keyMemo?.let{if(it.first==inputs)return it.second}
         val built="${context.packageName}:$mode:$dark:$revision:cols$cols"
-        keyMemoInputs=inputs;keyMemo=built
+        keyMemo=inputs to built
         return built
     }
-    fun homeColumns(context:Context)=context.getSharedPreferences("appearance",0).getInt("home_columns",6).takeIf{it in 4..7}?:6
-    fun setHomeColumns(context:Context,value:Int){context.getSharedPreferences("appearance",0).edit().putInt("home_columns",value).apply()}
+    val columnRange = 4..8
+    fun homeColumns(context:Context)=context.getSharedPreferences("appearance",0).getInt("home_columns",6).takeIf{it in columnRange}?:6
+    fun setHomeColumns(context: Context, value: Int) {
+        require(value in columnRange)
+        context.getSharedPreferences("appearance", 0).edit().putInt("home_columns", value).apply()
+    }
+
     fun setGradient(context:Context){context.getSharedPreferences("appearance",0).edit().putString("wallpaper_mode","gradient").putLong("wallpaper_revision",System.nanoTime()).apply()}
     fun useCustom(context:Context){require(hasCustom(context));val prefs=context.getSharedPreferences("appearance",0);prefs.edit().putBoolean("dark_home",prefs.getBoolean("custom_dark",dark(context))).putString("wallpaper_mode","custom").putLong("wallpaper_revision",System.nanoTime()).apply()}
     fun importImage(context:Context,input:InputStream)=synchronized(importLock){

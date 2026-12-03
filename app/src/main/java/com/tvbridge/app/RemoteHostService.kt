@@ -7,7 +7,14 @@ import android.os.*
 class RemoteHostService:Service(){
     private val health=Handler(Looper.getMainLooper())
     @Volatile private var screenOff=false
-    private val check=object:Runnable{override fun run(){AppThreads.onState{DesktopTakeover.recover(this@RemoteHostService)};if(!screenOff)health.postDelayed(this,60000)}}
+    @Volatile private var started=false
+    private val check=object:Runnable{
+        override fun run(){
+            if(!started||screenOff)return
+            AppThreads.onState{if(started&&!screenOff)DesktopTakeover.recover(this@RemoteHostService)}
+            health.postDelayed(this,60000)
+        }
+    }
     private var screenReceiver:BroadcastReceiver?=null
     companion object{@Volatile var running=false;private set}
     override fun onCreate(){super.onCreate();running=true
@@ -23,7 +30,6 @@ class RemoteHostService:Service(){
             running=false;stopSelf();return
         }
         Hub.start(this)
-        health.post(check)
         screenOff=runCatching{val power=getSystemService(POWER_SERVICE) as PowerManager;!(if(Build.VERSION.SDK_INT>=21)power.isInteractive else power.isScreenOn)}.getOrDefault(false)
         screenReceiver=object:BroadcastReceiver(){override fun onReceive(context:Context,intent:Intent){
             when(intent.action){
@@ -31,9 +37,12 @@ class RemoteHostService:Service(){
                 Intent.ACTION_SCREEN_ON->{screenOff=false;health.removeCallbacks(check);health.post(check)}
             }
         }}.also{androidx.core.content.ContextCompat.registerReceiver(this,it,IntentFilter(Intent.ACTION_SCREEN_OFF).apply{addAction(Intent.ACTION_SCREEN_ON)},androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)}
+        started=true
+        if(screenOff)AppThreads.onState{if(started)DesktopTakeover.recover(this@RemoteHostService)}
+        else health.post(check)
         if(Hub.adb.enabled())AppThreads.onIo{Hub.adb.restore()}
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int)=if(running)START_STICKY else START_NOT_STICKY
     override fun onBind(intent:Intent?)=null
-    override fun onDestroy(){screenReceiver?.let{try{unregisterReceiver(it)}catch(_:Throwable){}};screenReceiver=null;health.removeCallbacksAndMessages(null);GlobalPointer.hide();running=false;if(Hub.activity==null)Hub.stop();super.onDestroy()}
+    override fun onDestroy(){started=false;screenReceiver?.let{try{unregisterReceiver(it)}catch(_:Throwable){}};screenReceiver=null;health.removeCallbacksAndMessages(null);GlobalPointer.hide();running=false;if(Hub.activity==null)Hub.stop();super.onDestroy()}
 }

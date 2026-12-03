@@ -12,6 +12,31 @@ object PlaybackDiagnostics {
         loads.clear()
     }
     @Synchronized fun update(key:String, value:Any) { state.put(key,value) }
+    @Synchronized fun rebufferStarted() { state.put("rebufferCount",state.optInt("rebufferCount")+1) }
+    @Synchronized fun rebufferEnded(durationMs:Long) {
+        state.put("lastRebufferMs",durationMs).put("totalRebufferMs",state.optLong("totalRebufferMs")+durationMs)
+    }
+    @Synchronized fun droppedFrames(count:Int,intervalMs:Long) {
+        state.put("lastDroppedFrames",count).put("droppedIntervalMs",intervalMs)
+            .put("droppedEvents",state.optInt("droppedEvents")+1)
+            .put("totalDroppedFrames",state.optLong("totalDroppedFrames")+count)
+    }
+    @Synchronized fun audioUnderrun(elapsedMs:Long) {
+        state.put("audioUnderrunCount",state.optInt("audioUnderrunCount")+1)
+            .put("audioUnderrunMs",state.optLong("audioUnderrunMs")+elapsedMs.coerceAtLeast(0L))
+    }
+    @Synchronized fun frameRate(videoFps:Float, displayHz:Float) {
+        if (videoFps.isFinite() && videoFps > 1f) state.put("videoFrameRate", kotlin.math.round(videoFps * 100f) / 100.0)
+        if (displayHz.isFinite() && displayHz > 1f) state.put("displayRefreshRate", kotlin.math.round(displayHz * 100f) / 100.0)
+        cadenceMismatch(videoFps, displayHz)?.let { state.put("cadenceMismatch", it) }
+    }
+    fun cadenceMismatch(videoFps:Float, displayHz:Float):Boolean? {
+        if (!videoFps.isFinite() || !displayHz.isFinite() || videoFps <= 1f || displayHz <= 1f) return null
+        val ratio = displayHz / videoFps
+        val nearest = maxOf(1, kotlin.math.round(ratio).toInt())
+        val error = kotlin.math.abs(ratio - nearest) / nearest
+        return error > 0.02f
+    }
     @Synchronized fun load(phase:String, request:String, response:String, durationMs:Long, bytes:Long,
                            status:Int?, headers:Map<out String?,List<String>?>, detail:String="") {
         val selected=JSONObject()

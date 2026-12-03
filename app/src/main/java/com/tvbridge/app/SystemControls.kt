@@ -76,7 +76,7 @@ object SystemControls {
         {context,intent->val component=intent.component;(component==xgimiSettingsService||component==konkaSettingsService)&&serviceAvailable(context,component)&&runCatching{context.startService(intent)}.getOrNull()!=null}
     )
     fun open(context:Context,options:List<Intent>,reportFailure:Boolean=true):Boolean {
-        for(opener in specialOpeners)for(intent in options)if(opener(context,intent))return true
+        for(intent in options)for(opener in specialOpeners)if(opener(context,intent))return true
         for(intent in options)if(resolves(context,intent))try{
             val start=Intent(intent)
             val target=context.packageManager.resolveActivity(intent,0)?.activityInfo
@@ -151,13 +151,27 @@ object SystemControls {
                 if(jmgoHome)DesktopGuardService.allowStockLauncher()
                 if(!open(activity,listOf(intent),false)){
                     if(jmgoHome)DesktopGuardService.allowStockLauncher(false)
-                    inputPanel(activity)
+                    if(!openHaierHdmi(activity,inputs[index]))inputPanel(activity)
                 }
             }
             list.setSelection(0);list.requestFocus()
         }}
     }
+    private fun openHaierHdmi(context: Context, input: Input): Boolean {
+        if (Build.VERSION.SDK_INT !in 21..22 || !Build.MANUFACTURER.equals("haier", true) || input.kind != Kind.Hdmi)
+            return false
+        val inputId = input.intent.data?.lastPathSegment ?: return false
+        val hardware = Regex("com[.]droidlogic[.]tvinput/[^/]*HdmiInputService/HW([56])")
+            .matchEntire(inputId)?.groupValues?.get(1)?.toIntOrNull() ?: return false
+        val intent = Intent(Intent.ACTION_MAIN)
+            .setComponent(ComponentName("com.haier.tv.menusetting", "com.haier.tv.menusetting.RootActivity"))
+            .putExtra("isNewSource", 1).putExtra("sourceid", hardware)
+        return open(context, listOf(intent), false)
+    }
     private fun inputPanel(context:Context){
+        val cultraview = Intent("com.cultraview.common.signalsource").setComponent(
+            ComponentName("com.cultraview.livetv", "com.cultraview.livetv.MainActivity"))
+        if(open(context,listOf(cultraview),false))return
         val hotkey=Intent("com.android.sky.SendHotKey")
         val receiver=runCatching{context.packageManager.queryBroadcastReceivers(hotkey,0)}.getOrDefault(emptyList())
             .mapNotNull{it.activityInfo}.firstOrNull{it.packageName.substringAfterLast('.')=="ccosservice"&&it.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM!=0&&it.exported&&it.enabled&&it.applicationInfo.enabled&&(it.permission.isNullOrEmpty()||context.checkCallingOrSelfPermission(it.permission)==PackageManager.PERMISSION_GRANTED)}

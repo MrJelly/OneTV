@@ -17,7 +17,7 @@ object Hub {
     lateinit var live:LiveRepository
     lateinit var adb:AdbRemote;private set
     @JvmField var error=""
-    @Volatile private var textMessage="请先选中电视输入框，并连接系统遥控"
+    private val textMessage=ThreadLocal<String>()
     private val main=Handler(Looper.getMainLooper())
     private val repositoriesLock=Any()
     fun prepare(context:Context)=synchronized(repositoriesLock){
@@ -29,6 +29,55 @@ object Hub {
         val app=context.applicationContext
         prepare(app)
         AppThreads.onBoot{startBlocking(app);main.post{onReady()}}
+    }
+    val pointerInputReady:Boolean get()=PointerGestures.ready||adb.ready
+
+    private fun pointerCommand(app:Context,cmd:String,value:String):Boolean{
+        if(cmd=="pointerMode"&&value=="on"&&!pointerInputReady&&adb.enabled())adb.restore()
+        var sendInput:(()->Boolean)?=null
+        val input=FutureTask<Boolean>{
+            if(cmd=="pointerMode"){
+                return@FutureTask when(value){
+                    "off"->{GlobalPointer.hide();true}
+                    "on"->if(pointerInputReady&&GlobalPointer.canShow(app)){
+                        androidx.core.content.ContextCompat.startForegroundService(app,Intent(app,RemoteHostService::class.java))
+                        GlobalPointer.show(app)
+                    }else false
+                    else->false
+                }
+            }
+            if(!GlobalPointer.enabled||!pointerInputReady)return@FutureTask false
+            if(cmd=="touchClick"){
+                val (x,y)=GlobalPointer.position()
+                val browser=BrowserActivity.active
+                if(browser!=null){browser.pointerClick(x,y);return@FutureTask true}
+                sendInput={if(PointerGestures.tap(x,y)==true)true else adb.pointerTap(x,y)}
+            }else{
+                val parts=value.split(',')
+                if(parts.size!=2)return@FutureTask false
+                val dx=parts[0].toFloatOrNull()?:return@FutureTask false
+                val dy=parts[1].toFloatOrNull()?:return@FutureTask false
+                if(!dx.isFinite()||!dy.isFinite())return@FutureTask false
+                if(cmd=="touchMove")return@FutureTask GlobalPointer.move(dx,dy)
+                val points=GlobalPointer.scroll(dx,dy)
+                sendInput={if(PointerGestures.scroll(points)==true)true else adb.pointerScroll(points)}
+            }
+            true
+        }
+        if(!main.post(input))return false
+        val accepted=try{
+            input.get(3,TimeUnit.SECONDS)
+        }catch(_:TimeoutException){
+            input.cancel(false)
+            main.removeCallbacks(input)
+            return false
+        }catch(_:InterruptedException){
+            input.cancel(false)
+            main.removeCallbacks(input)
+            Thread.currentThread().interrupt()
+            return false
+        }catch(_:ExecutionException){return false}
+        return accepted&&(sendInput?.invoke()?:true)
     }
     @Synchronized private fun startBlocking(context:Context){
         try{LegacyTls.install(context)}catch(_:Throwable){}
@@ -91,17 +140,17 @@ object Hub {
                 if(cmd!="back")main.post{activity?.remoteInputReceived()}
                 if (cmd == "browserSearchEngine") {
                     val ok = BrowserStores(app).settings.setEngine(value)
-                    if (ok) main.post { BrowserActivity.active?.onBrowserSettingsChanged() }
+                    if (ok) main.post { BrowserActivity.active?.onBrowserSettingsChanged(); GeckoPluginBridge.remoteCommand("browserSettingsChanged") }
                     return@LanServer ok
                 }
                 if (cmd == "browserAutoFullscreen") {
                     if (value !in setOf("true", "false")) return@LanServer false
                     BrowserStores(app).settings.setAutoFullscreen(value == "true")
-                    main.post { BrowserActivity.active?.onBrowserSettingsChanged() }
+                    main.post { BrowserActivity.active?.onBrowserSettingsChanged(); GeckoPluginBridge.remoteCommand("browserSettingsChanged") }
                     return@LanServer true
                 }
                 if(cmd=="inputText"){
-                    textMessage="请先选中电视输入框；控制其他应用需先连接系统遥控"
+                    textMessage.set("请先选中电视输入框；控制其他应用需先连接系统遥控")
                     if(!RemoteText.valid(value))return@LanServer false
                 }
                 if(cmd=="browserPlay"){
@@ -109,35 +158,19 @@ object Hub {
                     var played=false
                     main.post{
                         val browser=BrowserActivity.active
-                        if(browser==null)done.countDown()
+                        if(browser==null){played=GeckoPluginBridge.remoteCommand(cmd,value);done.countDown()}
                         else browser.playDetectedVideo{played=it;done.countDown()}
                     }
                     return@LanServer done.await(5,TimeUnit.SECONDS)&&played
                 }
                 if(cmd=="adbConnect"){val connected=adb.connect(value.toIntOrNull()?:5555);if(connected)main.post{runCatching{androidx.core.content.ContextCompat.startForegroundService(app,Intent(app,RemoteHostService::class.java))}};return@LanServer connected}
-                if(cmd=="adbDisconnect"){main.post{GlobalPointer.hide()};adb.disconnect();return@LanServer true}
-                if(cmd=="pointerMode"||cmd in setOf("touchMove","touchClick","touchScroll")) {
-                    if(cmd=="pointerMode"&&value=="on"&&adb.enabled()&&!adb.ready)adb.restore()
-                    val done=CountDownLatch(1);var ok=false;var browserClick=false;var point=Pair(0,0);var scroll=intArrayOf()
-                    main.post{try{
-                        if(cmd=="pointerMode") {
-                            if(value !in setOf("on","off"))return@post
-                            if(value=="off"){GlobalPointer.hide();ok=true}
-                            else if(adb.ready&&GlobalPointer.permitted(app)){
-                                androidx.core.content.ContextCompat.startForegroundService(app,Intent(app,RemoteHostService::class.java));ok=GlobalPointer.show(app)
-                            }
-                        } else if(GlobalPointer.enabled&&adb.ready) {
-                            if(cmd=="touchClick"){point=GlobalPointer.position();BrowserActivity.active?.let{it.pointerClick(point.first,point.second);browserClick=true};ok=true}
-                            else{val parts=value.split(',');val dx=parts.getOrNull(0)?.toFloatOrNull();val dy=parts.getOrNull(1)?.toFloatOrNull()
-                                if(parts.size==2&&dx!=null&&dy!=null&&dx.isFinite()&&dy.isFinite()){
-                                    if(cmd=="touchMove")ok=GlobalPointer.move(dx,dy) else{scroll=GlobalPointer.scroll(dx,dy);ok=true}
-                                }
-                            }
-                        }
-                    }catch(_:RuntimeException){ok=false}finally{done.countDown()}}
-                    if(!done.await(5,TimeUnit.SECONDS)||!ok)return@LanServer false
-                    return@LanServer when(cmd){"touchClick"->browserClick||adb.pointerTap(point.first,point.second);"touchScroll"->adb.pointerScroll(scroll);else->true}
+                if(cmd=="adbDisconnect"){
+                    adb.disconnect()
+                    main.post{if(!pointerInputReady)GlobalPointer.hide()}
+                    return@LanServer true
                 }
+                if(cmd=="pointerMode"||cmd in setOf("touchMove","touchClick","touchScroll"))
+                    return@LanServer pointerCommand(app,cmd,value)
                 if(cmd=="wallpaperSet"){
                     val folder=java.io.File(app.filesDir,"received");val file=java.io.File(folder,value)
                     if(value!=file.name||!file.isFile||file.canonicalFile.parentFile!=folder.canonicalFile)return@LanServer false
@@ -199,6 +232,7 @@ object Hub {
                             app.startActivity(Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("pointer_setup",true))
                             true
                         }
+                        GeckoPluginBridge.remoteCommand(cmd,value)->true
                         cmd=="browserOpen"||(cmd=="browserNavigate"||cmd=="browserHome")&&BrowserActivity.active==null->{
                             val intent=Intent(app,BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             if(cmd=="browserNavigate"){
@@ -220,9 +254,9 @@ object Hub {
                 }catch(_:Exception){result=false}finally{done.countDown()}}
                 if(!done.await(5,TimeUnit.SECONDS))return@LanServer false
                 if(cmd=="inputText"){
-                    if(result){textMessage="已输入到电视";return@LanServer true}
-                    if(RemoteInputService.isActive&&RemoteInputService.commit(value,500)){textMessage="已输入到电视";return@LanServer true}
-                    if(adb.enabled()){val ok=adb.sendText(value);textMessage=adb.message;return@LanServer ok}
+                    if(result){textMessage.set("已输入到电视");return@LanServer true}
+                    if(RemoteInputService.isActive&&RemoteInputService.commit(value,500)){textMessage.set("已输入到电视");return@LanServer true}
+                    if(adb.enabled()){val ok=adb.sendText(value);textMessage.set(adb.message);return@LanServer ok}
                     return@LanServer false
                 }
                 if(result){return@LanServer true}
@@ -230,8 +264,8 @@ object Hub {
                 if(adb.enabled()&&(adb.ready||adb.restore()))return@LanServer adb.command(cmd)
                 false
             }.also{s->
-                s.capabilities{JSONObject().put("browserSettings",BrowserStores(app).settings.snapshot()).put("browser",JSONObject(BrowserActivity.active?.remotePlaybackState()?:"{}").apply{if(!has("history"))put("history",BrowserStores(app).history.toJson())}).put("appearance",if(HomeAppearance.dark(app))"dark"else "light").put("systemRemote",adb.ready).put("adbEnabled",adb.enabled()).put("adbReady",adb.ready).put("adbMessage",adb.message).put("engineNeeded",false).put("engineInstalled",true).put("pointerReady",GlobalPointer.enabled&&adb.ready).put("overlayAllowed",GlobalPointer.permitted(app)).put("foreground",activity?.visible==true||BrowserActivity.active!=null).put("version",app.packageManager.getPackageInfo(app.packageName,0).versionName).put("bootEnabled",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getBoolean("boot",false)).put("bootState",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getString("boot_status","unknown")).toString()}
-                s.liveImport{live.importReader(it)};s.liveData{live.snapshot(it)};s.appsData{appsSnapshot(it)};s.appArtwork{appArtwork(it)};s.liveMessage{live.lastMessage};s.playbackData{PlaybackDiagnostics.snapshot()};s.textMessage{textMessage};s.start()
+                s.capabilities{JSONObject().put("browserSettings",BrowserStores(app).settings.snapshot()).put("browser",JSONObject(BrowserActivity.active?.remotePlaybackState()?:GeckoPluginBridge.remoteState?:"{}").apply{if(!has("history"))put("history",BrowserStores(app).history.toJson())}).put("appearance",if(HomeAppearance.dark(app))"dark"else "light").put("systemRemote",adb.ready).put("adbEnabled",adb.enabled()).put("adbReady",adb.ready).put("adbMessage",adb.message).put("engineNeeded",false).put("engineInstalled",true).put("pointerInputReady",pointerInputReady).put("pointerReady",GlobalPointer.enabled&&pointerInputReady).put("overlayAllowed",GlobalPointer.canShow(app)).put("foreground",activity?.visible==true||BrowserActivity.active!=null||GeckoPluginBridge.remoteState!=null).put("version",app.packageManager.getPackageInfo(app.packageName,0).versionName).put("bootEnabled",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getBoolean("boot",false)).put("bootState",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getString("boot_status","unknown")).toString()}
+                s.liveImport{live.importReader(it)};s.liveData{live.snapshot(it)};s.appsData{appsSnapshot(it)};s.appArtwork{appArtwork(it)};s.liveMessage{live.lastMessage};s.playbackData{PlaybackDiagnostics.snapshot()};s.textMessage{textMessage.get().orEmpty().also{textMessage.remove()}};s.start()
             };error=""
         }catch(e:Exception){error=e.message.orEmpty();server=null}
     }

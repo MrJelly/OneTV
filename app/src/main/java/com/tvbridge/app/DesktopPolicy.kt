@@ -9,10 +9,11 @@ internal object DesktopPolicy {
     val notLaunchers=setOf("com.stv.appdaemon","com.letv.lekids")
     val sourceSwitchers=setOf("com.tianci.tv","com.droidlogic.tvsource","com.hisense.tv.inputs","com.mstar.tvsetting","com.changhong.SourceMenu")
     private val vidaa=setOf("com.hisense.vidaaassistant","com.jamdeo.tv.vod")
-    private val unfiltered=mapOf(
+    private val unfiltered=listOf(
         "com.skyworth.panasonichome" to "com.skyworth.panasonichome.MainActivity",
         "com.coocaa.aigc.home" to "com.coocaa.aigc.home.home.rootpage.HomeActivity",
         "com.tianci.movieplatform" to "com.coocaa.homepage.vast.HomePageActivity",
+        "com.tianci.movieplatform" to "com.coocaa.aigc.home.home.rootpage.HomeActivity",
         "com.ccos.cooui.movieplatform" to "com.ccos.cooui.movieplatform.ElderMainActivity",
         "com.mylejia.launcher" to "com.mylejia.launcher.activity.DesktopActivity",
         "com.tcl.cyberui" to "com.tcl.cyberui.MainActivity",
@@ -88,7 +89,7 @@ internal object DesktopPolicy {
     }
     fun extras(context:Context,known:Set<ComponentName>):Set<ComponentName> {
         val packages=known.map{it.packageName}.toSet()
-        return (unfiltered+trampolines.filterKeys{it in packages}).map{ComponentName(it.key,it.value)}
+        return (unfiltered+trampolines.filterKeys{it in packages}.toList()).map{(pkg,cls)->ComponentName(pkg,cls)}
             .filter{runCatching{context.packageManager.getActivityInfo(it,0).let{a->a.enabled&&a.applicationInfo.enabled}}.getOrDefault(false)}.toSet()
     }
 }
