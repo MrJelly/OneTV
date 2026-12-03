@@ -59,7 +59,10 @@ internal object HisenseInputAdapter {
             connection ?: Connection(context.applicationContext).also { connection = it }
         }
         if (Looper.myLooper() != Looper.getMainLooper()) native.ready.await(2, TimeUnit.SECONDS)
-        val manager = native.manager ?: return emptyList()
+        val manager = native.manager ?: run {
+            if(native.ready.count==0L)synchronized(this){if(connection===native)connection=null}
+            return emptyList()
+        }
         return runCatching {
             val type = manager.javaClass
             val isConnected = type.getMethod("isConnected")

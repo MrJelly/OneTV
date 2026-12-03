@@ -1,0 +1,3 @@
+<resources>
+    <bool name="pointer_gestures_available">true</bool>
+</resources>

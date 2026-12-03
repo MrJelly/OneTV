@@ -29,8 +29,8 @@ object NativePlayback {
     }
     fun liveConfiguration():MediaItem.LiveConfiguration = MediaItem.LiveConfiguration.Builder()
         .setTargetOffsetMs(12_000).setMinPlaybackSpeed(0.98f).setMaxPlaybackSpeed(1.02f).build()
-    fun player(context:Context,softwareTracks:Int=0,startupMs:Int=2000,live:Boolean=false):ExoPlayer {
-        val renderers=NativeDecoders.renderers(context,softwareTracks)
+    fun player(context:Context,softwareTracks:Int=0,startupMs:Int=2000,live:Boolean=false,asyncCodecQueue:Boolean=false):ExoPlayer {
+        val renderers=NativeDecoders.renderers(context,softwareTracks,asyncCodecQueue)
         renderers.setEnableDecoderFallback(true)
         return ExoPlayer.Builder(context,renderers)
             .setLoadControl(loadControl(context,startupMs,live))
@@ -42,7 +42,8 @@ object NativePlayback {
         val item=MediaItem.Builder()
             .setUri(request.url)
             .apply{attempt.format.mime?.let{setMimeType(it)}}
-            .setLiveConfiguration(liveConfiguration())
+            .setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
+                .setMinPlaybackSpeed(0.98f).setMaxPlaybackSpeed(1.02f).build())
             .build()
         if(url.startsWith("rtsp:",true))return RtspMediaSource.Factory()
             .setForceUseRtpTcp(attempt.rtspTcp).setTimeoutMs(8000).setUserAgent(request.headers["User-Agent"]?:"One/0.16 AndroidTV").createMediaSource(item)
@@ -66,7 +67,7 @@ object NativePlayback {
             .setDefaultRequestProperties(headers)
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(8000)
-            .setReadTimeoutMs(12000)
+            .setReadTimeoutMs(20000)
         val cookies = runCatching { android.webkit.CookieManager.getInstance() }.getOrNull()
         val data = ResolvingDataSource.Factory(http) { spec ->
             val cookie = cookies?.let { runCatching { it.getCookie(spec.uri.toString()) }.getOrNull() }
@@ -79,6 +80,9 @@ object NativePlayback {
                 forcedMime != null -> setMimeType(forcedMime)
                 path.endsWith(".m3u8") -> setMimeType(MimeTypes.APPLICATION_M3U8)
                 path.endsWith(".mpd") -> setMimeType(MimeTypes.APPLICATION_MPD)
+            }
+            if (path.endsWith(".m3u8") || forcedMime == MimeTypes.APPLICATION_M3U8) {
+                setLiveConfiguration(liveConfiguration())
             }
         }.build()
         return DefaultMediaSourceFactory(DefaultDataSource.Factory(context, data))

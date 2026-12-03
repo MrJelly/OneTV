@@ -27,6 +27,7 @@ internal class BrowserVideoSniffer {
     )
 
     private val entries = LinkedHashMap<String, SniffedEntry>()
+    private val subtitleEntries = LinkedHashMap<String, Long>()
     @Volatile var generation: Long = 0L
         private set
     @Volatile var onSniffed: ((url: String, kind: StreamKind, total: Int) -> Unit)? = null
@@ -35,6 +36,7 @@ internal class BrowserVideoSniffer {
         synchronized(entries) {
             generation++
             entries.clear()
+            subtitleEntries.clear()
         }
     }
 
@@ -56,6 +58,11 @@ internal class BrowserVideoSniffer {
     fun count(nowMs: Long): Int = synchronized(entries) {
         val cutoff = nowMs - ENTRY_TTL_MS
         entries.values.count { it.seenAtMs >= cutoff }
+    }
+
+    fun subtitleUrls(nowMs: Long): List<String> = synchronized(entries) {
+        val cutoff = nowMs - ENTRY_TTL_MS
+        subtitleEntries.entries.filter { it.value >= cutoff }.sortedByDescending { it.value }.map { it.key }
     }
 
     fun mimeHint(url: String): String? {
@@ -82,6 +89,16 @@ internal class BrowserVideoSniffer {
         nowMs: Long
     ): Boolean {
         val normalized = PlaylistParser.httpUrl(url) ?: return false
+        if (isSubtitleUrl(normalized)) {
+            if (isAdHost(normalized)) return false
+            synchronized(entries) {
+                if (expectedGeneration != generation) return false
+                subtitleEntries.remove(normalized)
+                subtitleEntries[normalized] = nowMs
+                while (subtitleEntries.size > MAX_SUBTITLES) subtitleEntries.remove(subtitleEntries.keys.first())
+            }
+            return true
+        }
         val kind = classify(normalized, requestHeaders) ?: return false
         val total: Int
         synchronized(entries) {
@@ -204,31 +221,12 @@ internal class BrowserVideoSniffer {
 
     fun playbackHeaders(url: String, pageUrl: String?): Map<String, String> {
         val sniffed = synchronized(entries) { entries[url]?.headers ?: emptyMap() }
+        val referer = headerIgnoreCase(sniffed, "Referer") ?: pageUrl?.takeIf { it.isNotBlank() }
+        val origin = headerIgnoreCase(sniffed, "Origin")
+            ?: referer?.let(::originOf)?.takeIf { it != originOf(url) }
         val result = LinkedHashMap<String, String>()
-
-        for ((rawKey, rawValue) in sniffed) {
-            val key = rawKey.trim()
-            val value = rawValue.trim()
-            if (key.isEmpty() || value.isEmpty()) continue
-            val lower = key.lowercase(Locale.ROOT)
-            if (lower in STRIPPED_HEADERS || lower.startsWith("sec-")) continue
-            result[key] = value
-        }
-
-        val existingReferer = headerIgnoreCase(result, "Referer")
-        val referer = existingReferer ?: pageUrl?.takeIf { it.isNotBlank() }
-        if (existingReferer == null && referer != null) {
-            result["Referer"] = referer
-        }
-
-        val existingOrigin = headerIgnoreCase(result, "Origin")
-        if (existingOrigin == null && referer != null) {
-            val refOrigin = originOf(referer)
-            if (refOrigin != null && refOrigin != originOf(url)) {
-                result["Origin"] = refOrigin
-            }
-        }
-
+        if (referer != null) result["Referer"] = referer
+        if (origin != null) result["Origin"] = origin
         return result
     }
 
@@ -241,6 +239,11 @@ internal class BrowserVideoSniffer {
     fun isAdHost(url: String): Boolean {
         val host = hostOf(url) ?: return false
         return AD_HOSTS.any { host == it || host.endsWith(".$it") }
+    }
+
+    private fun isSubtitleUrl(url: String): Boolean {
+        val path = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        return path.endsWith(".vtt") || path.endsWith(".srt")
     }
 
     fun isSegmentLike(lowerPath: String): Boolean {
@@ -280,6 +283,7 @@ internal class BrowserVideoSniffer {
     companion object {
         private const val MAX_ENTRIES = 32
         private const val MAX_CANDIDATES = 6
+        private const val MAX_SUBTITLES = 4
         private const val ENTRY_TTL_MS = 120_000L
 
         private val WEB_ONLY_HOSTS = setOf("pan.quark.cn", "yangshipin.cn")
@@ -308,11 +312,21 @@ internal class BrowserVideoSniffer {
         private val SEGMENT_PREFIX = Regex("^(init|seg|segment|chunk|frag|fragment)\\d+$")
         private val SEGMENT_SPLIT = Regex("[^a-z0-9]+")
 
-        private val STRIPPED_HEADERS = setOf(
-            "host", "connection", "content-length", "accept-encoding",
-            "range", "cookie", "user-agent", "upgrade-insecure-requests",
-            "pragma", "cache-control", "if-modified-since", "if-none-match"
-        )
+        const val RESET_SNIFF_JS = """
+            (function(){
+              function clearWin(win,depth){
+                if(!win||depth>3)return;
+                try{if(Array.isArray(win.__oneSniffed))win.__oneSniffed=[];}catch(e){}
+                var frames=null;
+                try{frames=win.frames;}catch(e){}
+                if(!frames)return;
+                for(var i=0;i<frames.length;i++){
+                  try{clearWin(frames[i],depth+1);}catch(e){}
+                }
+              }
+              clearWin(window,0);
+            })();
+        """
 
         const val INJECT_SNIFF_JS = """
             (function(){

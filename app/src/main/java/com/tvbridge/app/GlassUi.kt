@@ -406,8 +406,9 @@ object GlassUi {
         scene: Boolean = false,
         plain: Boolean = false,
         marked: Boolean = false,
-        detail: View? = null
-    ): Drawable = Material(view, radius, frost, video, dark, dense, border, faint, alphaBoost, bottomCorners, false, null, null, scene, plain, marked,detail?.let{WeakReference(it)})
+        detail: View? = null,
+        brighterVideo: Boolean = false
+    ): Drawable = Material(view, radius, frost, video, dark, dense, border, faint, alphaBoost, bottomCorners, false, null, null, scene, plain, marked,detail?.let{WeakReference(it)},brighterVideo)
 
     fun homeGlass(view:View,radius:Float,screenLeft:Int?=null,screenTop:Int?=null):Drawable =
         Material(view,radius,null,false,true,false,true,false,0,true,true,screenLeft,screenTop)
@@ -415,8 +416,8 @@ object GlassUi {
     fun sceneGlass(view:View,radius:Float,screenLeft:Int?=null,screenTop:Int?=null):Drawable =
         Material(view,radius,null,false,true,false,true,false,0,true,true,screenLeft,screenTop,true)
 
-    fun settingsRow(view:View,video:Boolean=video(view.context),dark:Boolean?=null,heightPx:Int=NativeUi.settingsRowHeight(view.context)):Drawable =
-        surface(view,24f*heightPx/NativeUi.settingsRowHeight(view.context),video=video,dark=dark,faint=true,plain=true)
+    fun settingsRow(view:View,video:Boolean=video(view.context),dark:Boolean?=null,heightPx:Int=NativeUi.settingsRowHeight(view.context),brighterVideo:Boolean=false):Drawable =
+        surface(view,24f*heightPx/NativeUi.settingsRowHeight(view.context),video=video,dark=dark,faint=true,plain=true,brighterVideo=brighterVideo)
 
     fun selectedBorder(view: View, radius: Float = 18f): Drawable {
         val scale = NativeUi.scale(view.context)
@@ -519,7 +520,8 @@ object GlassUi {
         private val scene: Boolean = false,
         private val plain: Boolean = false,
         private val marked: Boolean = false,
-        private val detail: WeakReference<View>? = null
+        private val detail: WeakReference<View>? = null,
+        private val brighterVideo: Boolean = false
     ) : Drawable() {
         private var sampled: Bitmap? = null
         private var sampledShader: BitmapShader? = null
@@ -614,8 +616,6 @@ object GlassUi {
             paint.colorFilter = null
             paint.shader = topHighlight
             canvas.drawPath(path, paint)
-            paint.shader = bottomHighlight
-            canvas.drawPath(path, paint)
             paint.shader = null
             canvas.drawPath(edgePath, rimPaint)
         }
@@ -636,7 +636,11 @@ object GlassUi {
                 paint.shader = null
                 paint.colorFilter = null
                 val alpha = ((if (dark) 178 else 205) + (if (dense) 22 else 0) + alphaBoost).coerceIn(0, 242)
-                paint.color = if (dark) Color.argb(alpha, 18, 20, 24) else Color.argb(alpha, 233, 237, 240)
+                paint.color = when {
+                    dark && brighterVideo -> Color.argb(alpha, 34, 38, 45)
+                    dark -> Color.argb(alpha, 18, 20, 24)
+                    else -> Color.argb(alpha, 233, 237, 240)
+                }
                 canvas.drawRect(rect, paint)
             } else {
                 val source = frostSource(view.context)

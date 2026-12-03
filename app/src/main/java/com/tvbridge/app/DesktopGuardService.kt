@@ -105,7 +105,6 @@ class DesktopGuardService:AccessibilityService(){
     private var deaf=false
     private var ownHomeAt=-3000L
     private var homeInOneAt=-3000L
-    private var lastHomeInOneAt=-3000L
     private var recentsRequestedAt=-3000L
     private var homeAt=-3000L
     private var keySeen=false
@@ -196,7 +195,7 @@ class DesktopGuardService:AccessibilityService(){
         DesktopTakeover.afterUnlock(this)
         restoreStockVisit()
         if(InstallHandoff.pendingAfterSelfUpdate(this)){
-            ui.postDelayed({if(active()&&Hub.activity?.visible!=true)launch(explicit=true)},1500)
+            ui.postDelayed({if(active()&&Hub.activity?.visible!=true&&stock(front))launch(explicit=true)},1500)
         }
         refresh(force=true)
         configureKeys()
@@ -342,7 +341,7 @@ class DesktopGuardService:AccessibilityService(){
     private fun recoverAfterInstaller(){
         if(!DesktopTakeover.wanted(this))return
         if(InstallHandoff.pendingAfterSelfUpdate(this)){
-            if(active()&&Hub.activity?.visible!=true)launch(explicit=true)
+            if(active()&&Hub.activity?.visible!=true&&stock(readFront()))launch(explicit=true)
             return
         }
         if(!InstallHandoff.active(this))return
@@ -390,7 +389,6 @@ class DesktopGuardService:AccessibilityService(){
                 if(BrowserActivity.active!=null||Hub.activity?.visible==true||front==null||stock(front))launch(explicit=true)
                 if(DesktopPolicy.backOnPause(this@DesktopGuardService)&&(Hub.activity?.visible==true||homeAt-lastLaunchBefore in 0..1000)){
                     homeInOneAt=homeAt
-                    lastHomeInOneAt=homeAt
                 }
                 ui.removeCallbacks(afterHome);ui.postDelayed(afterHome,if(deaf)150 else 300);ui.postDelayed(afterHome,1500)
                 ui.removeCallbacks(switchHold);ui.postDelayed(switchHold,5500)
@@ -456,7 +454,7 @@ class DesktopGuardService:AccessibilityService(){
             restoreStockVisit()
             val selfUpdated=InstallHandoff.pendingAfterSelfUpdate(this)
             if(selfUpdated){
-                ui.postDelayed({if(active()&&Hub.activity?.visible!=true)launch(explicit=true)},1500)
+                ui.postDelayed({if(active()&&Hub.activity?.visible!=true&&stock(front))launch(explicit=true)},1500)
             }
             refresh(force=true)
             if(!selfUpdated&&Build.VERSION.SDK_INT>=24&&SystemClock.elapsedRealtime()>=180000&&SystemClock.elapsedRealtime()-android.os.Process.getStartElapsedRealtime()<60000&&usageAllowed()){
@@ -593,6 +591,7 @@ class DesktopGuardService:AccessibilityService(){
         if(explicit&&BrowserActivity.active?.returnToOneHome()==true)return
         if(explicit&&Hub.activity?.returnToOneHome()==true)return
         if(!explicit&&(BrowserActivity.active!=null))return
+        if(!explicit&&!DesktopRecovery.homeKeyWithin(this,5000)&&DesktopRecovery.bootTargetOpenedWithin(this,15000))return
         if(oneResumed){if(stock(front)){ui.removeCallbacks(recheck);ui.postDelayed(recheck,150)};return}
         if(SystemClock.uptimeMillis()-lastLaunch<700){ui.removeCallbacks(recheck);ui.postDelayed(recheck,750);return}
         if (!explicit) {
@@ -609,9 +608,8 @@ class DesktopGuardService:AccessibilityService(){
         lastLaunch=now
         val boot=!explicit&&SystemClock.elapsedRealtime()<180000&&!BootReceiver.arrivedThisBoot(this)
         val hasBootApp=LauncherApps(this).bootApp()!=null
-        val reopenBootTarget=!explicit&&SystemClock.elapsedRealtime()<180000&&hasBootApp&&!DesktopRecovery.homeKeyWithin(this,5000)&&DesktopRecovery.bootTargetOpenedWithin(this,60000)
-        val openBootApp=(boot||reopenBootTarget)&&hasBootApp
-        try{startActivity(Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("show_home",!openBootApp).putExtra("from_boot",boot).putExtra("reopen_boot",reopenBootTarget))}
+        val openBootApp=boot&&hasBootApp
+        try{startActivity(Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("show_home",!openBootApp).putExtra("from_boot",boot))}
         catch(e:RuntimeException){}
     }
     override fun onInterrupt(){}

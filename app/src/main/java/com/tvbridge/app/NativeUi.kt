@@ -116,8 +116,9 @@ object NativeUi {
         button.setTextColor(GlassUi.colors(context,dark?:HomeAppearance.dark(context)))
         button.setTypeface(null,android.graphics.Typeface.NORMAL)
     }
-    fun show(builder:AlertDialog.Builder,tallList:Boolean=false,compact:Boolean=false,widthDp:Int?=null,anchor:View?=null,maxListHeightDp:Int?=null,initialFocus:View?=null,listIcons:List<String> = emptyList(),fillDetailWith:View?=null):AlertDialog {
-        val video=GlassUi.video(builder.context)
+    fun show(builder:AlertDialog.Builder,tallList:Boolean=false,compact:Boolean=false,widthDp:Int?=null,anchor:View?=null,maxListHeightDp:Int?=null,initialFocus:View?=null,listIcons:List<String> = emptyList(),fillDetailWith:View?=null,browserStyle:Boolean=false):AlertDialog {
+        val video=browserStyle||GlassUi.video(builder.context)
+        val dark=if(browserStyle)true else null
         val detailEarly=GlassUi.activity(builder.context)?.window?.decorView?.findViewWithTag<View>(CONTROL_DETAIL)?.takeIf{it.isShown&&it.width>0&&it.height>0}
         val regionFrost=if(video)null else detailEarly?.let{GlassUi.detailFrost(it)}
         if(!video&&regionFrost==null&&detailEarly!=null)GlassUi.prepareDetailRegion(detailEarly,null)
@@ -161,14 +162,14 @@ object NativeUi {
         val detail=GlassUi.activity(context)?.window?.decorView?.findViewWithTag<View>(CONTROL_DETAIL)?.takeIf{it.isShown&&it.width>0&&it.height>0}
         var dialogWidth=minOf(dp(widthDp?:if(compact)300 else if(custom!=null)430 else if(list!=null)380 else 340),detail?.width?:(context.resources.displayMetrics.widthPixels*.76f).toInt())
         val buttons=listOf(AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_POSITIVE).mapNotNull{which->value.getButton(which)?.takeIf{it.visibility==View.VISIBLE}?.let{which to it}}
-        val panel=android.widget.LinearLayout(context).apply{orientation=android.widget.LinearLayout.VERTICAL;setPadding(dp(16),dp(14),dp(16),dp(14));background=GlassUi.surface(this,28f,video=video,dense=true,scene=!video&&detail==null,detail=detail)}
+        val panel=android.widget.LinearLayout(context).apply{orientation=android.widget.LinearLayout.VERTICAL;setPadding(dp(16),dp(14),dp(16),dp(14));background=GlassUi.surface(this,28f,video=video,dark=dark,dense=video||detail==null,scene=!video&&detail==null,detail=detail,brighterVideo=browserStyle)}
         if(compact)panel.setPadding(dp(12),dp(8),dp(12),dp(8))
         if(title!=null&&title.text.isNotBlank()){
-            detach(title);textSize(title,34f);title.setTextColor(GlassUi.ink(context));title.setTypeface(null,android.graphics.Typeface.BOLD);title.setPadding(0,0,0,0)
+            detach(title);textSize(title,34f);title.setTextColor(GlassUi.colors(context,dark?:HomeAppearance.dark(context)).defaultColor);title.setTypeface(null,android.graphics.Typeface.BOLD);title.setPadding(0,0,0,0)
             panel.addView(title,android.widget.LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})
         }
         if(message!=null&&message.text.isNotBlank()){
-            detach(message);textSize(message,30f);message.setTextColor(GlassUi.ink(context));message.setLineSpacing(dp(5).toFloat(),1f);message.setPadding(0,0,0,0)
+            detach(message);textSize(message,30f);message.setTextColor(GlassUi.colors(context,dark?:HomeAppearance.dark(context)).defaultColor);message.setLineSpacing(dp(5).toFloat(),1f);message.setPadding(0,0,0,0)
             val scroll=android.widget.ScrollView(context).apply{isFillViewport=false;addView(message)}
             panel.addView(scroll,android.widget.LinearLayout.LayoutParams(-1,if(message.text.length>160)dp(150)else -2).apply{bottomMargin=dp(12)})
         }
@@ -199,10 +200,10 @@ object NativeUi {
         }
         if(buttons.isNotEmpty()){
             val row=android.widget.LinearLayout(context).apply{gravity=android.view.Gravity.CENTER;orientation=android.widget.LinearLayout.HORIZONTAL}
+            buttons.forEach{(_,button)->detach(button);styleDialogAction(button,video,dark)}
             val maxButtonWidth=buttons.maxOf{(_,button)->(button.paint.measureText(button.text.toString())+dp(16)).toInt()}.coerceIn(dp(80),dp(200))
             var totalWidth=0
-            buttons.forEach{(which,button)->
-                detach(button);styleDialogAction(button,video)
+            buttons.forEach{(_,button)->
                 totalWidth+=maxButtonWidth
                 row.addView(button,android.widget.LinearLayout.LayoutParams(maxButtonWidth,dp(40)).apply{if(row.childCount>0)leftMargin=dp(10)})
             }
@@ -318,14 +319,15 @@ object NativeUi {
         if(cmd=="ok"){
             val alert=value as? AlertDialog
             val list=alert?.listView
-            if(list!=null&&list.hasFocus()&&list.selectedItemPosition>=0)return list.performItemClick(list.selectedView,list.selectedItemPosition,list.selectedItemId)
+            if(list!=null&&list.hasFocus())return list.selectedItemPosition>=0&&list.performItemClick(list.selectedView,list.selectedItemPosition,list.selectedItemId)
             val focused=value.currentFocus
             if(focused!=null&&focused.performClick())return true
-            return alert?.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()==true
+            return false
         }
         val code=when(cmd){"up"->19;"down"->20;"left"->21;"right"->22;"ok"->23;else->return null}
         val decor=value.window?.decorView
-        if(decor!=null&&pressKey(decor,cmd))return true
+        val adjustingSlider=value.currentFocus is android.widget.SeekBar&&(cmd=="left"||cmd=="right")
+        if(!adjustingSlider&&decor!=null&&pressKey(decor,cmd))return true
         value.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,code));value.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,code));return true
     }
     fun pressKey(root:View,cmd:String):Boolean{

@@ -3,6 +3,10 @@ package com.tvbridge.app
 import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.os.Build
 import android.net.Uri
 import android.view.*
 import android.widget.*
@@ -16,6 +20,33 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
     private var uploadDialog:AlertDialog?=null
     private var wallpaperDraft:WallpaperDraft?=null
     private fun dp(value:Int)=(value*2*NativeUi.scale(activity)).toInt()
+    fun homeColumns() {
+        val wheel = HomeColumnWheel(activity, HomeAppearance.homeColumns(activity))
+        val row = FrameLayout(activity).apply {
+            addView(wheel, FrameLayout.LayoutParams(-1, dp(64)))
+        }
+        val dialog = NativeUi.show(
+            AlertDialog.Builder(activity).setTitle("每行应用数").setView(row),
+            widthDp = 360, initialFocus = wheel
+        )
+        if (android.os.Build.VERSION.SDK_INT >= 31 && runCatching { activity.windowManager.isCrossWindowBlurEnabled }.getOrDefault(false)) {
+            dialog.window?.apply {
+                addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                setBackgroundBlurRadius(dp(18))
+            }
+        }
+        wheel.setOnClickListener {
+            if (dialog.isShowing) {
+                val value = wheel.columns
+                dialog.dismiss()
+                if (HomeAppearance.homeColumns(activity) != value) {
+                    HomeAppearance.setHomeColumns(activity, value)
+                    changed(true)
+                }
+            }
+        }
+    }
+
     private fun message(text:String)=NativeUi.notice(activity,text)
     fun wallpaper(){
         wallpaperDialog?.dismiss()
@@ -119,5 +150,147 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
                 }else message(error)}
             }
         }
+    }
+}
+
+private class HomeColumnWheel(context: Context, current: Int) : SeekBar(context) {
+    private val values = HomeAppearance.columnRange
+    private val centerValue = (values.first + values.last) / 2
+    private val offset = if (Build.VERSION.SDK_INT >= 26) 0 else values.first
+    private val scale = NativeUi.scale(context)
+    private val dark = HomeAppearance.dark(context)
+    private val activeColor = if (dark) 0xffffffff.toInt() else 0xff292929.toInt()
+    private val labelColor = if (dark) 0xfff5f5f5.toInt() else 0xff404040.toInt()
+    private val highlightFill = if (dark) 0x2effffff else 0x33000000
+    private val highlightPath = android.graphics.Path()
+    private val highlightArc = android.graphics.RectF()
+    private var downX = 0f
+    private var dragAnchorX = 0f
+    private var dragging = false
+    private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap = Paint.Cap.ROUND
+        textAlign = Paint.Align.CENTER
+        textSize = NativeUi.BODY_TEXT_SIZE * scale
+    }
+    val columns: Int get() = progress + offset
+
+    init {
+        max = values.last - offset
+        if (Build.VERSION.SDK_INT >= 26) min = values.first
+        progress = current - offset
+        keyProgressIncrement = 1
+        layoutDirection = View.LAYOUT_DIRECTION_LTR
+        isFocusable = true
+        isFocusableInTouchMode = true
+        isClickable = true
+        background = null
+        contentDescription = "每行 $current 个应用"
+        setOnSeekBarChangeListener(object : OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                contentDescription = "每行 $columns 个应用"
+                invalidate()
+            }
+            override fun onStartTrackingTouch(bar: SeekBar) = Unit
+            override fun onStopTrackingTouch(bar: SeekBar) = Unit
+        })
+    }
+
+    private fun slot() = (width * .84f / (values.last - values.first)).coerceAtLeast(1f)
+
+    private fun nearestValue(x: Float): Int {
+        val cx = width * .5f
+        val slot = slot()
+        return values.minByOrNull { kotlin.math.abs(cx + (it - centerValue) * slot - x) } ?: columns
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val step = slot()
+        val start = width / 2f + (values.first - centerValue) * step
+        val end = start + (values.last - values.first) * step
+        val x = start + (columns - values.first) * step
+        val y = height * .31f
+        val r = 11f * scale
+        pen.style = Paint.Style.FILL
+        pen.color = highlightFill
+        canvas.drawPath(roundedRectPath(start-r,y-r,end+r,y+r,r,highlightPath,highlightArc),pen)
+        pen.color = 0x55ffffff
+        pen.style = Paint.Style.STROKE
+        pen.strokeWidth = scale
+        canvas.drawPath(roundedRectPath(start-r,y-r,end+r,y+r,r,highlightPath,highlightArc),pen)
+        pen.style = Paint.Style.FILL
+        pen.alpha = 255
+        pen.color = 0xfff5f1e8.toInt()
+        canvas.drawPath(roundedRectPath(start-r,y-r,x+r,y+r,r,highlightPath,highlightArc),pen)
+        val ball = 22f * scale
+        pen.shader = android.graphics.RadialGradient(x-ball*.28f,y-ball*.44f,ball*1.55f,
+            intArrayOf(0xffffffff.toInt(),0xffeee7f1.toInt(),0xffd8d8e6.toInt()),
+            floatArrayOf(0f,.33f,1f),android.graphics.Shader.TileMode.CLAMP)
+        canvas.drawCircle(x,y,ball,pen)
+        val gleamX = x - ball * .25f
+        val gleamY = y - ball * .38f
+        val gleamRadius = ball * .38f
+        pen.shader = android.graphics.RadialGradient(gleamX, gleamY, gleamRadius,
+            0xffffffff.toInt(), 0x00ffffff, android.graphics.Shader.TileMode.CLAMP)
+        canvas.drawCircle(gleamX, gleamY, gleamRadius, pen)
+        pen.shader = null
+        pen.style = Paint.Style.STROKE
+        pen.strokeWidth = 2f * scale
+        pen.color = 0xddffffff.toInt()
+        canvas.drawCircle(x,y,ball-scale,pen)
+        pen.style = Paint.Style.FILL
+
+        val labelY = height * .76f
+        val badge = 21f * scale
+        pen.alpha = 255
+        pen.shader = android.graphics.LinearGradient(x,labelY-badge,x,labelY+badge,
+            0x66ffffff,highlightFill,android.graphics.Shader.TileMode.CLAMP)
+        canvas.drawPath(roundedRectPath(x-badge,labelY-badge,x+badge,labelY+badge,r,highlightPath,highlightArc),pen)
+        pen.shader = null
+        pen.style = Paint.Style.STROKE
+        pen.strokeWidth = scale
+        pen.color = 0x55ffffff
+        canvas.drawPath(roundedRectPath(x-badge,labelY-badge,x+badge,labelY+badge,r,highlightPath,highlightArc),pen)
+        pen.style = Paint.Style.FILL
+        for (value in values) {
+            val selected = value == columns
+            pen.color = if (selected) activeColor else labelColor
+            pen.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            val baseline = labelY - (pen.ascent() + pen.descent()) / 2f
+            canvas.drawText(value.toString(),start+(value-values.first)*step,baseline,pen)
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                dragAnchorX = event.x
+                dragging = false
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val slot = slot()
+                val dx = event.x - dragAnchorX
+                if (kotlin.math.abs(dx) >= slot / 2f) {
+                    val step = if (dx > 0) 1 else -1
+                    val next = (columns + step).coerceIn(values.first, values.last)
+                    if (next != columns) progress = next - offset
+                    dragAnchorX += step * slot
+                }
+                if (kotlin.math.abs(event.x - downX) >= slot / 4f) dragging = true
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
+                if (!dragging && event.actionMasked == MotionEvent.ACTION_UP) {
+                    val target = nearestValue(event.x)
+                    if (target != columns) progress = target - offset
+                }
+                if (event.actionMasked == MotionEvent.ACTION_UP) performClick()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
     }
 }

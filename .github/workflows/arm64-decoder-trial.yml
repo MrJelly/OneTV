@@ -1,0 +1,43 @@
+name: ARM64 decoder size trial
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build decoder from pinned source
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-34' 'platforms;android-35' 'build-tools;35.0.0' 'ndk;25.2.9519653' 'cmake;3.22.1'
+          git clone --depth 1 --branch v0.8.2 https://github.com/anilbeesetti/nextlib.git "$RUNNER_TEMP/nextlib"
+          python3 scripts/prepare-arm64-decoder.py "$RUNNER_TEMP/nextlib"
+          git -C "$RUNNER_TEMP/nextlib" diff > "$RUNNER_TEMP/nextlib-arm64.patch"
+          (cd "$RUNNER_TEMP/nextlib" && bash gradlew :media3ext:assembleRelease)
+      - name: Compare matching ARM64 builds
+        run: |
+          set -euo pipefail
+          aar="$RUNNER_TEMP/nextlib/media3ext/build/outputs/aar/media3ext-release.aar"
+          ./gradlew :app:assembleRelease
+          ./gradlew :app:testReleaseUnitTest :app:assembleRelease -PoneArm64DecoderAar="$aar"
+          mkdir comparison
+          cp app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk comparison/baseline-arm64.apk
+          cp build/arm64-decoder/app/outputs/apk/release/app-arm64-v8a-release-unsigned.apk comparison/trial-arm64.apk
+          cp "$RUNNER_TEMP/nextlib-arm64.patch" comparison/
+          python3 scripts/compare-arm64-decoder.py comparison/baseline-arm64.apk comparison/trial-arm64.apk | tee comparison/sizes.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-decoder-comparison
+          path: comparison/

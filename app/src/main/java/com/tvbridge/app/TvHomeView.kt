@@ -24,9 +24,26 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     private val paint=android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val regular=Typeface.create("sans-serif",Typeface.NORMAL)
     private val bold=Typeface.create("sans-serif",Typeface.BOLD)
+    private val medium=if(android.os.Build.VERSION.SDK_INT>=28)Typeface.create(Typeface.SANS_SERIF,500,false) else Typeface.create("sans-serif-medium",Typeface.NORMAL)
     private val clockFont=Typeface.create("sans-serif",Typeface.BOLD)
     private val timeFormat=java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault())
-    private val dateFormat=java.text.SimpleDateFormat("yyyy年M月d日  EEEE",java.util.Locale.SIMPLIFIED_CHINESE)
+    private val dateFormat=java.text.SimpleDateFormat("M月d日 EEEE",java.util.Locale.SIMPLIFIED_CHINESE)
+    private var calendar: HomeCalendar? = null
+    private var cachedLunarDate = ""
+    private var calendarDay = Long.MIN_VALUE
+
+    init {
+        val app = context.applicationContext
+        AppThreads.onIo {
+            val loaded = runCatching { HomeCalendar.load(app) }.getOrNull()
+            AppThreads.main.post {
+                calendar = loaded
+                cachedClockKey = ""
+                invalidate()
+            }
+        }
+    }
+
     private val tiles=mutableListOf<AppTileView>()
     private var moving:String?=null
     private val moveHint=android.widget.TextView(context).apply{
@@ -111,8 +128,13 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             springPosted=false
             val dt=if(lastFrameNanos==0L)0.016f else ((frameTimeNanos-lastFrameNanos)/1e9f).coerceIn(0.001f,0.05f)
             lastFrameNanos=frameTimeNanos
-            val accel=-280f*(scrollY-scrollTarget)-33.5f*scrollVel
-            scrollVel+=accel*dt;scrollY+=scrollVel*dt
+            val steps=kotlin.math.ceil(dt*60f).toInt()
+            val step=dt/steps
+            repeat(steps){
+                val accel=-280f*(scrollY-scrollTarget)-33.5f*scrollVel
+                scrollVel+=accel*step
+                scrollY+=scrollVel*step
+            }
             if(Math.abs(scrollY-scrollTarget)<0.6f&&Math.abs(scrollVel)<8f){scrollY=scrollTarget;scrollVel=0f;applyScroll();return}
             applyScroll()
             springPosted=true;choreographer.postFrameCallback(this)
@@ -146,15 +168,15 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         if (r > l && b > t) invalidate(l, t, r, b)
     }
     private fun invalidateTileShadow(tile: AppTileView) {
-        if (liftFrac <= 0.01f || moving != null) return
-        val pad = (64f * scale).toInt()
+        if (moving != null) return
+        val pad = (84f * scale).toInt()
         val l = (appRail.left + tile.left - pad).coerceAtLeast(0)
         val t = (railTopY() + tile.top - pad).toInt().coerceAtLeast(0)
         val r = (appRail.left + tile.right + pad).coerceAtMost(width)
         val b = (railTopY() + tile.bottom + pad + (30f * scale).toInt()).toInt().coerceAtMost(height)
         if (r > l && b > t) invalidate(l, t, r, b)
     }
-    private fun applyRowAlphas(){val a=gridAlpha();tiles.forEachIndexed{i,tile->val focusedDrag=touchDragging&&tile===focusedTile;tile.alpha=if(i<cols||focusedDrag)1f else a;if(!focusedDrag)tile.plateFrac=1f-liftFrac}}
+    private fun applyRowAlphas(){val a=gridAlpha();val spot=focusedTile!=null&&moving==null;tiles.forEachIndexed{i,tile->val focusedDrag=touchDragging&&tile===focusedTile;val base=if(i<cols||focusedDrag)1f else a;val dim=if(spot&&tile!==focusedTile&&!focusedDrag)0.88f else 1f;tile.alpha=base*dim;if(!focusedDrag)tile.plateFrac=1f-liftFrac}}
     private fun animateScrollTo(target:Float){
         scrollTarget=target.coerceAtLeast(0f)
         if(!springPosted&&scrollY!=scrollTarget){springPosted=true;lastFrameNanos=0L;choreographer.postFrameCallback(springFrame)}
@@ -170,7 +192,8 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     private fun gridAlpha()=(2.5f*liftFrac).coerceIn(0f,1f)
     private fun onTileFocused(tile:AppTileView){
         if(touchDragging)return
-        val index=tiles.indexOf(tile);if(index>=0)animateScrollTo(scrollTargetFor(index/cols))
+        val index=tile.homeGridIndex
+        if(tiles.getOrNull(index)===tile)animateScrollTo(scrollTargetFor(index/cols))
     }
 
     private data class Module(val id:String,val title:String,val glyph:String,val top:Int,val bottom:Int,val run:Runnable)
@@ -277,7 +300,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         fun baseTile(title:String):AppTileView{
             val tile=AppTileView(context)
             tile.title=title;tile.contentDescription=title;tile.id=generateViewId()
-            tile.focusHook={focus->if(focus){val key=tileKey(tile);if(!focusMemoryFrozen){rememberedFocus=key;lastGridFocus=key};controlButton.nextFocusDownId=tile.id;focusedTile=tile;onTileFocused(tile)}else if(focusedTile==tile)focusedTile=null;invalidateTileRegion(tile)}
+            tile.focusHook={focus->if(focus){val key=tileKey(tile);if(!focusMemoryFrozen){rememberedFocus=key;lastGridFocus=key};controlButton.nextFocusDownId=tile.id;focusedTile=tile;onTileFocused(tile)}else if(focusedTile==tile)focusedTile=null;applyRowAlphas();invalidateTileRegion(tile)}
             tile.focusAnimHook = { invalidateTileShadow(tile) }
             tiles.add(tile);appRow.addView(tile)
             return tile
@@ -341,6 +364,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
 
     private fun updateTileLayout() {
         tiles.forEachIndexed{i,tile->
+            tile.homeGridIndex=i
             tile.nextFocusLeftId=tiles[if(i%cols==0)i else i-1].id
             tile.nextFocusRightId=tiles.getOrNull(if(i%cols==cols-1)i else i+1)?.id?:tile.id
             tile.nextFocusUpId=if(i>=cols)tiles[i-cols].id else controlButton.id
@@ -404,8 +428,14 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             else->(from/cols+offset/cols).takeIf{it in 0 until rows}?.let{rowIndex(it,from%cols)}
         }?:return
         val all=launcherApps.orderedIds()
+        if(target==from)return
+        val movingIds=currentFolders[entry].orEmpty().ifEmpty{listOf(entry)}.toSet()
         val targetId=folderRepresentative(tileKey(tiles[target]),all)
-        if(target==from||!launcherApps.move(folderRepresentative(entry,all),all.indexOf(targetId)-all.indexOf(folderRepresentative(entry,all)),all))return
+        val reordered=all.filterNot{it in movingIds}.toMutableList()
+        val anchor=reordered.indexOf(targetId)
+        if(anchor<0)return
+        reordered.addAll(anchor+if(target>from)1 else 0,all.filter{it in movingIds})
+        launcherApps.setOrder(reordered)
         refreshApps()
         focusEntry(entry)
         val landed=tiles.indexOfFirst{tileKey(it)==entry}
@@ -725,7 +755,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             if (tile.contentDescription != expectedDesc) tile.contentDescription = expectedDesc
             if (tile.isSelected != isMoving) tile.isSelected = isMoving
             if (tile.background == null && (tile.tag as? String)?.startsWith("folder:") == true) {
-                tile.background = GlassUi.homeGlass(tile, (tile.height / scale * 0.225f).coerceAtLeast(1f))
+                tile.background = GlassUi.homeGlass(tile, (tile.height / scale * APP_TILE_CORNER_FRACTION).coerceAtLeast(1f))
             }
         }
     }
@@ -772,6 +802,115 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     private var bakedShadow: BakedShadow? = null
     private var bakedShadowW = 0
     private var bakedShadowH = 0
+    private var bakedGlow: BakedShadow? = null
+    private var bakedGlowW = 0
+    private var bakedGlowH = 0
+    private val glowPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var lastGlowColor = 0
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val ringRect = RectF()
+    private val ringHsv = FloatArray(3)
+    private fun focusGlow(w: Int, h: Int): BakedShadow? {
+        if (w <= 0 || h <= 0) return null
+        bakedGlow?.takeIf { bakedGlowW == w && bakedGlowH == h }?.let { return it }
+        val blur = (36f * scale).coerceAtLeast(1f)
+        val ext = kotlin.math.ceil(blur * 1.6f).toInt()
+        val bitmap = Bitmap.createBitmap(w + 2 * ext, h + 2 * ext, Bitmap.Config.ARGB_8888)
+        val bc = Canvas(bitmap)
+        bc.translate(ext.toFloat(), ext.toFloat())
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = Color.WHITE
+        p.maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        val radius = h * APP_TILE_CORNER_FRACTION
+        bc.drawPath(GlassUi.SmoothCorners.smoothRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), radius, radius), p)
+        return BakedShadow(bitmap, ext).also { bakedGlow?.bitmap?.takeIf { !it.isRecycled }?.recycle(); bakedGlow = it; bakedGlowW = w; bakedGlowH = h }
+    }
+    private fun tileGlowColor(tile: AppTileView): Int {
+        val raw = when {
+            tile.placeholderTint != 0 -> tile.placeholderTint
+            tile.role == "module" && tile.tag is String && !(tile.tag as String).startsWith("folder:") -> tile.tintTop
+            else -> 0
+        }
+        if (raw == 0) return if (darkHome) 0xffdceaff.toInt() else 0xff5a82b4.toInt()
+        Color.RGBToHSV(Color.red(raw), Color.green(raw), Color.blue(raw), ringHsv)
+        if (ringHsv[1] < 0.14f) return if (darkHome) 0xffdceaff.toInt() else 0xff5a82b4.toInt()
+        ringHsv[1] = ringHsv[1].coerceIn(0.55f, 0.88f)
+        ringHsv[2] = if (darkHome) 0.96f else 0.82f
+        return Color.HSVToColor(ringHsv)
+    }
+    private fun drawFocusBackdrop(c: Canvas) {
+        val ft = focusedTile ?: return
+        if (moving != null) return
+        val frac = ft.focusFraction.coerceIn(0f, 1.2f)
+        if (frac <= 0.01f) return
+        val clamped = frac.coerceIn(0f, 1f)
+        val railY = railTopY()
+        val cx = appRail.left + ft.left + ft.width / 2f
+        val cy = railY + ft.top + ft.height / 2f
+        val grow = 1f
+        focusGlow(ft.width, ft.height)?.let { glow ->
+            val color = tileGlowColor(ft)
+            if (color != lastGlowColor) {
+                lastGlowColor = color
+                glowPaint.colorFilter = android.graphics.PorterDuffColorFilter(color, android.graphics.PorterDuff.Mode.SRC_IN)
+            }
+            glowPaint.alpha = (clamped * (if (darkHome) 150 else 115)).toInt().coerceIn(0, 255)
+            c.save()
+            c.translate(cx, cy + (6f * scale) * clamped)
+            c.scale(grow * 1.03f, grow * 1.03f)
+            c.translate(-cx, -cy)
+            c.drawBitmap(glow.bitmap, cx - ft.width / 2f - glow.ext, cy - ft.height / 2f - glow.ext, glowPaint)
+            c.restore()
+        }
+        focusShadow(ft.width, ft.height)?.let { shadow ->
+            shadowPaint.alpha = (clamped * (if (darkHome) 235 else 185)).toInt().coerceIn(0, 255)
+            c.save()
+            c.translate(cx, cy + (22f * scale) * clamped)
+            c.scale(grow, grow)
+            c.translate(-cx, -cy)
+            c.drawBitmap(shadow.bitmap, cx - ft.width / 2f - shadow.ext, cy - ft.height / 2f - shadow.ext, shadowPaint)
+            c.restore()
+            shadowPaint.alpha = 255
+        }
+    }
+    private fun drawOuterFocusRing(c: Canvas, ft: AppTileView) {
+        val frac = ft.focusFraction
+        if (frac <= 0.01f) return
+        val clamped = frac.coerceIn(0f, 1f)
+        val railY = railTopY()
+        val cx = appRail.left + ft.left + ft.width / 2f
+        val cy = railY + ft.top + ft.height / 2f
+        val grow = 1f
+        val halfW = ft.width * grow / 2f
+        val halfH = ft.height * grow / 2f
+        val gap = (5f * scale) * clamped
+        val stroke = (3.2f * scale).coerceAtLeast(2.2f)
+        val expand = gap + stroke / 2f
+        ringRect.set(cx - halfW - expand, cy - halfH - expand, cx + halfW + expand, cy + halfH + expand)
+        val radius = ft.height * grow * APP_TILE_CORNER_FRACTION + expand
+        val path = GlassUi.SmoothCorners.smoothRect(ringRect, radius, radius)
+        if (!darkHome) {
+            ringPaint.shader = null
+            ringPaint.strokeWidth = stroke + (2f * scale)
+            ringPaint.color = Color.argb((clamped * 95).toInt().coerceIn(0, 255), 18, 34, 52)
+            c.drawPath(path, ringPaint)
+        }
+        ringPaint.strokeWidth = stroke
+        ringPaint.shader = android.graphics.LinearGradient(
+            ringRect.left, ringRect.top, ringRect.left, ringRect.bottom,
+            intArrayOf(0xfaffffff.toInt(), 0xccffffff.toInt(), 0xebffffff.toInt()),
+            floatArrayOf(0f, 0.55f, 1f),
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        ringPaint.alpha = (clamped * 255).toInt().coerceIn(0, 255)
+        c.drawPath(path, ringPaint)
+        ringPaint.shader = null
+        ringPaint.alpha = 255
+    }
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        if (child === appRail) drawFocusBackdrop(canvas)
+        return super.drawChild(canvas, child, drawingTime)
+    }
     private fun focusShadow(w: Int, h: Int): BakedShadow? {
         if (w <= 0 || h <= 0) return null
         bakedShadow?.takeIf { bakedShadowW == w && bakedShadowH == h }?.let { return it }
@@ -783,13 +922,15 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = 0xb3000000.toInt()
         p.maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
-        bc.drawPath(GlassUi.SmoothCorners.smoothRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), h * 0.225f, h * 0.225f), p)
+        val radius = h * APP_TILE_CORNER_FRACTION
+        bc.drawPath(GlassUi.SmoothCorners.smoothRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), radius, radius), p)
         return BakedShadow(bitmap, ext).also { bakedShadow?.bitmap?.takeIf{!it.isRecycled}?.recycle(); bakedShadow = it; bakedShadowW = w; bakedShadowH = h }
     }
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         val railY = railTopY()
         val focused = focusedTile
+        if (focused != null && moving == null) drawOuterFocusRing(canvas, focused)
         selectedTitleBounds.setEmpty()
         if (focused != null && moving == null && scrollTarget > 0f) {
             val focusedIndex = tiles.indexOf(focused)
@@ -907,6 +1048,12 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val date = java.util.Date(nowMs)
         cachedTimeText = timeFormat.format(date)
         cachedDateText = dateFormat.format(date)
+        val localMillis = nowMs + zone.getOffset(nowMs)
+        val day = localMillis / 86_400_000L
+        if (calendar != null && day != calendarDay) {
+            calendarDay = day
+            cachedLunarDate = calendar?.labelAt(day).orEmpty()
+        }
     }
     override fun onDraw(c: Canvas) {
         super.onDraw(c)
@@ -926,26 +1073,6 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 paint.alpha = 255
             }
         }
-        val ft = focusedTile
-        if (ft != null && moving == null && lift > 0.01f) {
-            val frac = ft.focusFraction
-            if (frac > 0.01f) {
-                focusShadow(ft.width, ft.height)?.let { shadow ->
-                    val railY = railTopY()
-                    val cx = appRail.left + ft.left + ft.width / 2f
-                    val cy = railY + ft.top + ft.height / 2f
-                    val grow = 1f + 0.05f * frac
-                    shadowPaint.alpha = (frac * lift * 255).toInt().coerceIn(0, 255)
-                    c.save()
-                    c.translate(cx, cy + (24f * scale) * frac)
-                    c.scale(grow, grow)
-                    c.translate(-cx, -cy)
-                    c.drawBitmap(shadow.bitmap, cx - ft.width / 2f - shadow.ext, cy - ft.height / 2f - shadow.ext, shadowPaint)
-                    c.restore()
-                    shadowPaint.alpha = 255
-                }
-            }
-        }
         val fade = shelfAlpha()
         if (fade > 0f) {
             ensureClockStrings()
@@ -954,14 +1081,44 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             c.scale(scale, scale)
             fun faded(color: Int) = Color.argb((Color.alpha(color) * fade).toInt(), Color.red(color), Color.green(color), Color.blue(color))
             paint.style = Paint.Style.FILL
-            val foreground = if (darkHome) Color.WHITE else 0xff162638.toInt()
-            paint.setShadowLayer(9f, 0f, 3f, faded(if (darkHome) 0x65000000 else 0x50ffffff))
-            text(c, cachedDateText, 120f, 364f, 43f, color = faded(foreground), strong = true)
+            val foreground = if (darkHome) Color.WHITE else 0xff142336.toInt()
+            val subColor = Color.argb((Color.alpha(foreground) * 0.92f * fade).toInt().coerceIn(0, 255), Color.red(foreground), Color.green(foreground), Color.blue(foreground))
             paint.shader = null
             paint.typeface = clockFont
-            paint.textSize = 168f
+            paint.textSize = 180f
             paint.color = faded(foreground)
-            c.drawText(cachedTimeText, 120f, 297f, paint)
+            paint.setShadowLayer(18f, 0f, 6f, faded(if (darkHome) 0x5c000000 else 0x48ffffff))
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                paint.letterSpacing = -0.025f
+                paint.fontFeatureSettings = "tnum"
+            }
+            val colon = cachedTimeText.indexOf(':')
+            if (colon > 0 && colon < cachedTimeText.lastIndex) {
+                val hh = cachedTimeText.substring(0, colon)
+                val mm = cachedTimeText.substring(colon + 1)
+                val colonPad = 3f
+                var x = 120f
+                c.drawText(hh, x, 296f, paint)
+                x += paint.measureText(hh) + colonPad
+                val prevAlpha = paint.alpha
+                paint.alpha = (prevAlpha * 0.90f).toInt().coerceIn(0, 255)
+                c.drawText(":", x, 282f, paint)
+                paint.alpha = prevAlpha
+                x += paint.measureText(":") + colonPad
+                c.drawText(mm, x, 296f, paint)
+            } else {
+                c.drawText(cachedTimeText, 120f, 296f, paint)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                paint.letterSpacing = 0f
+                paint.fontFeatureSettings = null
+            }
+            paint.typeface = medium
+            paint.textSize = 44f
+            paint.color = subColor
+            paint.setShadowLayer(10f, 0f, 3f, faded(if (darkHome) 0x66000000 else 0x50ffffff))
+            val subtitle = if (cachedLunarDate.isNotEmpty()) "$cachedDateText $cachedLunarDate" else cachedDateText
+            c.drawText(subtitle, 124f, 368f, paint)
             paint.clearShadowLayer()
             c.restore()
         }
