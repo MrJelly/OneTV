@@ -92,7 +92,7 @@ class AdbRemote(context:Context){
                 shell("appops set $pkg GET_USAGE_STATS allow",port(),false)
                 report["使用情况访问"]=DesktopPolicy.usageAllowed(appContext)
             }
-            if(android.os.Build.VERSION.SDK_INT>=29){
+            if(android.os.Build.VERSION.SDK_INT>=23){
                 runCatching{shell("appops set $pkg SYSTEM_ALERT_WINDOW allow",port(),false)}
                 report["悬浮窗"]=appOpsAllowed(android.app.AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW)
             }
@@ -396,15 +396,15 @@ class AdbRemote(context:Context){
     }
     private fun shell(command:String,port:Int,authorize:Boolean,timeout:Int=5000,payload:File?=null):String = synchronized(adbLock){
         if(!authorize)check(enabled()){"ADB 已关闭"}
-        val wasConnected=adbSocket!=null
-        if(wasConnected&&SystemClock.elapsedRealtime()-lastAdbUse>=15_000){
+        if(adbSocket!=null&&SystemClock.elapsedRealtime()-lastAdbUse>=15_000){
             runCatching{check(shellExchange("echo one-connection-check",port,false,2500,null).contains("one-connection-check"))}
                 .onFailure{closeAdb()}
         }
+        val reused=adbSocket!=null
         val output=try{
             shellExchange(command,port,authorize,timeout,payload)
         }catch(e:IOException){
-            if(wasConnected&&payload==null&&(!authorize||enabled())){
+            if(reused&&payload==null&&(!authorize||enabled())){
                 closeAdb()
                 shellExchange(command,port,authorize,timeout,null)
             }else if(payload==null&&ShizukuBridge.isReady()){
@@ -436,11 +436,11 @@ class AdbRemote(context:Context){
                 while(true){
                     val packet=readPacket()
                     if(packet.arg1!=localId)continue
-                    check(remote==0||packet.arg0==remote){"ADB 响应流不匹配"}
+                    if(remote!=0&&packet.arg0!=remote&&!(packet.command=="CLSE"&&packet.arg0==0))throw java.io.IOException("ADB 响应流不匹配")
                     when(packet.command){
                         "OKAY"->{remote=packet.arg0;if(upload!=null){val count=upload.read(buffer);if(count>0)AdbWire.write(output,"WRTE",localId,remote,buffer.copyOf(count))}}
                         "WRTE"->{remote=packet.arg0;check(text.size()+packet.data.size<=1024*1024){"ADB 响应过大"};text.write(packet.data);AdbWire.write(output,"OKAY",localId,remote)}
-                        "CLSE"->{AdbWire.write(output,"CLSE",localId,packet.arg0);return text.toString("UTF-8")}
+                        "CLSE"->{if(packet.arg0!=0)AdbWire.write(output,"CLSE",localId,packet.arg0);return text.toString("UTF-8")}
                         else->error("ADB 命令连接中断")
                     }
                 }

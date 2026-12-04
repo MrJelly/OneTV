@@ -393,13 +393,13 @@ class GeckoBrowserActivity : Activity() {
             setSingleLine()
             setHorizontallyScrolling(true)
             hint = "网址或关键词 · 必应"
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, toolbarPx(13).toFloat())
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
             minWidth = 0
             minimumWidth = 0
             setTextColor(Color.WHITE)
             setHintTextColor(0xFFE0E5EA.toInt())
             setBackgroundColor(Color.TRANSPARENT)
-            setPadding(toolbarPx(16), 0, toolbarPx(8), 0)
+            setPadding(toolbarPx(16), 0, toolbarPx(16), 0)
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             inputType = android.text.InputType.TYPE_CLASS_TEXT
             setSelectAllOnFocus(true)
@@ -667,7 +667,7 @@ class GeckoBrowserActivity : Activity() {
             }
             val title = TextView(this).apply {
                 text = label
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, videoBarSize(13).toFloat())
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setTextColor(Color.WHITE)
@@ -675,7 +675,7 @@ class GeckoBrowserActivity : Activity() {
             item.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
             if (value != null) item.addView(TextView(this).apply {
                 text = value
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, videoBarSize(13).toFloat())
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
                 setTextColor(0xCCFFFFFF.toInt())
             }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = videoBarSize(8) })
             fun style(focused: Boolean) {
@@ -945,7 +945,7 @@ class GeckoBrowserActivity : Activity() {
         isAllCaps = false
         includeFontPadding = false
         maxLines = 1
-        setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * uiScale())
+        setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
         setTextColor(Color.WHITE)
         gravity = Gravity.CENTER
         minWidth = 0
@@ -961,8 +961,8 @@ class GeckoBrowserActivity : Activity() {
         setPadding(videoBarSize(14), 0, videoBarSize(14), 0)
         isFocusable = true
         isFocusableInTouchMode = false
-        background = controlBackground(false)
-        setOnFocusChangeListener { _, hasFocus -> background = controlBackground(hasFocus, isActivated) }
+        background = controlBackground(false, radiusUnits = 24f)
+        setOnFocusChangeListener { _, hasFocus -> background = controlBackground(hasFocus, isActivated, radiusUnits = 24f) }
         setOnKeyListener { view, key, event ->
             if (event.action == KeyEvent.ACTION_DOWN && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)) {
                 moveBarFocus(view, key == KeyEvent.KEYCODE_DPAD_LEFT)
@@ -1089,7 +1089,7 @@ class GeckoBrowserActivity : Activity() {
         barTime = TextView(this).apply {
             text = "0:00 / --:--"
             setTextColor(Color.WHITE)
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * uiScale())
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
             gravity = Gravity.CENTER_VERTICAL
             isFocusable = false
             setSingleLine()

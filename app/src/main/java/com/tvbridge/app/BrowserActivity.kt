@@ -351,7 +351,7 @@ class BrowserActivity : Activity() {
         }.apply {
             setSingleLine()
             hint = "网址或关键词 · ${BrowserNavigation.engines[stores.settings.engine()]}"
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, toolbarPx(BrowserChromeStyle.TEXT_SP.toInt()).toFloat())
+            NativeUi.textSize(this, 28f)
             minWidth = 0
             minimumWidth = 0
             setHorizontallyScrolling(true)

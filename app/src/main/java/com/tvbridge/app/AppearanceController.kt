@@ -209,7 +209,7 @@ private class HomeColumnWheel(context: Context, current: Int) : SeekBar(context)
         val end = start + (values.last - values.first) * step
         val x = start + (columns - values.first) * step
         val y = height * .31f
-        val r = 11f * scale
+        val r = 9f * scale
         pen.style = Paint.Style.FILL
         pen.color = highlightFill
         canvas.drawPath(roundedRectPath(start-r,y-r,end+r,y+r,r,highlightPath,highlightArc),pen)
@@ -219,7 +219,7 @@ private class HomeColumnWheel(context: Context, current: Int) : SeekBar(context)
         canvas.drawPath(roundedRectPath(start-r,y-r,end+r,y+r,r,highlightPath,highlightArc),pen)
         pen.style = Paint.Style.FILL
         pen.alpha = 255
-        pen.color = 0xfff5f1e8.toInt()
+        pen.color = 0x66f5f1e8.toInt()
         canvas.drawPath(roundedRectPath(start-r,y-r,x+r,y+r,r,highlightPath,highlightArc),pen)
         val ball = 22f * scale
         pen.shader = android.graphics.RadialGradient(x-ball*.28f,y-ball*.44f,ball*1.55f,
@@ -235,7 +235,7 @@ private class HomeColumnWheel(context: Context, current: Int) : SeekBar(context)
         pen.shader = null
         pen.style = Paint.Style.STROKE
         pen.strokeWidth = 2f * scale
-        pen.color = 0xddffffff.toInt()
+        pen.color = 0xffffffff.toInt()
         canvas.drawCircle(x,y,ball-scale,pen)
         pen.style = Paint.Style.FILL
 

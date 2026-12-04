@@ -12,6 +12,7 @@ import java.lang.ref.WeakReference
 object NativeUi {
     internal const val CONTROL_DETAIL="one.control.detail";internal const val QR_BOX="one.qr.box"
     private var controlOrigin=WeakReference<View>(null)
+    private var dialogRootFocus=WeakReference<View>(null)
     internal fun selectControl(view:View){
         controlOrigin.get()?.isSelected=false
         controlOrigin=WeakReference(view);view.isSelected=true
@@ -129,13 +130,11 @@ object NativeUi {
             try{GlassUi.invalidateScene();GlassUi.prepareScene(builder.context)}finally{if(qrWasVisible)qrBox!!.visibility=View.VISIBLE}
         }
         val value=builder.create()
-        value.setOnDismissListener{
-            dialogStack.removeAll{it.get()==null||it.get()===value||it.get()?.isShowing!=true}
-            if(dialogStack.isEmpty())restoreQrBox()
-            if(dialog.get()===value)dialog=WeakReference(dialogStack.lastOrNull()?.get())
-            if(dialogStack.isEmpty())controlOrigin.get()?.isSelected=false
-        }
         dialogStack.removeAll{it.get()?.isShowing!=true}
+        if(dialogStack.isEmpty()){
+            dialogRootFocus=WeakReference(GlassUi.activity(builder.context)?.currentFocus?.takeIf{it.isShown})
+        }
+        value.setOnDismissListener{handleExternalDismiss(value)}
         if(android.os.Build.VERSION.SDK_INT>=21)value.create()else {
             value.window?.let{it.attributes=it.attributes.apply{alpha=0f;windowAnimations=0}}
             value.show()
@@ -290,7 +289,11 @@ object NativeUi {
         value.show();dialog=WeakReference(value);dialogStack.add(WeakReference(value))
         return value
     }
-    fun registerDialog(value:android.app.Dialog){
+    fun registerDialog(value:android.app.Dialog,previousFocus:View?=null){
+        dialogStack.removeAll{it.get()?.isShowing!=true}
+        if(dialogStack.isEmpty()){
+            dialogRootFocus=WeakReference(previousFocus?:GlassUi.activity(value.context)?.currentFocus?.takeIf{it.isShown})
+        }
         dialog=WeakReference(value)
         dialogStack.add(WeakReference(value))
         value.setOnDismissListener{handleExternalDismiss(value)}
@@ -299,7 +302,12 @@ object NativeUi {
         dialogStack.removeAll{it.get()==null||it.get()===value||it.get()?.isShowing!=true}
         if(dialogStack.isEmpty())restoreQrBox()
         if(dialog.get()===value)dialog=WeakReference(dialogStack.lastOrNull()?.get())
-        if(dialogStack.isEmpty())controlOrigin.get()?.isSelected=false
+        if(dialogStack.isEmpty()){
+            controlOrigin.get()?.isSelected=false
+            val focus=dialogRootFocus.get()
+            dialogRootFocus=WeakReference(null)
+            focus?.takeIf{it.isAttachedToWindow&&it.isShown}?.let{view->view.post{view.requestFocus()}}
+        }
     }
     fun registerQrBox(qrBox:android.view.View){
         if(dialogStack.mapNotNull{it.get()}.any{it.isShowing})hideQrBox(qrBox)

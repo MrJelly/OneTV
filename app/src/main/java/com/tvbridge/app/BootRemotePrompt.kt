@@ -123,14 +123,14 @@ internal class BootRemotePrompt(
             isFocusable=false;isClickable=true
             background=GlassUi.homeGlass(this,24f)
         }
+        val size=qrSize(menu)
         image=ImageView(activity).apply{
             tag="boot-remote-qr";contentDescription="手机扫码连接 One"
             scaleType=ImageView.ScaleType.FIT_CENTER
-            setPadding(dp(1),dp(1),dp(1),dp(1))
-            background=GradientDrawable().apply{setColor(Color.WHITE);cornerRadius=dp(8).toFloat()}
+            background=GradientDrawable().apply{setColor(Color.WHITE);cornerRadius=size*0.08f}
             setImageBitmap(bitmap)
         }
-        panel.addView(image,LinearLayout.LayoutParams(qrSize(menu),qrSize(menu)))
+        panel.addView(image,LinearLayout.LayoutParams(size,size))
         val words=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_VERTICAL}
         val header=LinearLayout(activity).apply{gravity=Gravity.CENTER_VERTICAL}
         header.addView(label("找不到遥控器？",28f).apply{setTypeface(null,Typeface.BOLD)},LinearLayout.LayoutParams(0,-2,1f))

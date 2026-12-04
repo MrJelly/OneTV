@@ -17,7 +17,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 internal object BrowserChromeStyle {
-    const val TEXT_SP = 13f
     const val RADIUS_DP = 18f
     fun background(view: View) = GlassUi.surface(view, RADIUS_DP, video = true, dark = true, faint = true, brighterVideo = true)
 }
@@ -200,7 +199,7 @@ internal object BrowserDropdown {
                     text = row.label
                     NativeUi.styleDialogAction(this, video = true, dark = true)
                     background = GlassUi.settingsRow(this, video = true, dark = true, heightPx = dp(40), brighterVideo = true)
-                    textSize = BrowserChromeStyle.TEXT_SP
+                    NativeUi.textSize(this, 28f)
                     includeFontPadding = false
                     minWidth = dp(120)
                     gravity = Gravity.CENTER
@@ -254,7 +253,8 @@ internal object BrowserDropdown {
         dot.isClickable = false
         dot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         shell.addView(dot, android.widget.FrameLayout.LayoutParams(dotSizePx, dotSizePx))
-        val popup = PopupWindow(shell, dp(widthDp.coerceAtLeast(176)).coerceAtMost(activity.resources.displayMetrics.widthPixels - dp(24)), ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        val popupWidth = dp(widthDp.coerceAtLeast(176)).coerceAtMost(activity.resources.displayMetrics.widthPixels - dp(24))
+        val popup = PopupWindow(shell, popupWidth, ViewGroup.LayoutParams.WRAP_CONTENT, true)
         popup.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         popup.isOutsideTouchable = outsideTouchable
         popup.setOnDismissListener {
@@ -283,9 +283,9 @@ internal object BrowserDropdown {
         outsideAt = 0L
         if (showAbove) {
             val totalH = panel.tag as Int
-            popup.showAsDropDown(anchor, 0, -(totalH + anchor.height + dp(4)))
+            popup.showAsDropDown(anchor, anchor.width - popupWidth, -(totalH + anchor.height + dp(4)))
         } else {
-            popup.showAsDropDown(anchor, 0, dp(4))
+            popup.showAsDropDown(anchor, anchor.width - popupWidth, dp(4))
         }
         visibilityListener?.invoke(true)
         shell.post { applyDot() }
@@ -309,7 +309,7 @@ internal object BrowserDropdown {
         val label = TextView(activity).apply {
             text = row.label
             setTextColor(if (row.footer) 0xccffffff.toInt() else Color.WHITE)
-            textSize = BrowserChromeStyle.TEXT_SP
+            NativeUi.textSize(this, 28f)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             if (row.footer) gravity = Gravity.CENTER
@@ -318,7 +318,7 @@ internal object BrowserDropdown {
         if (row.value != null) line.addView(TextView(activity).apply {
             text = row.value
             setTextColor(0xccffffff.toInt())
-            textSize = BrowserChromeStyle.TEXT_SP
+            NativeUi.textSize(this, 28f)
         }, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(8), 0, 0, 0) })
         if (row.checked) line.addView(ImageView(activity).apply {
             setImageDrawable(AppIcons.Vector("check") { Color.WHITE })
@@ -329,7 +329,7 @@ internal object BrowserDropdown {
             line.addView(TextView(activity).apply {
                 text = row.actionLabel
                 setTextColor(0xccffffff.toInt())
-                textSize = 17f
+                NativeUi.textSize(this, 28f)
                 gravity = Gravity.CENTER
                 isFocusable = true
                 setPadding(dp(12), 0, dp(8), 0)

@@ -210,8 +210,12 @@ class MainActivity:Activity() {
         header.addView(shortcuts,LinearLayout.LayoutParams(shortcutWidth,dp(40)))
         val columns=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
         page.addView(columns,LinearLayout.LayoutParams(-1,0,1f).apply{topMargin=dp(24)})
-        val scroll=ScrollView(this).apply{isVerticalScrollBarEnabled=false;isFillViewport=true}
-        columns.addView(scroll,LinearLayout.LayoutParams(0,-1,1f))
+        val body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(22),dp(20),dp(22),dp(20));background=GlassUi.surface(this,GlassUi.PANEL_RADIUS)}
+        columns.addView(body,LinearLayout.LayoutParams(0,-1,1f))
+        val scroll=ScrollView(this).apply{isVerticalScrollBarEnabled=false;isFillViewport=true;isFocusable=false;isFocusableInTouchMode=false}
+        body.addView(scroll,LinearLayout.LayoutParams(-1,-1))
+        val rows=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        scroll.addView(rows,FrameLayout.LayoutParams(-1,-2))
         val detail=FrameLayout(this).apply{tag=NativeUi.CONTROL_DETAIL}
         columns.addView(detail,LinearLayout.LayoutParams(0,-1,1f).apply{leftMargin=dp(20)})
         val qrBox=connectionCard()
@@ -219,8 +223,6 @@ class MainActivity:Activity() {
         val refreshQr=qrBox.findViewWithTag<Button>("refresh-connection")
         NativeUi.registerQrBox(qrBox)
         detail.post{GlassUi.prepareDetailRegion(detail,qrBox)}
-        val body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(22),dp(20),dp(22),dp(20));background=GlassUi.surface(this,GlassUi.PANEL_RADIUS)}
-        scroll.addView(body,FrameLayout.LayoutParams(-1,-1))
         fun action(parent:LinearLayout,label:String,detail:String="",run:()->Unit):Button=button(parent,label,true,run).apply{
             setOnClickListener{settingsFocusLabel=label;NativeUi.selectControl(this);run()}
             layoutParams=LinearLayout.LayoutParams(-1,NativeUi.settingsRowHeight(this@MainActivity)).apply{bottomMargin=NativeUi.settingsRowGap(this@MainActivity)}
@@ -231,12 +233,12 @@ class MainActivity:Activity() {
             val v=SettingsSwitch(this).apply{text=label;isChecked=checked;NativeUi.textSize(this,30f);setTextColor(GlassUi.colors(this@MainActivity));setPadding(dp(16),0,dp(16),0);background=GlassUi.surface(this,20f,faint=true,plain=true);if(Build.VERSION.SDK_INT>=21){backgroundTintList=null;stateListAnimator=null};if(Build.VERSION.SDK_INT>=26)defaultFocusHighlightEnabled=false;setOnCheckedChangeListener{_,on->change(on)};NativeUi.touchClicks(this)}
             parent.addView(v,LinearLayout.LayoutParams(-1,NativeUi.settingsRowHeight(this@MainActivity)).apply{bottomMargin=NativeUi.settingsRowGap(this@MainActivity)})
         }
-        val desktop=action(body,"桌面应用",desktopLabel()){DesktopTakeover.settings(this){desktopConnectionChanged()}}
-        action(body,"桌面背景",HomeAppearance.label(this)){appearanceUi.wallpaper()}
-        action(body,"每行应用数","${HomeAppearance.homeColumns(this)} 个"){appearanceUi.homeColumns()}
+        val desktop=action(rows,"桌面应用",desktopLabel()){DesktopTakeover.settings(this){desktopConnectionChanged()}}
+        action(rows,"桌面背景",HomeAppearance.label(this)){appearanceUi.wallpaper()}
+        action(rows,"每行应用数","${HomeAppearance.homeColumns(this)} 个"){appearanceUi.homeColumns()}
         val apps=LauncherApps(this)
         val hiddenApps=apps.hiddenIds().mapNotNull{id->apps.appTitle(id)?.let{id to it}}
-        if(hiddenApps.isNotEmpty())action(body,"恢复隐藏应用"){
+        if(hiddenApps.isNotEmpty())action(rows,"恢复隐藏应用"){
             val grid=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
             val scroll=ScrollView(this).apply{isVerticalScrollBarEnabled=false;addView(grid)}
             val remaining=hiddenApps.toMutableList()
@@ -273,33 +275,35 @@ class MainActivity:Activity() {
                 if(screen=="settings"&&remaining.size!=hiddenApps.size)showAppSettings()
             }
         }
-        toggle(body,"按键音",UiSounds.enabled(this)){UiSounds.setEnabled(this,it)}
+        toggle(rows,"按键音",UiSounds.enabled(this)){UiSounds.setEnabled(this,it)}
         var cleanerButton:Button?=null
-        cleanerButton=action(body,"一键清理",SystemCleaner.summary(this)){
+        cleanerButton=action(rows,"一键清理",SystemCleaner.summary(this)){
             SystemCleaner.settings(this){
                 cleanerButton?.let{btn->btn.setCompoundDrawablesRelative(null,null,NativeUi.trailing(btn,SystemCleaner.summary(this),ink=true),null)}
             }
         }
-        action(body,"检查更新"){updates.check()}
-        val settingsRows=(0 until body.childCount).map{body.getChildAt(it)}
+        action(rows,"检查更新"){updates.check()}
+        val settingsRows=(0 until rows.childCount).map{rows.getChildAt(it)}
         refreshQr.id=View.generateViewId()
         settingsRows.forEach{if(it.id==View.NO_ID)it.id=View.generateViewId()}
-        settingsRows.forEachIndexed{index,row->
-            row.nextFocusRightId=refreshQr.id
-            row.nextFocusUpId=settingsRows.getOrNull(index-1)?.id?:header.getChildAt(0).id
-            row.nextFocusDownId=settingsRows.getOrNull(index+1)?.id?:row.id
-            row.setOnFocusChangeListener{_,focused->if(focused){refreshQr.nextFocusLeftId=row.id;settingsFocusLabel=(row as? TextView)?.text?.toString()}}
-        }
         for(index in 0 until shortcuts.childCount){
             val shortcut=shortcuts.getChildAt(index)
             if(shortcut.id==View.NO_ID)shortcut.id=View.generateViewId()
             shortcut.nextFocusDownId=refreshQr.id
         }
+        shortcuts.getChildAt(0).nextFocusLeftId=header.getChildAt(0).id
+        settingsRows.forEachIndexed{index,row->
+            row.nextFocusRightId=refreshQr.id
+            row.nextFocusUpId=settingsRows.getOrNull(index-1)?.id?:shortcuts.getChildAt(0).id
+            row.nextFocusDownId=settingsRows.getOrNull(index+1)?.id?:row.id
+            row.setOnFocusChangeListener{_,focused->if(focused){refreshQr.nextFocusLeftId=row.id;settingsFocusLabel=(row as? TextView)?.text?.toString()}}
+        }
         refreshQr.nextFocusUpId=shortcuts.getChildAt(0).id
         refreshQr.nextFocusDownId=refreshQr.id;refreshQr.nextFocusRightId=refreshQr.id
         header.getChildAt(0).nextFocusDownId=desktop.id
         desktopButton=desktop;desktopConnectionChanged()
-        (settingsRows.firstOrNull{(it as? TextView)?.text?.toString()==restoreFocus}?:desktop).requestFocus()
+        val focusTarget=settingsRows.firstOrNull{(it as? TextView)?.text?.toString()==restoreFocus}?:desktop
+        focusTarget.post{focusTarget.requestFocus()}
     }
     override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);if(BuildConfig.DEBUG&&intent.getBooleanExtra("preview_connection_hint",false)){showHome();handler.post{bootRemotePrompt.preview()};return};if(intent.getBooleanExtra("from_boot",false))BootReceiver.markArrived(this);if(intent.getBooleanExtra("pointer_setup",false)){intent.removeExtra("pointer_setup");requestGlobalPointer();return};if(::home.isInitialized){if(intent.getBooleanExtra("open_live",false))openSelectedLive()else if(intent.getBooleanExtra("show_home",false)||intent.hasCategory(Intent.CATEGORY_HOME)||(intent.action==null&&intent.component?.packageName==packageName)){showHome(resetHome=screen=="home"&&android.os.SystemClock.elapsedRealtime()-homeEnteredAt>800);scheduleBootApp()}else scheduleBootApp()}}
     private fun addresses(): List<String> = ConnectionState.addresses(
@@ -319,7 +323,7 @@ class MainActivity:Activity() {
         qrTitleRow.addView(TextView(this).apply{text=title;NativeUi.textSize(this,30f);setTypeface(null,android.graphics.Typeface.BOLD);setTextColor(GlassUi.ink(this@MainActivity))},LinearLayout.LayoutParams(-2,-2).apply{leftMargin=dp(5)})
         qrBox.addView(qrTitleRow,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(10)});controlQrDot=qrDot
         val qrSize=minOf(dp(160), (resources.displayMetrics.heightPixels*.36f).toInt()).coerceAtLeast(1)
-        val qrImage=ImageView(this).apply{setImageBitmap(home.qrBitmap());scaleType=ImageView.ScaleType.FIT_CENTER;background=GradientDrawable().apply{setColor(Color.WHITE);cornerRadius=dp(8).toFloat()}}
+        val qrImage=ImageView(this).apply{setImageBitmap(home.qrBitmap());scaleType=ImageView.ScaleType.FIT_CENTER;background=GradientDrawable().apply{setColor(Color.WHITE);cornerRadius=qrSize*0.08f}}
         qrBox.addView(qrImage,LinearLayout.LayoutParams(qrSize,qrSize));controlQr=qrImage
         val qrLabel=TextView(this).apply{text=home.connectionLineText();gravity=Gravity.CENTER;NativeUi.textSize(this,28f);setTextColor(GlassUi.ink(this@MainActivity));setPadding(0,dp(12),0,dp(12));maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
         qrBox.addView(qrLabel);controlQrLabel=qrLabel

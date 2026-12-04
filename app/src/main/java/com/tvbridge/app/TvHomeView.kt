@@ -176,7 +176,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val b = (railTopY() + tile.bottom + pad + (30f * scale).toInt()).toInt().coerceAtMost(height)
         if (r > l && b > t) invalidate(l, t, r, b)
     }
-    private fun applyRowAlphas(){val a=gridAlpha();val spot=focusedTile!=null&&moving==null;tiles.forEachIndexed{i,tile->val focusedDrag=touchDragging&&tile===focusedTile;val base=if(i<cols||focusedDrag)1f else a;val dim=if(spot&&tile!==focusedTile&&!focusedDrag)0.88f else 1f;tile.alpha=base*dim;if(!focusedDrag)tile.plateFrac=1f-liftFrac}}
+    private fun applyRowAlphas(){val a=gridAlpha();val spot=focusedTile!=null&&moving==null;tiles.forEachIndexed{i,tile->val focusedDrag=touchDragging&&tile===focusedTile;val base=if(i<cols||focusedDrag)1f else a;val dim=if(spot&&tile!==focusedTile&&!focusedDrag)0.88f else 1f;var alpha=base*dim;if(android.os.Build.VERSION.SDK_INT<21&&alpha==0f)alpha=0.01f;tile.alpha=alpha;if(!focusedDrag)tile.plateFrac=1f-liftFrac}}
     private fun animateScrollTo(target:Float){
         scrollTarget=target.coerceAtLeast(0f)
         if(!springPosted&&scrollY!=scrollTarget){springPosted=true;lastFrameNanos=0L;choreographer.postFrameCallback(springFrame)}
@@ -603,8 +603,9 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 layoutInDisplayCutoutMode=android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+        val previousFocus=rootView.findFocus()?.takeIf{it.isShown}
         dialog.show()
-        NativeUi.registerDialog(dialog)
+        NativeUi.registerDialog(dialog,previousFocus)
         dialog.window?.setLayout(-1,-1)
         first?.requestFocusFromTouch()
     }
@@ -839,6 +840,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         return Color.HSVToColor(ringHsv)
     }
     private fun drawFocusBackdrop(c: Canvas) {
+        if (android.os.Build.VERSION.SDK_INT < 21) return
         val ft = focusedTile ?: return
         if (moving != null) return
         val frac = ft.focusFraction.coerceIn(0f, 1.2f)

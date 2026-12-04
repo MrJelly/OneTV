@@ -212,7 +212,7 @@ object SystemCleaner {
 
         val statusView = TextView(activity).apply {
             NativeUi.textSize(this, 28f)
-            setTextColor(GlassUi.muted(activity))
+            setTextColor(GlassUi.ink(activity))
             setPadding(dp(4), 0, dp(4), dp(14))
         }
         body.addView(statusView, LinearLayout.LayoutParams(-1, -2))

@@ -1,7 +1,10 @@
 package com.tvbridge.app
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.view.View
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -26,8 +29,23 @@ class HomeConnection(private val button:View,private val invalidate:()->Unit){
                     val matrix=QRCodeWriter().encode(invite,BarcodeFormat.QR_CODE,1,1,mapOf(EncodeHintType.MARGIN to 2))
                     val moduleScale=(480/matrix.width).coerceAtLeast(1)
                     val size=matrix.width*moduleScale
-                    val pixels=IntArray(size*size){i->if(matrix[(i%size)/moduleScale,(i/size)/moduleScale])0xff191727.toInt()else Color.WHITE}
-                    Bitmap.createBitmap(pixels,size,size,Bitmap.Config.ARGB_8888)
+                    val bitmap=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888)
+                    val canvas=Canvas(bitmap)
+                    val radius=size*0.08f
+                    val bgPaint=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=Color.WHITE}
+                    canvas.drawRoundRect(RectF(0f,0f,size.toFloat(),size.toFloat()),radius,radius,bgPaint)
+                    val fgPaint=Paint().apply{color=0xff191727.toInt()}
+                    for(y in 0 until matrix.height){
+                        val top=(y*moduleScale).toFloat()
+                        val bottom=top+moduleScale
+                        for(x in 0 until matrix.width){
+                            if(matrix[x,y]){
+                                val left=(x*moduleScale).toFloat()
+                                canvas.drawRect(left,top,left+moduleScale,bottom,fgPaint)
+                            }
+                        }
+                    }
+                    bitmap
                 }catch(_:WriterException){null}
                 mainHandler.post{
                     if(payload==invite){qr=image;invalidate()}

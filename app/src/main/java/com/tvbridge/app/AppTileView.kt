@@ -224,12 +224,13 @@ class AppTileView(context:Context):View(context) {
                 glyphArt.setBounds((cx - size / 2).toInt(), (cy - size / 2).toInt(), (cx + size / 2).toInt(), (cy + size / 2).toInt())
                 glyphArt.draw(canvas)
             } else icon?.let {
+                val skipInnerClip = android.os.Build.VERSION.SDK_INT < 21
                 if (badgeIcon) {
                     val size = h * 0.62f
                     val cx = w / 2f
                     val cy = h * 0.50f
                     canvas.save()
-                    canvas.clipPath(badgeClipPath)
+                    if (!skipInnerClip) canvas.clipPath(badgeClipPath)
                     val iw = it.intrinsicWidth.coerceAtLeast(1)
                     val ih = it.intrinsicHeight.coerceAtLeast(1)
                     val s = maxOf(size / iw, size / ih)
@@ -243,7 +244,7 @@ class AppTileView(context:Context):View(context) {
                     val cx = w / 2f
                     val cy = h * 0.50f
                     canvas.save()
-                    canvas.clipPath(innerIconClipPath)
+                    if (!skipInnerClip) canvas.clipPath(innerIconClipPath)
                     it.setBounds((cx - size / 2).toInt(), (cy - size / 2).toInt(), (cx + size / 2).toInt(), (cy + size / 2).toInt())
                     it.draw(canvas)
                     canvas.restore()

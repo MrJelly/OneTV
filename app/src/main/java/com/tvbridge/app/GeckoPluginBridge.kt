@@ -95,6 +95,23 @@ object GeckoPluginBridge {
         }.getOrNull()
     }
 
+    fun installedApkSha256(context: Context): String? {
+        if (!isInstalled(context)) return null
+        return runCatching {
+            val pm = context.packageManager
+            val path = pm.getApplicationInfo(PLUGIN_PACKAGE, 0).sourceDir
+            val digest = MessageDigest.getInstance("SHA-256")
+            java.io.FileInputStream(java.io.File(path)).use { input ->
+                val buffer = ByteArray(8192)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    digest.update(buffer, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        }.getOrNull()
+    }
+
     fun displayVersion(version: String?): String {
         if (version.isNullOrBlank()) return "未知"
         return version

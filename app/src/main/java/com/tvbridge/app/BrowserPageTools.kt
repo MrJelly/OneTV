@@ -267,7 +267,9 @@ internal class BrowserPageTools(private val activity: Activity, private val host
             try {
                 val release = req.geckoPlugin() ?: error("尚未在 Releases 找到适配当前设备架构的插件包")
                 val installed = GeckoPluginBridge.installedVersion(activity)
-                val hasUpdate = installed == null || GithubUpdates.newer(release.version, installed)
+                val installedDigest = GeckoPluginBridge.installedApkSha256(activity)
+                val digestChanged = release.digest != null && installedDigest != null && !release.digest.equals(installedDigest, ignoreCase = true)
+                val hasUpdate = installed == null || GithubUpdates.newer(release.version, installed) || digestChanged
                 activity.runOnUiThread {
                     if (progressDialog.isShowing) progressDialog.dismiss()
                     if (req.cancelled() || activity.isFinishing) return@runOnUiThread
@@ -296,9 +298,9 @@ internal class BrowserPageTools(private val activity: Activity, private val host
     private fun startGeckoPluginDownload(prefetched: GithubUpdates.Release? = null) {
         val req = GithubUpdates.Request()
         val row = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-        val label = TextView(activity).apply { text = "正在连接，自动选择下载线路…"; gravity = Gravity.CENTER; NativeUi.textSize(this, 30f); setTextColor(GlassUi.colors(activity, true)) }
-        val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
-        row.addView(label); row.addView(bar, LinearLayout.LayoutParams(-1, (12 * NativeUi.scale(activity)).toInt().coerceAtLeast(4)))
+        val label = TextView(activity).apply { text = "正在连接，自动选择下载线路…"; gravity = Gravity.CENTER; NativeUi.textSize(this, 28f); setTextColor(GlassUi.colors(activity, true)) }
+        val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progressDrawable = WheelProgressDrawable(activity) }
+        row.addView(label); row.addView(bar, LinearLayout.LayoutParams(-1, (6 * NativeUi.scale(activity)).toInt().coerceAtLeast(4)))
         val progressDialog = showGeckoDialog(AlertDialog.Builder(activity).setTitle("正在下载增强引擎插件").setView(row).setOnCancelListener { req.cancel() }.setNegativeButton("取消") { _, _ -> req.cancel() })
         Thread({
             try {
