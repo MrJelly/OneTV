@@ -21,7 +21,7 @@
 
 支持 Android 4.4 及以上。32 位设备选 ARMv7，64 位设备选 ARM64，不确定时选通用包。桌面接管需在「设置 → 桌面应用」按设备提示授权。
 
-设备适配情况见 [机型兼容表](docs/devices/compatibility.md)，欢迎提交[机型适配反馈](https://github.com/MrJelly/OneTV/issues/new?template=device-report.yml)。
+详细安装、ADB 开启与桌面还原见 [安装、ADB 与还原指南](docs/devices/install.md)，设备适配见 [机型兼容表](docs/devices/compatibility.md)，欢迎提交[机型适配反馈](https://github.com/MrJelly/OneTV/issues/new?template=device-report.yml)。
 
 ## 构建与许可
 

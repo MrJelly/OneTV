@@ -156,29 +156,71 @@ class AdbRemote(context:Context){
         }catch(_:Exception){message="授权未完成，请检查系统遥控连接";false}
     }
     private fun cleanSetting(value:String)=value.trim().let{if(it.isEmpty()||it=="null")"none" else it}
+    private val bootBackupValue=Regex("^[A-Za-z0-9_./$]+$")
+
+    private fun localDesktopBackup(key:String):String? =
+        runCatching{android.provider.Settings.Global.getString(appContext.contentResolver,key)?.trim()?.takeUnless{it.isEmpty()||it=="null"}}.getOrNull()
+
+    private fun readDesktopBackup(key:String):String? {
+        val value=shell("settings get global $key",port(),false).trim()
+        check(value.isNotEmpty()){ "无法读取桌面配置备份" }
+        return value.takeUnless{it=="null"}
+    }
+
+    private fun saveDesktopBackup(key:String,value:String):Boolean {
+        val existing=readDesktopBackup(key)
+        if(existing!=null)return existing==value
+        shell("settings put global $key ${ShellArgument.quote(value)}",port(),false)
+        return readDesktopBackup(key)==value
+    }
+
+    private fun clearDesktopBackup(key:String):Boolean {
+        shell("settings delete global $key",port(),false)
+        return readDesktopBackup(key)==null
+    }
+
+    @Synchronized
     fun applyBootApp():Boolean {
         if(!ready)return false
         val own="${appContext.packageName}/.MainActivity"
         val current=cleanSetting(shell("settings get system boot_app_componentname",port(),false))
-        if(current==own)return true
+
         val tcl=shell("pm path com.tcl.ttvs",port(),false).contains("package:")
         if(!tcl&&current=="none")return false
         val mode=cleanSetting(shell("settings get system boot_app_mode",port(),false))
         val prefs=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE)
-        if(!prefs.contains("boot_app_previous"))prefs.edit().putString("boot_app_previous",current).putString("boot_mode_previous",mode).commit()
+        val backup=readDesktopBackup("onetv_boot_previous")?.split('|')
+        val previousApp=backup?.getOrNull(0)?:prefs.getString("boot_app_previous",null)?:current
+        val previousMode=backup?.getOrNull(1)?:prefs.getString("boot_mode_previous",null)?:mode
+        if(previousApp==own)return current==own
+        if(!bootBackupValue.matches(previousApp)||!bootBackupValue.matches(previousMode))return false
+        if(!saveDesktopBackup("onetv_boot_previous","$previousApp|$previousMode"))return false
+        if(!prefs.edit().putString("boot_app_previous",previousApp).putString("boot_mode_previous",previousMode).commit())return false
+        if(current==own)return true
         if(mode=="none")shell("settings put system boot_app_mode boot_launcher",port(),false)
         shell("settings put system boot_app_componentname ${ShellArgument.quote(own)}",port(),false)
         return cleanSetting(shell("settings get system boot_app_componentname",port(),false))==own
     }
-    fun bootAppPending():Boolean=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE).contains("boot_app_previous")
+    fun bootAppPending():Boolean=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE).contains("boot_app_previous")||
+        localDesktopBackup("onetv_boot_previous")!=null
+    fun vendorHomePending():Boolean=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE).contains("desktop_vt_previous")||
+        localDesktopBackup("onetv_vt_home_previous")!=null||localDesktopBackup("onetv_vt_boot_source_previous")!=null
+    @Synchronized
     fun restoreBootApp():Boolean {
-        val prefs=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE)
-        val app=prefs.getString("boot_app_previous",null)?:return true
+        if(!bootAppPending())return true
         if(!ready)return false
-        val mode=prefs.getString("boot_mode_previous","none").orEmpty()
-        val safe=Regex("^[A-Za-z0-9_./$]+$")
-        if((app!="none"&&!safe.matches(app))||(mode!="none"&&!safe.matches(mode)))return false
+        val prefs=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE)
         return try{
+            val backup=readDesktopBackup("onetv_boot_previous")?.split('|')
+            if(backup!=null&&backup.size!=2)return false
+            val app=backup?.get(0)?:prefs.getString("boot_app_previous",null)?:return true
+            val mode=backup?.get(1)?:prefs.getString("boot_mode_previous","none").orEmpty()
+            if(!bootBackupValue.matches(app)||!bootBackupValue.matches(mode)||app=="${appContext.packageName}/.MainActivity")return false
+            val current=cleanSetting(shell("settings get system boot_app_componentname",port(),false))
+            if(current!="${appContext.packageName}/.MainActivity"&&current!=app){
+                if(!clearDesktopBackup("onetv_boot_previous"))return false
+                return prefs.edit().remove("boot_app_previous").remove("boot_mode_previous").commit()
+            }
             if(app=="none")shell("settings delete system boot_app_componentname",port(),false)
             else shell("settings put system boot_app_componentname ${ShellArgument.quote(app)}",port(),false)
             if(mode=="none")shell("settings delete system boot_app_mode",port(),false)
@@ -186,11 +228,14 @@ class AdbRemote(context:Context){
             val nowApp=cleanSetting(shell("settings get system boot_app_componentname",port(),false))
             val nowMode=cleanSetting(shell("settings get system boot_app_mode",port(),false))
             if(nowApp!=app||nowMode!=mode)return false
-            prefs.edit().remove("boot_app_previous").remove("boot_mode_previous").apply();true
+            if(!clearDesktopBackup("onetv_boot_previous"))return false
+            prefs.edit().remove("boot_app_previous").remove("boot_mode_previous").commit()
         }catch(_:Exception){false}
     }
+    @Synchronized
     fun setDefaultHome(component:ComponentName):Boolean {
         if(!ready||android.os.Build.VERSION.SDK_INT<21)return false
+        if(component.packageName==appContext.packageName&&DesktopPolicy.keepStockHome(appContext))return false
         val id=component.flattenToString()
         if(!Regex("^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$").matches(id))return false
         return try{
@@ -199,16 +244,26 @@ class AdbRemote(context:Context){
             val packagePattern=Regex("^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+$")
             var vendorHome=false
             if(pkg==appContext.packageName&&DesktopPolicy.passKeys(appContext)){
-                val before=shell("getprop persist.vt.use_home_pkg",port(),false).trim()
-                if(packagePattern.matches(before)){
-                    val hadBackup=startup.contains("desktop_vt_previous")
-                    if(before!=pkg){
-                        if(!startup.contains("desktop_vt_previous"))startup.edit().putString("desktop_vt_previous",before).apply()
-                        shell("setprop persist.vt.use_home_pkg '$pkg'",port(),false)
-                    }
-                    vendorHome=shell("getprop persist.vt.use_home_pkg",port(),false).trim()==pkg
-                    if(!vendorHome&&!hadBackup)startup.edit().remove("desktop_vt_previous").apply()
-                }
+                vendorHome=runCatching{
+                    val before=shell("getprop persist.vt.use_home_pkg",port(),false).trim()
+                    val hasVidaaLauncher=DesktopPolicy.installed(appContext,"com.jamdeo.tv.vod")
+                    val originallyEmpty=before.isEmpty()&&hasVidaaLauncher
+                    if(packagePattern.matches(before)||originallyEmpty){
+                        val previous=readDesktopBackup("onetv_vt_home_previous")
+                            ?:startup.getString("desktop_vt_previous",null)
+                            ?:if(originallyEmpty)"-" else before.takeUnless{it==pkg}
+                        if(previous!=null&&previous!=pkg&&(previous=="-"||packagePattern.matches(previous))&&
+                            saveDesktopBackup("onetv_vt_home_previous",previous)&&
+                            startup.edit().putString("desktop_vt_previous",previous).commit()&&before!=pkg){
+                            shell("setprop persist.vt.use_home_pkg ${ShellArgument.quote(pkg)}",port(),false)
+                        }
+                        val homeApplied=shell("getprop persist.vt.use_home_pkg",port(),false).trim()==pkg
+                        if(homeApplied&&android.os.Build.VERSION.SDK_INT>=30&&hasVidaaLauncher){
+                            runCatching{applyVidaaBootSource(pkg)}.onFailure{android.util.Log.w("OneDesktop","VIDAA boot source was not configured",it)}
+                        }
+                        homeApplied
+                    }else false
+                }.getOrDefault(false)
             }else if(pkg!=appContext.packageName){
                 restoreVendorHomePkg()
             }
@@ -219,20 +274,40 @@ class AdbRemote(context:Context){
             vendorHome||result.lineSequence().mapNotNull{ComponentName.unflattenFromString(it.trim())}.lastOrNull()?.packageName==component.packageName
         }catch(_:Exception){false}
     }
-    fun restoreVendorHomePkg():Boolean {
-        val startup=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE)
-        val previous=startup.getString("desktop_vt_previous",null)?:return true
-        val packagePattern=Regex("^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+$")
-        if(!packagePattern.matches(previous)){
-            startup.edit().remove("desktop_vt_previous").apply()
-            return true
+    private fun applyVidaaBootSource(packageName:String) {
+        if(shell("getprop persist.sys.boot.source_pkg",port(),false).trim().isNotEmpty())return
+        if(saveDesktopBackup("onetv_vt_boot_source_previous","-")){
+            shell("setprop persist.sys.boot.source_pkg ${ShellArgument.quote(packageName)}",port(),false)
+            check(shell("getprop persist.sys.boot.source_pkg",port(),false).trim()==packageName)
         }
+    }
+
+    private fun restoreVidaaProperty(property:String,key:String,previous:String):Boolean {
+        val original=if(previous=="-")"" else previous
+        if(shell("getprop $property",port(),false).trim()==appContext.packageName){
+            shell("setprop $property ${ShellArgument.quote(original)}",port(),false)
+            if(shell("getprop $property",port(),false).trim()!=original)return false
+        }
+        return clearDesktopBackup(key)
+    }
+
+    @Synchronized
+    fun restoreVendorHomePkg():Boolean {
+        if(!vendorHomePending())return true
+        if(!ready)return false
+        val startup=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE)
         return try{
-            val current=shell("getprop persist.vt.use_home_pkg",port(),false).trim()
-            if(current==appContext.packageName)shell("setprop persist.vt.use_home_pkg '$previous'",port(),false)
-            val restored=shell("getprop persist.vt.use_home_pkg",port(),false).trim()!=appContext.packageName
-            if(restored)startup.edit().remove("desktop_vt_previous").apply()
-            restored
+            val sourceRestored=runCatching{
+                val source=readDesktopBackup("onetv_vt_boot_source_previous")
+                source==null||source=="-"&&restoreVidaaProperty("persist.sys.boot.source_pkg","onetv_vt_boot_source_previous",source)
+            }.getOrDefault(false)
+            val previous=readDesktopBackup("onetv_vt_home_previous")
+                ?:startup.getString("desktop_vt_previous",null)?:return sourceRestored
+            val packagePattern=Regex("^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+$")
+            val own=appContext.packageName
+            if((previous!="-"&&!packagePattern.matches(previous))||previous==own)return false
+            if(!restoreVidaaProperty("persist.vt.use_home_pkg","onetv_vt_home_previous",previous))return false
+            startup.edit().remove("desktop_vt_previous").commit()&&sourceRestored
         }catch(_:Exception){false}
     }
     fun cleanSystem(killBackground:Boolean,trimCaches:Boolean):Boolean {

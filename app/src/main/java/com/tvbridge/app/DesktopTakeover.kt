@@ -291,6 +291,21 @@ object DesktopTakeover {
     private val delays=longArrayOf(4000,12000,25000)
     private fun prefs(context:Context)=context.getSharedPreferences("startup",0)
     fun wanted(context:Context)=unlocked(context)&&prefs(context).let{it.getBoolean("boot",true)&&it.getBoolean("desktop_guard",false)}
+    @android.annotation.TargetApi(Build.VERSION_CODES.N)
+    private fun lockedBootPrefs(context:Context)=context.createDeviceProtectedStorageContext().getSharedPreferences("desktop_direct_boot",0)
+    fun syncLockedBootFallback(context:Context){
+        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.N&&DesktopPolicy.xgimiLockedBootFallback()&&unlocked(context)){
+            lockedBootPrefs(context).edit().putBoolean("enabled",wanted(context)).apply()
+        }
+    }
+    fun lockedBootFallbackEnabled(context:Context)=Build.VERSION.SDK_INT>=Build.VERSION_CODES.N&&DesktopPolicy.xgimiLockedBootFallback()&&lockedBootPrefs(context).getBoolean("enabled",false)
+    fun claimLockedBootFallback(context:Context):Boolean {
+        if(Build.VERSION.SDK_INT<Build.VERSION_CODES.N)return false
+        val boot=Settings.Global.getInt(context.contentResolver,Settings.Global.BOOT_COUNT,-1)
+        val state=lockedBootPrefs(context)
+        if(boot>=0&&state.getInt("attempted_boot",-1)==boot)return false
+        return boot<0||state.edit().putInt("attempted_boot",boot).commit()
+    }
     fun enabled(context:Context):Boolean {
         val component=ComponentName(context,DesktopGuardService::class.java)
         return Settings.Secure.getString(context.contentResolver,Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':').any{ComponentName.unflattenFromString(it)==component}
@@ -304,7 +319,7 @@ object DesktopTakeover {
         return found
     }
     private fun restoreHomeEntry(context:Context){
-        if(DesktopPolicy.stockHomeMustRemainDefault(context)){
+        if(DesktopPolicy.keepStockHome(context)){
             if(DesktopPolicy.stockHomeBackgroundAllowed(context))homeEntry(context,false)
             return
         }
@@ -345,7 +360,7 @@ object DesktopTakeover {
     private fun enableHomeEntry(activity:Activity){
         val previous=defaultHome(activity)?.takeIf{it.packageName!=activity.packageName&&it.packageName!="android"&&!it.className.endsWith("FallbackHome")}?:originalHome(activity)
         if(previous!=null)prefs(activity).edit().putString("previous_home",previous.flattenToString()).apply()
-        homeEntry(activity,!DesktopPolicy.stockHomeMustRemainDefault(activity))
+        homeEntry(activity,!DesktopPolicy.keepStockHome(activity))
     }
 
     private fun handover(activity:Activity,done:()->Unit){
@@ -357,7 +372,7 @@ object DesktopTakeover {
                     (Build.VERSION.SDK_INT>=21&&!DesktopPolicy.usageAllowed(activity))||
                     (Build.VERSION.SDK_INT>=29&&!GlobalPointer.permitted(activity))||
                     !DesktopRecovery.listenerEnabled(activity)||!DesktopPolicy.stockHomeBackgroundAllowed(activity)
-                val needsHome=defaultHome(activity)?.packageName!=activity.packageName&&!DesktopPolicy.installed(activity,"com.mitv.tvhome")&&!DesktopPolicy.stockHomeMustRemainDefault(activity)
+                val needsHome=defaultHome(activity)?.packageName!=activity.packageName&&!DesktopPolicy.keepStockHome(activity)
                 val adbReady=runCatching{Hub.adb.ready||(Hub.adb.enabled()&&Hub.adb.restore())||((needsGrant||needsHome)&&Hub.adb.connect(Hub.adb.port()))}.getOrDefault(false)
                 val pending=prefs(activity)
                 if(adbReady&&pending.getBoolean("desktop_guard",false)){
@@ -400,6 +415,7 @@ object DesktopTakeover {
             if(!handoverRunning.get()){
                 enableHomeEntry(activity)
                 preferences.edit().putBoolean("boot",true).putBoolean("desktop_guard",true).apply()
+                syncLockedBootFallback(activity)
                 setupPending=true;setupStep=null;synchronized(setupSkipped){setupSkipped.clear()}
                 handover(activity){finishSetup(activity,::refresh)}
                 refresh()
@@ -440,7 +456,7 @@ object DesktopTakeover {
         }else if(DesktopPolicy.stockHomeMustRemainDefault(activity)&&!DesktopPolicy.stockHomeBackgroundAllowed(activity)&&"miui_background" !in skipped){
             val permission=Intent("miui.intent.action.APP_PERM_EDITOR").setPackage("com.miui.securitycenter").putExtra("extra_pkgname",activity.packageName)
             request("miui_background",permission,"请允许 One 在后台弹出界面，确保 HOME 可以返回 One")
-        }else if(!homeIsOne&&!DesktopPolicy.installed(activity,"com.mitv.tvhome")&&!DesktopPolicy.stockHomeMustRemainDefault(activity)&&"home" !in skipped){
+        }else if(!homeIsOne&&!DesktopPolicy.keepStockHome(activity)&&"home" !in skipped){
             val roleIntent=if(Build.VERSION.SDK_INT>=29)runCatching{
                 val roles=activity.getSystemService(android.app.role.RoleManager::class.java)
                 if(roles!=null&&roles.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME)&&!roles.isRoleHeld(android.app.role.RoleManager.ROLE_HOME))
@@ -465,7 +481,7 @@ object DesktopTakeover {
     private fun restore(activity:Activity,changed:()->Unit){
         reopenAdb(activity)
         val target=originalHome(activity)
-        if(prefs(activity).contains("desktop_vt_previous")){
+        if(Hub.adb.vendorHomePending()){
             NativeUi.notice(activity,"正在还原系统桌面配置")
             AppThreads.onIo{
                 val ready=runCatching{Hub.adb.ready||(Hub.adb.enabled()&&Hub.adb.restore())}.getOrDefault(false)
@@ -475,12 +491,13 @@ object DesktopTakeover {
                 }
                 activity.runOnUiThread{if(!activity.isFinishing&&!activity.isDestroyed){
                     if(!bootRestored)NativeUi.notice(activity,BOOT_APP_NOT_RESTORED)
-                    if(!prefs(activity).contains("desktop_vt_previous"))restore(activity,changed)
+                    if(!Hub.adb.vendorHomePending())restore(activity,changed)
                     else NativeUi.notice(activity,if(ready)"固件尚未完成还原，请重试"else "请恢复设备调试连接后再还原桌面")
                 }}
             };return
         }
         prefs(activity).edit().putBoolean("boot",false).putBoolean("desktop_guard",false).apply()
+        syncLockedBootFallback(activity)
         setupPending=false;setupStep=null;synchronized(setupSkipped){setupSkipped.clear()}
         watchAdb(activity)
         cancel(activity);DesktopGuardService.allowStockLauncher()
@@ -488,11 +505,13 @@ object DesktopTakeover {
         homeEntry(activity,false)
         AppThreads.onIo{
             val adbUp=runCatching{Hub.adb.ready||(Hub.adb.enabled()&&Hub.adb.restore())}.getOrDefault(false)
-            val bootRestored=!Hub.adb.bootAppPending()||(adbUp&&runCatching{Hub.adb.restoreBootApp()}.getOrDefault(false))
-            if(target!=null&&adbUp)Hub.adb.setDefaultHome(target)
+            val bootRestored=if(adbUp)runCatching{Hub.adb.restoreBootApp()}.getOrDefault(false) else !Hub.adb.bootAppPending()
+            val vendorRestored=if(adbUp)runCatching{Hub.adb.restoreVendorHomePkg()}.getOrDefault(false) else !Hub.adb.vendorHomePending()
+            if(target!=null&&adbUp&&vendorRestored)Hub.adb.setDefaultHome(target)
             activity.runOnUiThread{if(!activity.isFinishing&&!activity.isDestroyed){
                 changed()
                 if(!bootRestored)NativeUi.notice(activity,BOOT_APP_NOT_RESTORED)
+                if(!vendorRestored)NativeUi.notice(activity,"固件尚未完成还原，请重试")
                 if(defaultHome(activity)?.packageName==activity.packageName){
                     try{activity.startActivity(Intent(Settings.ACTION_HOME_SETTINGS));NativeUi.notice(activity,"请选择原来的桌面")}catch(_:RuntimeException){NativeUi.notice(activity,"已停止接管，请在系统设置选择原桌面")}
                 }else try{

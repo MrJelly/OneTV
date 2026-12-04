@@ -31,6 +31,7 @@ internal object DesktopPolicy {
     fun acceptsPriority(component:ComponentName,priority:Int)=priority>=0||component==ComponentName("com.keylab.speech.view.vidaa","com.ju.secondscreen.HomeActivity")
     fun installed(context:Context,pkg:String)=runCatching{context.packageManager.getApplicationInfo(pkg,0).enabled}.getOrDefault(false)
     fun stockHomeMustRemainDefault(context:Context)=installed(context,"com.miui.home")
+    fun keepStockHome(context:Context)=stockHomeMustRemainDefault(context)
     const val MIUI_BACKGROUND_START_OP=10021
     fun stockHomeBackgroundAllowed(context:Context):Boolean {
         if(!stockHomeMustRemainDefault(context))return true
@@ -41,6 +42,7 @@ internal object DesktopPolicy {
         }.getOrDefault(false)
     }
     fun passKeys(context:Context)=vidaa.any{installed(context,it)}
+    fun xgimiLockedBootFallback()=Build.VERSION.SDK_INT==28&&Build.DEVICE.equals("pig_chivalrous",true)
     fun volumeFilterUnsafe(context:Context)=installed(context,"com.tianci.system")||
         Build.MANUFACTURER.lowercase(java.util.Locale.US).let{it.contains("skyworth")||it.contains("coocaa")}
     fun xiaomiInput(context:Context)=installed(context,"com.mitv.tvhome")||installed(context,"com.xiaomi.mitv.settings")

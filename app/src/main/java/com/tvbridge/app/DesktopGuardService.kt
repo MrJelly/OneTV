@@ -133,11 +133,44 @@ class DesktopGuardService:AccessibilityService(){
         performGlobalAction(GLOBAL_ACTION_HOME)
     }
     private var unlockPending=false
+    private var lockedActivitySeen=false
+    private var lockedBootChecks=0
+    private var lockedBootAttempted=false
+    private var lockedBootCheckRunning=false
     private val unlockPoll=object:Runnable{
         override fun run(){
             if(!connected||!unlockPending)return
             if(DesktopTakeover.unlocked(this@DesktopGuardService))onUserUnlocked()
-            else ui.postDelayed(this,2000)
+            else {
+                checkLockedBoot()
+                ui.postDelayed(this,2000)
+            }
+        }
+    }
+    private fun lockedBootConditions()=unlockPending&&!lockedActivitySeen&&!lockedBootAttempted&&
+        SystemClock.elapsedRealtime()<600_000&&DesktopTakeover.screenReady(this)&&DesktopTakeover.lockedBootFallbackEnabled(this)
+
+    private fun checkLockedBoot(){
+        if(!lockedBootConditions()){lockedBootChecks=0;return}
+        if(lockedBootCheckRunning)return
+        lockedBootCheckRunning=true
+        AppThreads.onState{
+            val stopped=runCatching{
+                ProcessBuilder("/system/bin/getprop","init.svc.bootanim").start()
+                    .inputStream.bufferedReader().use{it.readLine()?.trim()}=="stopped"
+            }.getOrDefault(false)
+            ui.post{
+                lockedBootCheckRunning=false
+                if(instance!==this||DesktopTakeover.unlocked(this)||!lockedBootConditions()||!stopped){
+                    lockedBootChecks=0
+                    return@post
+                }
+                if(++lockedBootChecks<2)return@post
+                lockedBootAttempted=true
+                if(DesktopTakeover.claimLockedBootFallback(this))runCatching{
+                    startActivity(Intent(this,LockedBootActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
         }
     }
     private val activities=java.util.concurrent.ConcurrentHashMap<ComponentName,Boolean>()
@@ -189,6 +222,7 @@ class DesktopGuardService:AccessibilityService(){
     }
     private fun onUserUnlocked(){
         unlockPending=false
+        DesktopTakeover.syncLockedBootFallback(this)
         ui.removeCallbacks(unlockPoll)
         activities.clear()
         hasScanned=false
@@ -451,6 +485,7 @@ class DesktopGuardService:AccessibilityService(){
         DeviceProfile.ensure(this)
         val isUnlocked=DesktopTakeover.unlocked(this)
         if(isUnlocked){
+            DesktopTakeover.syncLockedBootFallback(this)
             restoreStockVisit()
             val selfUpdated=InstallHandoff.pendingAfterSelfUpdate(this)
             if(selfUpdated){
@@ -462,6 +497,8 @@ class DesktopGuardService:AccessibilityService(){
             }
         }else{
             unlockPending=true
+            lockedActivitySeen=false
+            lockedBootChecks=0
             ui.removeCallbacks(unlockPoll)
             ui.postDelayed(unlockPoll,2000)
         }
@@ -526,6 +563,12 @@ class DesktopGuardService:AccessibilityService(){
         val pkg=event.packageName?.toString()?:return;val cls=event.className?.toString()?:return
         sawWindow=true;deaf=false;windowCount++
         val component=ComponentName(pkg,if(cls.startsWith('.'))pkg+cls else cls)
+        if(unlockPending){
+            if(!DesktopPolicy.bootPlaceholder(pkg,cls)&&!DesktopPolicy.isHomeChooser(component)&&isActivity(component)){
+                lockedActivitySeen=true
+            }
+            return
+        }
         if(pkg==packageName){if(isActivity(component)){front=component;frontAt=SystemClock.elapsedRealtime()};return}
         if(DesktopTakeover.wanted(this)&&InstallHandoff.active(this)){
             if(isActivity(component)){front=component;frontAt=SystemClock.elapsedRealtime()}
