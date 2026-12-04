@@ -62,8 +62,8 @@ android {
         applicationId 'com.tvbridge.app'
         minSdk (modernArmv7Apk ? 21 : 19)
         targetSdk 35
-        versionCode 85
-        versionName '1.12'
+        versionCode 86
+        versionName '1.13'
 
         resConfigs "zh", "en"
         buildConfigField 'boolean', 'KITKAT_APK', kitkatApk.toString()

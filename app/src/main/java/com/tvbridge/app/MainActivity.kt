@@ -274,6 +274,12 @@ class MainActivity:Activity() {
             }
         }
         toggle(body,"按键音",UiSounds.enabled(this)){UiSounds.setEnabled(this,it)}
+        var cleanerButton:Button?=null
+        cleanerButton=action(body,"一键清理",SystemCleaner.summary(this)){
+            SystemCleaner.settings(this){
+                cleanerButton?.let{btn->btn.setCompoundDrawablesRelative(null,null,NativeUi.trailing(btn,SystemCleaner.summary(this),ink=true),null)}
+            }
+        }
         action(body,"检查更新"){updates.check()}
         val settingsRows=(0 until body.childCount).map{body.getChildAt(it)}
         refreshQr.id=View.generateViewId()

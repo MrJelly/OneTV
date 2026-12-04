@@ -498,10 +498,7 @@ class GeckoBrowserActivity : Activity() {
         updateBookmarkButton()
         recoveredSession = false
         failedSession = null
-        session?.let {
-            applyPageMode(it.settings, url)
-            it.loadUri(url)
-        }
+        session?.loadUri(url)
         setToolbarVisible(false)
     }
 
@@ -1415,17 +1412,6 @@ class GeckoBrowserActivity : Activity() {
         if (delayMs > 0L) root.postDelayed(kill, delayMs) else kill.run()
     }
 
-    private fun applyPageMode(settings: GeckoSessionSettings, url: String) {
-        val host = android.net.Uri.parse(url).host?.lowercase().orEmpty()
-        val tvPage = host == "yangshipin.cn" || host.endsWith(".yangshipin.cn")
-        settings.userAgentMode = if (desktopMode || tvPage) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
-            else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-        val desktopViewport = tvPage && Build.VERSION.SDK_INT >= 21 &&
-            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
-        settings.viewportMode = if (desktopViewport) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
-            else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
-    }
-
     private fun recoverSession(failed: GeckoSession) {
         if (failed !== session || isFinishing || exiting) return
         failedSession = failed
@@ -1447,8 +1433,11 @@ class GeckoBrowserActivity : Activity() {
         val settings = GeckoSessionSettings.Builder()
             .usePrivateMode(false)
             .useTrackingProtection(true)
+            .userAgentMode(
+                if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            )
             .build()
-        applyPageMode(settings, url)
         val next = GeckoSession(settings)
         next.permissionDelegate = object : GeckoSession.PermissionDelegate {
             override fun onContentPermissionRequest(

@@ -235,6 +235,15 @@ class AdbRemote(context:Context){
             restored
         }catch(_:Exception){false}
     }
+    fun cleanSystem(killBackground:Boolean,trimCaches:Boolean):Boolean {
+        if(!enabled())return false
+        if(!ready&&!restore())return false
+        return try{
+            if(killBackground)shell("am kill-all",port(),false,4000)
+            if(trimCaches)shell("pm trim-caches 9999999999",port(),false,8000)
+            ready=true;true
+        }catch(_:Exception){false}
+    }
     fun command(cmd:String):Boolean {
         if(!enabled())return false
         if(cmd=="liveOpen")return try{shell("am start -n com.tvbridge.app/.MainActivity --ez open_live true",port(),false);true}catch(_:Exception){ready=false;false}

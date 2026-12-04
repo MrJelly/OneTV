@@ -105,14 +105,14 @@ object NativeUi {
             NativeUi.touchClicks(this)
         }
     }
-    internal fun styleDialogAction(button:android.widget.Button,video:Boolean,dark:Boolean?=null){
+    internal fun styleDialogAction(button:android.widget.Button,video:Boolean,dark:Boolean?=null,detail:View?=null){
         val context=button.context
         fun dp(value:Int)=(value*2*scale(context)).toInt()
         button.isSoundEffectsEnabled=false;textSize(button,30f);button.isAllCaps=false;button.maxLines=1;button.ellipsize=android.text.TextUtils.TruncateAt.END
         button.minWidth=0;button.minimumWidth=0;button.minHeight=0;button.minimumHeight=0
         if(android.os.Build.VERSION.SDK_INT>=21){button.backgroundTintList=null;button.stateListAnimator=null;button.elevation=0f}
         button.setPadding(dp(8),0,dp(8),0)
-        button.background=GlassUi.surface(button,18f,null,video=video,dark=dark,faint=true,scene=!video)
+        button.background=GlassUi.surface(button,18f,null,video=video,dark=dark,faint=true,scene=!video&&detail==null,detail=detail)
         button.setTextColor(GlassUi.colors(context,dark?:HomeAppearance.dark(context)))
         button.setTypeface(null,android.graphics.Typeface.NORMAL)
     }
@@ -200,7 +200,7 @@ object NativeUi {
         }
         if(buttons.isNotEmpty()){
             val row=android.widget.LinearLayout(context).apply{gravity=android.view.Gravity.CENTER;orientation=android.widget.LinearLayout.HORIZONTAL}
-            buttons.forEach{(_,button)->detach(button);styleDialogAction(button,video,dark)}
+            buttons.forEach{(_,button)->detach(button);styleDialogAction(button,video,dark,detail)}
             val maxButtonWidth=buttons.maxOf{(_,button)->(button.paint.measureText(button.text.toString())+dp(16)).toInt()}.coerceIn(dp(80),dp(200))
             var totalWidth=0
             buttons.forEach{(_,button)->
