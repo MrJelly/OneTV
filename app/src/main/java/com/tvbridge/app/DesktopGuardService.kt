@@ -321,7 +321,7 @@ class DesktopGuardService:AccessibilityService(){
         val sp=if(DesktopTakeover.unlocked(this))runCatching{getSharedPreferences("startup",0)}.getOrNull() else null
         val wasOff=screenOff||sp?.getBoolean("screen_off_seen",false)==true
         screenOff=false
-        if(wasOff){sp?.edit()?.putBoolean("screen_off_seen",false)?.apply();BootOpen.armWake(this);AppThreads.main.post{Hub.activity?.onBootSignal()}}
+        if(wasOff&&sp!=null){sp.edit().putBoolean("screen_off_seen",false).apply();BootOpen.armWake(this);AppThreads.main.post{Hub.activity?.onBootSignal()}}
         lastScreenOn=SystemClock.elapsedRealtime()
         refresh(force=true)
         configureKeys()

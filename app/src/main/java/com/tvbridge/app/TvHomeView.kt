@@ -1045,6 +1045,13 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val key = "${nowMs / 60000}:${zone.id}"
         if (cachedClockKey == key) return
         cachedClockKey = key
+        if (nowMs < 1_577_836_800_000L) {
+            cachedTimeText = ""
+            cachedDateText = ""
+            cachedLunarDate = ""
+            calendarDay = Long.MIN_VALUE
+            return
+        }
         timeFormat.timeZone = zone
         dateFormat.timeZone = zone
         val date = java.util.Date(nowMs)

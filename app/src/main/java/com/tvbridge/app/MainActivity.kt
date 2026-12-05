@@ -27,6 +27,11 @@ class MainActivity:Activity() {
     private var catalogReceiverRegistered=false
     private var hasResumed=false
     private val catalogReceiver=object:BroadcastReceiver(){override fun onReceive(context:Context,intent:Intent){LauncherApps.invalidate(context);if(::home.isInitialized)home.refreshApps()}}
+    private val clockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (::home.isInitialized) home.invalidate()
+        }
+    }
     private val appearanceUi by lazy{AppearanceController(this,{keep->appearanceUpdated(keep)})}
     private val overlayRequest=41
     private val gestureRequest=42
@@ -69,7 +74,11 @@ class MainActivity:Activity() {
         if(Build.VERSION.SDK_INT>=33)registerReceiver(catalogReceiver,packages,Context.RECEIVER_NOT_EXPORTED)else registerReceiver(catalogReceiver,packages);catalogReceiverRegistered=true
         val storageApps=IntentFilter(Intent.ACTION_EXTERNAL_APPLICATIONS_AVAILABLE).apply{addAction(Intent.ACTION_EXTERNAL_APPLICATIONS_UNAVAILABLE)}
         androidx.core.content.ContextCompat.registerReceiver(this,catalogReceiver,storageApps,androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
-        home=TvHomeView(this,{openTelevision()},{showFiles()},{showAppSettings()},{Hub.server?.refreshInvite();updateHome()},{BootOpen.noteOpened(this,"module:browser");startActivity(Intent(this,BrowserActivity::class.java))}).apply{drawsBackdrop=false}
+        val clockChanges = IntentFilter(Intent.ACTION_TIME_CHANGED).apply {
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        androidx.core.content.ContextCompat.registerReceiver(this, clockReceiver, clockChanges, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        home=TvHomeView(this,{openTelevision()},{showFiles()},{showAppSettings()},{Hub.server?.refreshInvite();updateHome()},{BootOpen.done(this);startActivity(Intent(this,BrowserActivity::class.java))}).apply{drawsBackdrop=false}
         root.addView(home,FrameLayout.LayoutParams(-1,-1));updateHome();home.focusFirst()
         root.post{
             Hub.activity=this;Hub.start(this){if(!isDestroyed)updateHome()}
@@ -93,51 +102,68 @@ class MainActivity:Activity() {
     private var startupDialog:AlertDialog?=null
     private var bootLookupPending=false
     private var bootStability:Runnable?=null
-    private var bootSecondsLeft=3
-    private var bootDialogGoneAt=0L
     private var homeReturnKey:String?=null
     private var homeEnteredAt=0L
-    internal fun onBootSignal(){if(visible&&screen=="home")scheduleBootApp(fromSignal=true)}
-    private fun scheduleBootApp(fromSignal:Boolean=false){
-        if(startupDialog?.isShowing==true||bootLookupPending)return
+    internal fun onBootSignal(){scheduleBootApp()}
+
+    private fun canOpenBootTarget(apps:LauncherApps,target:String,ticket:Long):Boolean =
+        !isFinishing&&!isDestroyed&&visible&&screen=="home"&&apps.bootApp()==target&&BootOpen.ticket(this)==ticket
+
+    private fun scheduleBootApp(){
+        if(!visible||screen!="home"||startupDialog?.isShowing==true||bootLookupPending||bootStability!=null)return
         val apps=LauncherApps(this)
         val target=apps.bootApp()?:return
-        val reopen=intent.getBooleanExtra("reopen_boot",false)&&!fromSignal&&target=="module:live"
-        if(!reopen){
-            if(!BootOpen.pending(this))return
-            val goneAt=bootDialogGoneAt
-            if(goneAt>0L&&android.os.SystemClock.elapsedRealtime()-goneAt<5000L){handler.postDelayed({scheduleBootApp(fromSignal)},5000L-(android.os.SystemClock.elapsedRealtime()-goneAt));return}
-        }
-        if(!visible||screen!="home")return
-        bootStability?.let{handler.removeCallbacks(it)}
-        val pump=Runnable{
-            bootStability=null
-            if(isFinishing||isDestroyed||!visible||screen!="home")return@Runnable
-            if(!reopen&&!BootOpen.pending(this@MainActivity))return@Runnable
-            if(apps.bootApp()!=target)return@Runnable
+        val ticket=BootOpen.ticket(this)?:return
+        queueBootWork(1200L){
+            if(!canOpenBootTarget(apps,target,ticket))return@queueBootWork
             bootLookupPending=true
-            AppThreads.onIo(onRejected={bootLookupPending=false;handler.postDelayed({scheduleBootApp(fromSignal)},2000)}){
-                val title=runCatching{apps.appTitle(target)}.getOrNull()
+            AppThreads.onIo(onRejected={
+                bootLookupPending=false
+                if(BootOpen.attempt(this,ticket))scheduleBootApp()
+            }){
+                val title=runCatching{apps.bootTargetTitle(target)}.getOrNull()
                 handler.post{
                     bootLookupPending=false
-                    if(title!=null&&!isFinishing&&!isDestroyed&&visible&&screen=="home"&&apps.bootApp()==target){
-                        showBootCountdown(apps,target,title,reopen)
+                    if(canOpenBootTarget(apps,target,ticket)){
+                        if(title!=null)showBootCountdown(apps,target,title,ticket)
+                        else if(BootOpen.attempt(this,ticket))scheduleBootApp()
                     }
                 }
             }
         }
-        bootStability=pump
-        handler.postDelayed(pump,1200)
     }
-    private fun showBootCountdown(apps:LauncherApps,target:String,title:String,reopen:Boolean){
-        if(screen=="live"&&target=="module:live")return
-        if(startupDialog?.isShowing==true)return
-        var seconds=bootSecondsLeft
+
+    private fun queueBootWork(delay:Long,action:()->Unit){
+        if(bootStability!=null)return
+        val task=Runnable{bootStability=null;action()}
+        bootStability=task
+        handler.postDelayed(task,delay)
+    }
+
+    private fun launchBootTarget(apps:LauncherApps,target:String,ticket:Long){
+        if(!canOpenBootTarget(apps,target,ticket)||!BootOpen.attempt(this,ticket))return
+        val opened=runCatching{
+            when(target){
+                "module:live"->{showLive();true}
+                "module:files"->{showFiles(manual=false);true}
+                "module:browser"->{startActivity(Intent(this,BrowserActivity::class.java));true}
+                else->apps.launchBootTarget(target)
+            }
+        }.getOrDefault(false)
+        if(opened){
+            BootOpen.done(this)
+            DesktopRecovery.noteBootTargetOpened(this)
+        }else queueBootWork(2000L){launchBootTarget(apps,target,ticket)}
+    }
+
+    private fun showBootCountdown(apps:LauncherApps,target:String,title:String,ticket:Long){
+        if(startupDialog?.isShowing==true||!canOpenBootTarget(apps,target,ticket))return
+        var seconds=3
         val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         val notice=TextView(this).apply{gravity=Gravity.CENTER_VERTICAL;isSingleLine=true;NativeUi.textSize(this,30f);setTextColor(GlassUi.ink(this@MainActivity))}
         row.addView(notice,LinearLayout.LayoutParams(0,dp(32),1f))
         var countdown:AlertDialog?=null
-        val cancel=Button(this).apply{text="取消";isAllCaps=false;minWidth=0;minimumWidth=0;minHeight=0;minimumHeight=0;setPadding(0,0,0,0);NativeUi.textSize(this,28f);setTextColor(GlassUi.colors(this@MainActivity));if(Build.VERSION.SDK_INT>=21){backgroundTintList=null;stateListAnimator=null;elevation=0f};background=GlassUi.surface(this);setOnClickListener{BootOpen.done(this@MainActivity);bootSecondsLeft=3;countdown?.dismiss()};NativeUi.touchClicks(this)}
+        val cancel=Button(this).apply{text="取消";isAllCaps=false;minWidth=0;minimumWidth=0;minHeight=0;minimumHeight=0;setPadding(0,0,0,0);NativeUi.textSize(this,28f);setTextColor(GlassUi.colors(this@MainActivity));if(Build.VERSION.SDK_INT>=21){backgroundTintList=null;stateListAnimator=null;elevation=0f};background=GlassUi.surface(this);setOnClickListener{BootOpen.done(this@MainActivity);countdown?.dismiss()};NativeUi.touchClicks(this)}
         row.addView(cancel,LinearLayout.LayoutParams(dp(58),dp(32)).apply{leftMargin=dp(12)})
         fun update(){notice.text="${seconds} 秒后打开 $title"}
         update()
@@ -145,37 +171,16 @@ class MainActivity:Activity() {
         countdown=dialog;cancel.requestFocus()
         startupDialog=dialog
         val tick=object:Runnable{override fun run(){
-            if(!dialog.isShowing||isFinishing||isDestroyed)return
-            seconds--
-            bootSecondsLeft=seconds
-            if(seconds<=0){
+            if(!dialog.isShowing)return
+            if(!canOpenBootTarget(apps,target,ticket)){dialog.dismiss();return}
+            if(--seconds<=0){
                 dialog.dismiss()
-                BootOpen.done(this@MainActivity);bootSecondsLeft=3
-                val opened=when(target){
-                    "module:live"->{if(reopen)nudgeVolumeAfterReopen();openTelevision();true}
-                    "module:files"->{showFiles();true}
-                    "module:browser"->runCatching{startActivity(Intent(this@MainActivity,BrowserActivity::class.java))}.isSuccess
-                    else->apps.installed().firstOrNull{it.component.flattenToString()==target}?.let{apps.launch(it)}==true
-                }
-                if(opened)DesktopRecovery.noteBootTargetOpened(this@MainActivity)
+                launchBootTarget(apps,target,ticket)
             }else{update();handler.postDelayed(this,1000)}
         }}
-        dialog.setOnDismissListener{NativeUi.handleExternalDismiss(dialog);handler.removeCallbacks(tick);if(BootOpen.pending(this@MainActivity)){bootSecondsLeft=seconds;bootDialogGoneAt=android.os.SystemClock.elapsedRealtime()};if(startupDialog===dialog)startupDialog=null}
-        dialog.setOnCancelListener{BootOpen.done(this@MainActivity);bootSecondsLeft=3}
+        dialog.setOnDismissListener{NativeUi.handleExternalDismiss(dialog);handler.removeCallbacks(tick);if(startupDialog===dialog)startupDialog=null}
+        dialog.setOnCancelListener{BootOpen.done(this@MainActivity)}
         handler.postDelayed(tick,1000)
-    }
-    private fun nudgeVolumeAfterReopen(){
-        handler.postDelayed({
-            val am=getSystemService(Context.AUDIO_SERVICE) as? AudioManager?:return@postDelayed
-            runCatching{
-                if(Build.VERSION.SDK_INT>=23&&am.isStreamMute(AudioManager.STREAM_MUSIC))return@runCatching
-                val level=am.getStreamVolume(AudioManager.STREAM_MUSIC)
-                val other=if(level>0)level-1 else 1
-                if(other>am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))return@runCatching
-                am.setStreamVolume(AudioManager.STREAM_MUSIC,other,0)
-                am.setStreamVolume(AudioManager.STREAM_MUSIC,level,0)
-            }
-        },4000)
     }
     private fun dp(value:Int)=(value*2*NativeUi.scale(this)).toInt()
     private fun button(parent:LinearLayout,label:String,plain:Boolean=false,action:()->Unit):Button {
@@ -191,12 +196,13 @@ class MainActivity:Activity() {
     internal fun desktopConnectionChanged(){runOnUiThread{if(!isDestroyed)desktopButton?.let{val label=desktopLabel();it.setCompoundDrawablesRelative(null,null,NativeUi.trailing(it,label,ink=true),null);it.contentDescription="桌面应用，"+label}}}
     internal fun openSelectedLive(){showHome();openTelevision()}
     private fun openTelevision(){
-        BootOpen.noteOpened(this,"module:live")
+        BootOpen.done(this)
         startupDialog?.dismiss()
         showLive()
     }
     private var settingsFocusLabel: String? = null
     private fun showAppSettings(keepDialog:Boolean=false){
+        BootOpen.done(this);startupDialog?.dismiss()
         val restoreFocus = settingsFocusLabel.takeIf { screen == "settings" }
         showHome(keepDialog);homeReturnKey=home.focusedKey();screen="settings";home.visibility=View.GONE
         val page=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(48),dp(28),dp(48),dp(28))}
@@ -530,8 +536,8 @@ class MainActivity:Activity() {
         }else{showLive(false);livePanel?.play(LiveChannel("cast",file.name,"文件",listOf(android.net.Uri.fromFile(file).toString())),true)}
     }
     private fun installApk(file:File){apkInstaller.request(file)}
-    private fun showFiles(){
-        BootOpen.noteOpened(this,"module:files")
+    private fun showFiles(manual:Boolean=true){
+        if(manual)BootOpen.done(this)
         val receivedDir=File(filesDir,"received").apply{if(!isDirectory)mkdirs()}
         fun currentFiles()=receivedDir.listFiles{f->!f.name.endsWith(".part")}.orEmpty().sortedByDescending{it.lastModified()}
         var files=currentFiles()
@@ -609,6 +615,7 @@ class MainActivity:Activity() {
     private fun resumeTakeover(){DesktopTakeover.recover(this);DesktopTakeover.finishSetup(this){}}
     private fun resumeLiveEntry(){if(::home.isInitialized&&screen=="liveSetup"&&Hub.live.isLoaded&&Hub.live.resumeChannel()!=null){showLive(false);livePanel?.command("liveFull","")}}
     private fun resumeHomeFront(){DesktopRecovery.setHomeInFront(this,true);if(startupPrefs.getBoolean("boot",false)&&!BootReceiver.arrivedThisBoot(this))BootReceiver.markArrived(this);DesktopGuardService.onOneResumed();desktopConnectionChanged()}
+    override fun onUserLeaveHint(){super.onUserLeaveHint();BootOpen.done(this)}
     override fun onPause(){bootRemotePrompt.pause();screenSaver.pause();apkInstaller.onPause();bootStability?.let{handler.removeCallbacks(it)};bootStability=null;startupDialog?.dismiss();visible=false;DesktopRecovery.setHomeInFront(this,false);DesktopGuardService.onOnePaused();handler.removeCallbacks(ticker);livePanel?.pause();super.onPause()}
     private fun isInHome(view:View):Boolean{var current:View?=view;while(current!=null){if(current===home)return true;current=current.parent as? View};return false}
     override fun onWindowFocusChanged(hasFocus:Boolean){
@@ -619,5 +626,5 @@ class MainActivity:Activity() {
         }
     }
     override fun onStop(){livePanel?.releaseInBackground();super.onStop()}
-    override fun onDestroy(){bootRemotePrompt.pause();NativeUi.dismissDialogs(this);desktopButton=null;apkInstaller.destroy();updates.destroy();if(catalogReceiverRegistered){unregisterReceiver(catalogReceiver);catalogReceiverRegistered=false};handler.removeCallbacksAndMessages(null);livePanel?.stop();if(Hub.activity===this){Hub.activity=null;if(!RemoteHostService.running)Hub.stop()};super.onDestroy()}
+    override fun onDestroy(){bootRemotePrompt.pause();NativeUi.dismissDialogs(this);desktopButton=null;apkInstaller.destroy();updates.destroy();runCatching{unregisterReceiver(clockReceiver)};if(catalogReceiverRegistered){unregisterReceiver(catalogReceiver);catalogReceiverRegistered=false};handler.removeCallbacksAndMessages(null);livePanel?.stop();if(Hub.activity===this){Hub.activity=null;if(!RemoteHostService.running)Hub.stop()};super.onDestroy()}
 }

@@ -426,6 +426,23 @@ class LauncherApps(context:Context){
         ?:installed().firstOrNull{it.component.flattenToString()==id}?.label
         ?:if(id==STOCK_HOME_ID)stockHomeEntry()?.label else null)?.let{displayTitle(id,it)}
 
+    fun bootTargetTitle(id:String):String? {
+        AppModules.all.firstOrNull{it.id==id}?.let{return displayTitle(id,it.title)}
+        val component=ComponentName.unflattenFromString(id)?:return null
+        val title=runCatching{context.packageManager.getActivityInfo(component,0).loadLabel(context.packageManager).toString()}
+            .getOrDefault(component.packageName)
+        return displayTitle(id,title)
+    }
+
+    fun launchBootTarget(id:String):Boolean {
+        val component=ComponentName.unflattenFromString(id)?:return false
+        return runCatching{
+            context.startActivity(Intent(Intent.ACTION_MAIN).setComponent(component)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+            DesktopRecovery.noteLeftForApp()
+        }.isSuccess
+    }
+
     fun swap(first:String,second:String)=synchronized(orderLock){
         val ids=orderedIds().toMutableList()
         val from=ids.indexOf(first)
@@ -438,7 +455,7 @@ class LauncherApps(context:Context){
     fun launch(entry:Entry):Boolean {
         if(entry.component.packageName in setOf("com.android.settings","com.android.tv.settings","com.changhong.easysetting")){
             val intent=ChanghongSettings.intent(context)
-            if(intent!=null&&ChanghongSettings.open(context,intent))return true
+            if(intent!=null&&ChanghongSettings.open(context,intent)){BootOpen.done(context);return true}
         }
         fun direct()=try{context.startActivity(Intent(Intent.ACTION_MAIN).apply{if(entry.category.isNotEmpty())addCategory(entry.category)}.setComponent(entry.component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));true}catch(_:RuntimeException){false}
         val stock=DesktopTakeover.isStockHome(context,entry.component)||
@@ -447,7 +464,7 @@ class LauncherApps(context:Context){
         val opened=if(stock)DesktopGuardService.openStock(context,entry.component,::direct)else direct()
         if(opened&&!stock)DesktopRecovery.noteLeftForApp()
         if(!opened)DesktopGuardService.allowStockLauncher(false)
-        if(opened)BootOpen.noteOpened(context,entry.component.flattenToString())
+        if(opened)BootOpen.done(context)
         return opened
     }
 }

@@ -74,9 +74,7 @@ class AppTileView(context:Context):View(context) {
         AppIconGlass.observe(this)
         isFocusable = true
         isFocusableInTouchMode = true
-        if (android.os.Build.VERSION.SDK_INT < 21) {
-            setLayerType(LAYER_TYPE_SOFTWARE, null)
-        } else {
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
             stateListAnimator = null
             clipToOutline = true
             outlineProvider = object : android.view.ViewOutlineProvider() {

@@ -20,6 +20,7 @@ open class BootReceiver : BroadcastReceiver() {
         DeviceProfile.warm(app)
         if(!DesktopTakeover.unlocked(app)){DesktopTakeover.afterUnlock(app);return}
         val prefs=app.getSharedPreferences("startup",Context.MODE_PRIVATE)
+        if(intent.action==Intent.ACTION_BOOT_COMPLETED||intent.action==Intent.ACTION_USER_UNLOCKED||intent.action=="com.dangbei.action.BOOT_COMPLETED")BootOpen.armCold(app)
         val wake = intent.action == "com.dangbei.action.STR_BOOT_COMPLETED"
         if(wake){
             BootOpen.armWake(app)
@@ -76,7 +77,7 @@ open class BootReceiver : BroadcastReceiver() {
             val arrived=prefs.getLong("${prefix}_at",0);val now=System.currentTimeMillis()
             return arrived>0&&arrived in (now-SystemClock.elapsedRealtime())..now
         }
-        fun markArrived(context:Context){DesktopTakeover.cancel(context);context.getSharedPreferences("startup",Context.MODE_PRIVATE).edit().putString("boot_status","activity_arrived").putLong("boot_arrived_at",System.currentTimeMillis()).putInt("boot_arrived_count",bootCount(context)).putString("boot_arrived_id",DesktopRecovery.BOOT_ID).apply()}
+        fun markArrived(context:Context){BootOpen.armCold(context);DesktopTakeover.cancel(context);context.getSharedPreferences("startup",Context.MODE_PRIVATE).edit().putString("boot_status","activity_arrived").putLong("boot_arrived_at",System.currentTimeMillis()).putInt("boot_arrived_count",bootCount(context)).putString("boot_arrived_id",DesktopRecovery.BOOT_ID).apply()}
     }
 }
 
