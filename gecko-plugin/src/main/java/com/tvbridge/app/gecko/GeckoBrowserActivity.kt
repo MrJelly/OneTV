@@ -297,39 +297,8 @@ class GeckoBrowserActivity : Activity() {
         refreshTakeoverButton()
     }
 
-    @Suppress("DEPRECATION")
-    private fun restartIfApkUpdated(): Boolean {
-        val lastUpdate = runCatching {
-            packageManager.getPackageInfo(packageName, 0).lastUpdateTime
-        }.getOrNull() ?: return false
-        val prefs = getSharedPreferences("gecko_startup", Context.MODE_PRIVATE)
-        val stored = prefs.getLong("apk_last_update", 0L)
-        if (stored == 0L) {
-            prefs.edit().putLong("apk_last_update", lastUpdate).apply()
-            return false
-        }
-        if (stored == lastUpdate) return false
-        prefs.edit().putLong("apk_last_update", lastUpdate).apply()
-        val relaunch = Intent(this, GeckoBrowserActivity::class.java).apply {
-            putExtras(intent)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        }
-        val flags = if (Build.VERSION.SDK_INT >= 23) {
-            android.app.PendingIntent.FLAG_CANCEL_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-        } else {
-            android.app.PendingIntent.FLAG_CANCEL_CURRENT
-        }
-        val pending = android.app.PendingIntent.getActivity(this, 0, relaunch, flags)
-        val alarm = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
-        alarm.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 300, pending)
-        finish()
-        android.os.Process.killProcess(android.os.Process.myPid())
-        return true
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (restartIfApkUpdated()) return
         applyImmersiveUi()
         updateLaunchOptions(intent)
         desktopMode = savedInstanceState?.getBoolean(EXTRA_DESKTOP, desktopMode) ?: desktopMode
@@ -338,9 +307,10 @@ class GeckoBrowserActivity : Activity() {
         root.addView(geckoView, FrameLayout.LayoutParams(-1, -1))
         loadingView = android.widget.TextView(this).apply {
             text = "正在启动浏览器…"
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * uiScale())
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
+            setBackgroundColor(Color.BLACK)
         }
         root.addView(loadingView, FrameLayout.LayoutParams(-1, -1))
 
@@ -354,7 +324,10 @@ class GeckoBrowserActivity : Activity() {
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
-        openSession(savedInstanceState?.getString(EXTRA_URL) ?: intent.getStringExtra(EXTRA_URL).orEmpty())
+        val initialUrl = intent.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() }
+            ?: savedInstanceState?.getString(EXTRA_URL)?.takeIf { it.isNotBlank() }
+            .orEmpty()
+        root.post { if (!isFinishing && !exiting) openSession(initialUrl) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1495,13 +1468,14 @@ class GeckoBrowserActivity : Activity() {
         next.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (session !== this@GeckoBrowserActivity.session) return
-                runOnUiThread { loadingView?.visibility = View.GONE }
                 if (!navigating) resetPageMediaState()
                 navigating = true
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
-                if (session !== this@GeckoBrowserActivity.session || !navigating) return
+                if (session !== this@GeckoBrowserActivity.session) return
+                runOnUiThread { loadingView?.visibility = View.GONE }
+                if (!navigating) return
                 navigating = false
                 bindWebPage()
             }
@@ -1531,6 +1505,11 @@ class GeckoBrowserActivity : Activity() {
             }
         }
         next.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onFirstContentfulPaint(session: GeckoSession) {
+                if (session === this@GeckoBrowserActivity.session) {
+                    runOnUiThread { loadingView?.visibility = View.GONE }
+                }
+            }
             override fun onCrash(session: GeckoSession) = recoverSession(session)
             override fun onKill(session: GeckoSession) = recoverSession(session)
             override fun onTitleChange(session: GeckoSession, title: String?) {
@@ -1570,7 +1549,6 @@ class GeckoBrowserActivity : Activity() {
         val opened = runCatching {
             next.open(runtime(this))
             geckoView.setSession(next)
-            geckoView.coverUntilFirstPaint(Color.BLACK)
         }
         if (opened.isFailure) {
             runCatching { next.close() }
@@ -1588,7 +1566,10 @@ class GeckoBrowserActivity : Activity() {
             currentUrl = url
             next.loadUri(url)
         } else {
-            runOnUiThread { loadingView?.visibility = View.GONE }
+            runOnUiThread {
+                loadingView?.visibility = View.GONE
+                setToolbarVisible(true)
+            }
         }
     }
 
