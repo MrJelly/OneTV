@@ -398,7 +398,9 @@ class DesktopGuardService:AccessibilityService(){
     private val packageRefresh=Runnable{refresh(force=true)}
     private val packageReceiver=object:BroadcastReceiver(){override fun onReceive(context:Context,intent:Intent){
         if(!connected)return
-        if(intent.action==Intent.ACTION_PACKAGE_REMOVED)intent.data?.schemeSpecificPart?.let{LauncherApps(context).clearBootAppOfPackage(it)}
+        if(intent.action==Intent.ACTION_PACKAGE_REMOVED&&!intent.getBooleanExtra(Intent.EXTRA_REPLACING,false)){
+            intent.data?.schemeSpecificPart?.let{LauncherApps(context).clearBootAppOfPackage(it)}
+        }
         homesCache=null
         DeviceProfile.invalidate(this@DesktopGuardService)
         ui.removeCallbacks(packageRefresh);ui.postDelayed(packageRefresh,1500)

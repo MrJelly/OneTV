@@ -22,7 +22,7 @@ internal object BootOpen {
     }
 
     @Synchronized fun armWake(context:Context){
-        sync(context)
+        if(sync(context)==PENDING)return
         if(DesktopRecovery.leftForAnApp)return
         val now=SystemClock.elapsedRealtime()
         val p=prefs(context)

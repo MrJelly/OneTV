@@ -34,15 +34,16 @@ open class BootReceiver : BroadcastReceiver() {
             DesktopTakeover.recover(app)
             return
         }
-        if(!wake)AppThreads.main.post{Hub.activity?.onBootSignal()}
+        AppThreads.main.post{Hub.activity?.onBootSignal()}
+        val hasPendingTarget=BootOpen.ticket(app)!=null
         if(DesktopTakeover.wanted(app)){
             DesktopTakeover.recover(app)
             if(DesktopGuardService.connected){
                 DesktopGuardService.onBootCompleted(wake)
-                return
+                if(!hasPendingTarget||Build.VERSION.SDK_INT>=29)return
             }
         }
-        if(!prefs.getBoolean("boot",false)||DesktopPolicy.startsOnSignalSource(app)||DesktopRecovery.leftForAnApp)return
+        if((!prefs.getBoolean("boot",false)&&!hasPendingTarget)||DesktopPolicy.startsOnSignalSource(app)||DesktopRecovery.leftForAnApp)return
         if(wake){
             val elapsed=SystemClock.elapsedRealtime();val previous=prefs.getLong("boot_last_wake_elapsed",-60000)
             if(elapsed-previous in 0L..15000L)return

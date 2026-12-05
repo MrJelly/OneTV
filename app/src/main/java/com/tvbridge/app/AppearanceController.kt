@@ -87,7 +87,7 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
                 override fun dispatchDraw(canvas:android.graphics.Canvas){
                     val corner=24*NativeUi.scale(activity);val rect=android.graphics.RectF(0f,0f,width.toFloat(),height.toFloat())
                     val save=canvas.save();shape.reset();shape.addRoundRect(rect,corner,corner,android.graphics.Path.Direction.CW);canvas.clipPath(shape);super.dispatchDraw(canvas);canvas.restoreToCount(save)
-                    edge.style=android.graphics.Paint.Style.STROKE;edge.strokeWidth=(if(tile.isSelected||tile.hasFocus())2f else 1f)*NativeUi.scale(activity);edge.color=if(tile.isSelected||tile.hasFocus())0xff81c4d6.toInt()else 0x55ffffff
+                    edge.style=android.graphics.Paint.Style.STROKE;edge.strokeWidth=(if(tile.hasFocus())2.2f else if(tile.isSelected)2f else 1f)*NativeUi.scale(activity);edge.color=if(tile.hasFocus())0xf0ffffff.toInt() else if(tile.isSelected)0xff81c4d6.toInt() else 0x55ffffff
                     rect.inset(edge.strokeWidth/2,edge.strokeWidth/2);canvas.drawRoundRect(rect,corner,corner,edge)
                 }
             }.apply{background=GlassUi.surface(this,24f)}

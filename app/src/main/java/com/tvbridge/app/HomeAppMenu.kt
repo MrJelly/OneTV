@@ -39,11 +39,11 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
         if(event.keyCode!=KeyEvent.KEYCODE_DPAD_CENTER&&event.keyCode!=KeyEvent.KEYCODE_ENTER&&event.keyCode!=KeyEvent.KEYCODE_NUMPAD_ENTER)return false
         if(event.action==KeyEvent.ACTION_UP){
             heldConfirmDownTime=null
-            val consume=openerDownTime==event.downTime
+            val consume=openerDownTime!=null
             openerDownTime=null
             return consume
         }
-        if(openerDownTime==event.downTime)return true
+        if(openerDownTime!=null||event.repeatCount>0&&(isShowing()||host.isMoving()))return true
         if(event.action==KeyEvent.ACTION_DOWN&&event.repeatCount==0){
             openerDownTime=null
             heldConfirmDownTime=event.downTime

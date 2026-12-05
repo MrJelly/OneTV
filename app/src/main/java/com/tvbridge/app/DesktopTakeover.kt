@@ -364,6 +364,7 @@ object DesktopTakeover {
     }
 
     private fun handover(activity:Activity,done:()->Unit){
+        if(Build.VERSION.SDK_INT<21&&DesktopGuardService.connected&&!Hub.adb.ready){done();return}
         if(!handoverRunning.compareAndSet(false,true)){done();return}
         NativeUi.notice(activity,"正在配置桌面，请确认设备上的授权提示")
         AppThreads.onIo(onRejected={handoverRunning.set(false);NativeUi.notice(activity,"任务繁忙，请稍后重试");done()}){
@@ -392,9 +393,9 @@ object DesktopTakeover {
         val preferences=prefs(activity)
         fun guarding()=preferences.getBoolean("desktop_guard",false)
         fun guardLabel()=when{
-            handoverRunning.get()->"设置中"
             defaultHome(activity)?.packageName==activity.packageName->"One"
             guarding()&&DesktopGuardService.connected->"兼容接管"
+            handoverRunning.get()->"设置中"
             !guarding()->"未设置"
             enabled(activity)->"正在连接"
             else->"待授权"
