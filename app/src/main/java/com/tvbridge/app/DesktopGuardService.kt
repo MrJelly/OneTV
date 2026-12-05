@@ -318,10 +318,10 @@ class DesktopGuardService:AccessibilityService(){
     }
     private var lastScreenOn=Long.MIN_VALUE
     private fun onWake(){
-        val sp=getSharedPreferences("startup",0)
-        val wasOff=screenOff||sp.getBoolean("screen_off_seen",false)
+        val sp=if(DesktopTakeover.unlocked(this))runCatching{getSharedPreferences("startup",0)}.getOrNull() else null
+        val wasOff=screenOff||sp?.getBoolean("screen_off_seen",false)==true
         screenOff=false
-        if(wasOff){sp.edit().putBoolean("screen_off_seen",false).apply();BootOpen.armWake(this);AppThreads.main.post{Hub.activity?.onBootSignal()}}
+        if(wasOff){sp?.edit()?.putBoolean("screen_off_seen",false)?.apply();BootOpen.armWake(this);AppThreads.main.post{Hub.activity?.onBootSignal()}}
         lastScreenOn=SystemClock.elapsedRealtime()
         refresh(force=true)
         configureKeys()
@@ -431,7 +431,7 @@ class DesktopGuardService:AccessibilityService(){
             Intent.ACTION_USER_UNLOCKED->onUserUnlocked()
             Intent.ACTION_SCREEN_OFF->{
                 screenOff=true
-                getSharedPreferences("startup",0).edit().putBoolean("screen_off_seen",true).apply()
+                if(DesktopTakeover.unlocked(this@DesktopGuardService))runCatching{getSharedPreferences("startup",0).edit().putBoolean("screen_off_seen",true).apply()}
                 DesktopRecovery.noteScreenOff(this@DesktopGuardService)
                 bootChecks.values.forEach{ui.removeCallbacks(it)};ui.removeCallbacks(recheck);ui.removeCallbacks(wakeCheck);ui.removeCallbacks(hold);ui.removeCallbacks(watch);homeDown=false;configureKeys();DesktopTakeover.suspendForStandby(this@DesktopGuardService)
             }

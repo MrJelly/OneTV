@@ -161,7 +161,7 @@ object DesktopTakeover {
     }
     private var unlockWatch:BroadcastReceiver?=null
     private var unlockPoll:Runnable?=null
-    fun unlocked(context:Context)=Build.VERSION.SDK_INT<24||(context.getSystemService(Context.USER_SERVICE) as? UserManager)?.isUserUnlocked!=false
+    fun unlocked(context:Context)=Build.VERSION.SDK_INT<24||(context.getSystemService(Context.USER_SERVICE) as? UserManager)?.isUserUnlocked==true
     fun afterUnlock(context:Context){
         if(unlocked(context)){recover(context);return}
         if(unlockWatch!=null)return

@@ -195,6 +195,7 @@ class GeckoBrowserActivity : Activity() {
     private lateinit var addressInput: android.widget.EditText
     private lateinit var takeoverBtn: android.widget.ImageButton
     private lateinit var cursor: GeckoCursorView
+    private var loadingView: android.widget.TextView? = null
     private var session: GeckoSession? = null
     private var canGoBack = false
     private var canGoForward = false
@@ -304,6 +305,14 @@ class GeckoBrowserActivity : Activity() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         geckoView = GeckoView(this)
         root.addView(geckoView, FrameLayout.LayoutParams(-1, -1))
+        loadingView = android.widget.TextView(this).apply {
+            text = "正在启动浏览器…"
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.BLACK)
+        }
+        root.addView(loadingView, FrameLayout.LayoutParams(-1, -1))
 
         toolbar = buildToolbar()
         toolbar.visibility = View.GONE
@@ -315,7 +324,10 @@ class GeckoBrowserActivity : Activity() {
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
-        openSession(savedInstanceState?.getString(EXTRA_URL) ?: intent.getStringExtra(EXTRA_URL).orEmpty())
+        val initialUrl = intent.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() }
+            ?: savedInstanceState?.getString(EXTRA_URL)?.takeIf { it.isNotBlank() }
+            .orEmpty()
+        root.post { if (!isFinishing && !exiting && session == null) openSession(initialUrl) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -547,6 +559,7 @@ class GeckoBrowserActivity : Activity() {
     private val localHistory by lazy { com.tvbridge.app.BrowserHistory(this) }
 
     private fun recordVisit(url: String = currentUrl, updateTitle: Boolean = false) {
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
         if (updateTitle && localHistory.all().firstOrNull()?.url != url) return
         localHistory.record(url, pageTitle)
         hostRequest("visit", url)
@@ -1453,15 +1466,21 @@ class GeckoBrowserActivity : Activity() {
                 )
             }
         }
+        var pageLocationSeen = false
         next.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (session !== this@GeckoBrowserActivity.session) return
+                if (url == "about:blank" && currentUrl.isNotBlank() && currentUrl != "about:blank") return
+                if (url != "about:blank") pageLocationSeen = true
                 if (!navigating) resetPageMediaState()
                 navigating = true
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
-                if (session !== this@GeckoBrowserActivity.session || !navigating) return
+                if (session !== this@GeckoBrowserActivity.session) return
+                if (pageLocationSeen) runOnUiThread { loadingView?.visibility = View.GONE }
+                if (!navigating) return
+                if (!pageLocationSeen && currentUrl.isNotBlank() && currentUrl != "about:blank") return
                 navigating = false
                 bindWebPage()
             }
@@ -1469,6 +1488,8 @@ class GeckoBrowserActivity : Activity() {
         next.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>) {
                 if (!url.isNullOrEmpty()) {
+                    if (url == "about:blank" && currentUrl.isNotBlank() && currentUrl != "about:blank") return
+                    if (url != "about:blank") pageLocationSeen = true
                     runOnUiThread {
                         if (session !== this@GeckoBrowserActivity.session) return@runOnUiThread
                         if (!navigating && url.substringBefore('#') != currentUrl.substringBefore('#')) resetPageMediaState()
@@ -1476,12 +1497,21 @@ class GeckoBrowserActivity : Activity() {
                         navigating = false
                         bindWebPage()
                         if (!addressInput.hasFocus()) addressInput.setText(url)
-                        recordVisit(url)
+                        if (url != "about:blank") recordVisit(url)
                         refreshHostSettings(updateAuto = false)
                         updateBookmarkButton()
                         publishRemoteState()
                     }
                 }
+            }
+            override fun onLoadError(session: GeckoSession, uri: String?, error: org.mozilla.geckoview.WebRequestError): GeckoResult<String>? {
+                if (session === this@GeckoBrowserActivity.session) {
+                    runOnUiThread {
+                        loadingView?.visibility = View.GONE
+                        setToolbarVisible(true)
+                    }
+                }
+                return null
             }
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
                 if (session === this@GeckoBrowserActivity.session) this@GeckoBrowserActivity.canGoBack = canGoBack
@@ -1491,6 +1521,11 @@ class GeckoBrowserActivity : Activity() {
             }
         }
         next.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onFirstContentfulPaint(session: GeckoSession) {
+                if (session === this@GeckoBrowserActivity.session && pageLocationSeen) {
+                    runOnUiThread { loadingView?.visibility = View.GONE }
+                }
+            }
             override fun onCrash(session: GeckoSession) = recoverSession(session)
             override fun onKill(session: GeckoSession) = recoverSession(session)
             override fun onTitleChange(session: GeckoSession, title: String?) {
@@ -1530,11 +1565,12 @@ class GeckoBrowserActivity : Activity() {
         val opened = runCatching {
             next.open(runtime(this))
             geckoView.setSession(next)
-            geckoView.coverUntilFirstPaint(Color.BLACK)
+            next.setActive(activeActivity === this)
         }
         if (opened.isFailure) {
             runCatching { next.close() }
             if (previous != null && geckoView.session !== previous) runCatching { geckoView.setSession(previous) }
+            runOnUiThread { loadingView?.visibility = View.GONE }
             Toast.makeText(this, "浏览引擎启动失败，请重试或切回系统内核", Toast.LENGTH_LONG).show()
             return
         }
@@ -1546,6 +1582,12 @@ class GeckoBrowserActivity : Activity() {
             navigating = true
             currentUrl = url
             next.loadUri(url)
+            root.postDelayed({ loadingView?.visibility = View.GONE }, 8000L)
+        } else {
+            runOnUiThread {
+                loadingView?.visibility = View.GONE
+                setToolbarVisible(true)
+            }
         }
     }
 

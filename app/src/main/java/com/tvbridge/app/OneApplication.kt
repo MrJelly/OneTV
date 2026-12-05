@@ -28,7 +28,7 @@ class OneApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashRecorder(this)
-        if(DesktopTakeover.unlocked(this))getSharedPreferences("startup",0).edit().remove("focus_trace").apply()
+        if(DesktopTakeover.unlocked(this))runCatching{getSharedPreferences("startup",0).edit().remove("focus_trace").apply()}
     }
 
     companion object {
