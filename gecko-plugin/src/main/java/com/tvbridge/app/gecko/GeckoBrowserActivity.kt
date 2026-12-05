@@ -195,6 +195,7 @@ class GeckoBrowserActivity : Activity() {
     private lateinit var addressInput: android.widget.EditText
     private lateinit var takeoverBtn: android.widget.ImageButton
     private lateinit var cursor: GeckoCursorView
+    private var loadingView: android.widget.TextView? = null
     private var session: GeckoSession? = null
     private var canGoBack = false
     private var canGoForward = false
@@ -296,14 +297,52 @@ class GeckoBrowserActivity : Activity() {
         refreshTakeoverButton()
     }
 
+    @Suppress("DEPRECATION")
+    private fun restartIfApkUpdated(): Boolean {
+        val lastUpdate = runCatching {
+            packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+        }.getOrNull() ?: return false
+        val prefs = getSharedPreferences("gecko_startup", Context.MODE_PRIVATE)
+        val stored = prefs.getLong("apk_last_update", 0L)
+        if (stored == 0L) {
+            prefs.edit().putLong("apk_last_update", lastUpdate).apply()
+            return false
+        }
+        if (stored == lastUpdate) return false
+        prefs.edit().putLong("apk_last_update", lastUpdate).apply()
+        val relaunch = Intent(this, GeckoBrowserActivity::class.java).apply {
+            putExtras(intent)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+        val flags = if (Build.VERSION.SDK_INT >= 23) {
+            android.app.PendingIntent.FLAG_CANCEL_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        } else {
+            android.app.PendingIntent.FLAG_CANCEL_CURRENT
+        }
+        val pending = android.app.PendingIntent.getActivity(this, 0, relaunch, flags)
+        val alarm = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        alarm.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 300, pending)
+        finish()
+        android.os.Process.killProcess(android.os.Process.myPid())
+        return true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (restartIfApkUpdated()) return
         applyImmersiveUi()
         updateLaunchOptions(intent)
         desktopMode = savedInstanceState?.getBoolean(EXTRA_DESKTOP, desktopMode) ?: desktopMode
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         geckoView = GeckoView(this)
         root.addView(geckoView, FrameLayout.LayoutParams(-1, -1))
+        loadingView = android.widget.TextView(this).apply {
+            text = "正在启动浏览器…"
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * uiScale())
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        root.addView(loadingView, FrameLayout.LayoutParams(-1, -1))
 
         toolbar = buildToolbar()
         toolbar.visibility = View.GONE
@@ -1456,6 +1495,7 @@ class GeckoBrowserActivity : Activity() {
         next.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (session !== this@GeckoBrowserActivity.session) return
+                runOnUiThread { loadingView?.visibility = View.GONE }
                 if (!navigating) resetPageMediaState()
                 navigating = true
             }
@@ -1535,6 +1575,7 @@ class GeckoBrowserActivity : Activity() {
         if (opened.isFailure) {
             runCatching { next.close() }
             if (previous != null && geckoView.session !== previous) runCatching { geckoView.setSession(previous) }
+            runOnUiThread { loadingView?.visibility = View.GONE }
             Toast.makeText(this, "浏览引擎启动失败，请重试或切回系统内核", Toast.LENGTH_LONG).show()
             return
         }
@@ -1546,6 +1587,8 @@ class GeckoBrowserActivity : Activity() {
             navigating = true
             currentUrl = url
             next.loadUri(url)
+        } else {
+            runOnUiThread { loadingView?.visibility = View.GONE }
         }
     }
 
