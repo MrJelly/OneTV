@@ -7,6 +7,11 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 class OneApplication : Application() {
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        if (android.os.Build.VERSION.SDK_INT < 21) androidx.multidex.MultiDex.install(this)
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return

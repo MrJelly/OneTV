@@ -169,9 +169,8 @@ class BrowserActivity : Activity() {
             override val speedRowView: View? get() = videoController.speedRowView
             override val videoActive: Boolean get() = videoController.isVideoActive
             override fun onVideoTap(x: Float, y: Float) = videoController.handleTouchDown(x, y)
-            override fun onTopEdge() {
-                if (toolsCollapsed && !videoController.isVideoActive && !BrowserDropdown.isShowing()) showTools(true)
-            }
+            override fun onTopEdge() {}
+            override fun onLeaveTopEdge() {}
             override fun isHomepageVisible(): Boolean = this@BrowserActivity::homepage.isInitialized && homepage.visibility == View.VISIBLE
         })
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
@@ -318,7 +317,6 @@ class BrowserActivity : Activity() {
         return true
     }
 
-
     private fun updateVideoAvailability(sniffedCount: Int) {
         lastSniffedCount = sniffedCount
         val onPage = ::homepage.isInitialized && homepage.visibility != View.VISIBLE
@@ -335,8 +333,8 @@ class BrowserActivity : Activity() {
         toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, 0)
-            background = null
+            setPadding(toolbarPx(10), toolbarPx(8), toolbarPx(10), toolbarPx(8))
+            background = PlaybackChrome.panel(this, top = true)
         }
         address = object:EditText(this){
             override fun onKeyPreIme(keyCode:Int,event:KeyEvent):Boolean{
@@ -374,7 +372,7 @@ class BrowserActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumWidth = 0
-            background = BrowserChromeStyle.background(this)
+            background = PlaybackChrome.buttonBackground(this, 24f, activateAsFocused = true)
         }
         toolbar.addView(addressGroup, LinearLayout.LayoutParams(0, toolbarPx(40), 1f))
         addressGroup.addView(address, LinearLayout.LayoutParams(0, toolbarPx(40), 1f))
@@ -424,7 +422,7 @@ class BrowserActivity : Activity() {
         toolsButton = addButton(toolbar, "网页工具") { pageTools.menu(toolsButton) }
         BrowserDropdown.armToggle(historyButton)
         BrowserDropdown.armToggle(toolsButton)
-        root.addView(toolbar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(toolbarPx(8), toolbarPx(6), toolbarPx(8), 0) })
+        root.addView(toolbar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
     }
 
     private fun disposePage() {
@@ -971,8 +969,8 @@ class BrowserActivity : Activity() {
         init {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(toolbarPx(11), toolbarPx(11), toolbarPx(11), toolbarPx(11))
-            isFocusable = false
-            isFocusableInTouchMode = false
+            isFocusable = true
+            isFocusableInTouchMode = true
             minimumWidth = 0
             minimumHeight = 0
             NativeUi.touchClicks(this)
@@ -981,7 +979,7 @@ class BrowserActivity : Activity() {
                 stateListAnimator = null
             }
             if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
-            background = BrowserChromeStyle.background(this)
+            background = PlaybackChrome.buttonBackground(this, 24f)
             setImageDrawable(com.tvbridge.browserui.BrowserToolbarGlyph(key) { if (isSelected) 0xffb17b35.toInt() else Color.WHITE })
         }
     }
@@ -994,7 +992,7 @@ class BrowserActivity : Activity() {
             setTextColor(Color.WHITE)
             textSize = 13f
             setPadding(toolbarPx(10), toolbarPx(5), toolbarPx(10), toolbarPx(5))
-            background = GlassUi.surface(this, 12f, video = true, dark = true, dense = true, brighterVideo = true)
+            background = PlaybackChrome.controlSurface(this, 12f)
         }
         buttonHint = PopupWindow(label, -2, -2, false).apply {
             isTouchable = false
@@ -1157,7 +1155,6 @@ class BrowserActivity : Activity() {
                         if (event.keyCode == 21) -step else if (event.keyCode == 22) step else 0f,
                         if (event.keyCode == 19) -step else if (event.keyCode == 20) step else 0f
                     )
-                    if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && GlobalPointer.position().second <= dp(14) && toolsCollapsed) showTools(true)
                 } else {
                     cursor.visibility = View.VISIBLE
                     cursor.bringToFront()
@@ -1173,6 +1170,10 @@ class BrowserActivity : Activity() {
         if (videoController.handleBackPressed()) return
         when {
             homepage.visibility == View.VISIBLE -> finish()
+            !toolsCollapsed && ::toolbar.isInitialized && toolbar.visibility == View.VISIBLE -> {
+                setToolsCollapsed(true)
+                showTools(false)
+            }
             web.canGoBack() -> web.goBack()
             else -> showHomepage()
         }

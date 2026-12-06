@@ -21,6 +21,18 @@ object GlobalPointer {
     private var width=1;private var height=1;private var density=1f
     @Volatile var enabled=false;private set
     @Volatile var requested=false
+    var onTopEdge: (() -> Unit)? = null
+    var onLeaveTopEdge: (() -> Unit)? = null
+    private var inTopZone = false
+    val isInTopZone: Boolean get() = y <= 48f * density
+    private fun checkTopEdge() {
+        val inZone = y <= 48f * density
+        val entered = inZone && !inTopZone
+        val left = !inZone && inTopZone
+        inTopZone = inZone
+        if (entered) onTopEdge?.invoke()
+        if (left) onLeaveTopEdge?.invoke()
+    }
     fun permitted(context:Context)=Build.VERSION.SDK_INT<23||Settings.canDrawOverlays(context)
     fun canShow(context:Context)=PointerGestures.ready||permitted(context)
     fun onPointerServiceDisconnected(service:Context){if(overlayOwner===service)hide()}
@@ -67,12 +79,14 @@ object GlobalPointer {
     fun move(dx:Float,dy:Float):Boolean {
         if(!enabled||!dx.isFinite()||!dy.isFinite())return false
         bounds();x=(x+dx.coerceIn(-240f,240f)*density).coerceIn(0f,(width-1).toFloat());y=(y+dy.coerceIn(-240f,240f)*density).coerceIn(0f,(height-1).toFloat())
+        checkTopEdge()
         return try{place();manager?.updateViewLayout(dot,params);wake();true}catch(_:RuntimeException){hide();false}
     }
     fun position()=Pair(x.toInt().coerceIn(0,width-1),y.toInt().coerceIn(0,height-1))
     fun moveTo(screenX:Float,screenY:Float):Boolean {
         if(!enabled||!screenX.isFinite()||!screenY.isFinite())return false
         bounds();x=screenX.coerceIn(0f,(width-1).toFloat());y=screenY.coerceIn(0f,(height-1).toFloat())
+        checkTopEdge()
         return try{place();manager?.updateViewLayout(dot,params);wake();true}catch(_:RuntimeException){hide();false}
     }
     fun scroll(dx:Float,dy:Float):IntArray {

@@ -35,6 +35,7 @@ internal class BrowserCursorOverlay(
         val speedRowView: View?
         val videoActive: Boolean
         fun onTopEdge()
+        fun onLeaveTopEdge()
         fun isHomepageVisible(): Boolean
         fun onVideoTap(x: Float, y: Float)
     }
@@ -44,9 +45,20 @@ internal class BrowserCursorOverlay(
     private var py = -1f
     private var initiallyPlaced = false
     private var awake = true
+    private var inTopZone = false
+    val isInTopZone: Boolean get() = py >= 0f && py <= dp(48).toFloat()
     private val idle = Runnable { awake = false; invalidate(); BrowserDropdown.hideDot() }
 
     private fun dp(n: Int) = (resources.displayMetrics.density * n).toInt()
+
+    private fun fireTopEdge(dy: Float, threshold: Float) {
+        val inZone = py <= threshold
+        val entered = dy < 0f && inZone && !inTopZone
+        val left = !inZone && inTopZone
+        inTopZone = inZone
+        if (entered) host.onTopEdge()
+        if (left) host.onLeaveTopEdge()
+    }
 
     private fun wake() {
         awake = true
@@ -123,7 +135,7 @@ internal class BrowserCursorOverlay(
         }
         px = (px + dx).coerceIn(margin, (width - margin).coerceAtLeast(margin))
         py = (py + dy).coerceIn(margin, (height - margin).coerceAtLeast(margin))
-        if (dy < 0f && py <= margin) host.onTopEdge()
+        fireTopEdge(dy, dp(48).toFloat())
         invalidate()
         syncPointer()
     }
@@ -136,7 +148,7 @@ internal class BrowserCursorOverlay(
         }
         px = (px + dx).coerceIn(0f, (width - 1).coerceAtLeast(0).toFloat())
         py = (py + dy).coerceIn(0f, (height - 1).coerceAtLeast(0).toFloat())
-        if (dy < 0f && py <= dp(14)) host.onTopEdge()
+        fireTopEdge(dy, dp(48).toFloat())
         invalidate()
         syncPointer()
     }

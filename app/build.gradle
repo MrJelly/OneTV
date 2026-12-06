@@ -62,8 +62,8 @@ android {
         applicationId 'com.tvbridge.app'
         minSdk (modernArmv7Apk ? 21 : 19)
         targetSdk 35
-        versionCode 91
-        versionName '1.18'
+        versionCode 92
+        versionName '1.19'
 
         resConfigs "zh", "en"
         buildConfigField 'boolean', 'KITKAT_APK', kitkatApk.toString()
@@ -113,7 +113,10 @@ android {
 }
 dependencies {
     implementation 'org.conscrypt:conscrypt-android:2.5.3'
+    implementation 'net.i2p.crypto:eddsa:0.3.0'
+    implementation 'org.whispersystems:curve25519-java:0.5.0'
     implementation 'androidx.core:core:1.9.0'
+    implementation 'androidx.multidex:multidex:2.0.1'
     if (kitkatApk) {
         compileOnly 'androidx.webkit:webkit:1.11.0'
     } else {

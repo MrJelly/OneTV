@@ -2,14 +2,7 @@ package com.tvbridge.app.gecko
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.ColorFilter
-import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.PixelFormat
-import android.graphics.RectF
-import android.graphics.Shader
-import android.graphics.drawable.Drawable
 import android.view.KeyEvent
 import android.view.View
 
@@ -23,6 +16,22 @@ internal class GeckoCursorView(context: Context) : View(context) {
     private fun dp(n: Int) = (density * n).toInt()
     private val r = dp(11).toFloat()
     private val idle = Runnable { awake = false; invalidate() }
+    var onTopEdge: (() -> Unit)? = null
+    var onLeaveTopEdge: (() -> Unit)? = null
+    private var inTopZone = false
+    val isInTopZone: Boolean get() = cy >= 0f && cy <= dp(48)
+    private fun checkTopEdge() {
+        val inZone = cy >= 0f && cy <= dp(48)
+        val entered = inZone && !inTopZone
+        val left = !inZone && inTopZone
+        inTopZone = inZone
+        if (entered) onTopEdge?.invoke()
+        if (left) onLeaveTopEdge?.invoke()
+    }
+
+    fun refreshTopEdge() {
+        checkTopEdge()
+    }
 
     fun wake() {
         awake = true
@@ -53,6 +62,7 @@ internal class GeckoCursorView(context: Context) : View(context) {
             }
         }
         wake()
+        checkTopEdge()
         return scroll
     }
 
@@ -61,6 +71,7 @@ internal class GeckoCursorView(context: Context) : View(context) {
         cx = (cx + dx).coerceIn(0f, width.toFloat())
         cy = (cy + dy).coerceIn(0f, height.toFloat())
         wake()
+        checkTopEdge()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -68,94 +79,4 @@ internal class GeckoCursorView(context: Context) : View(context) {
         if (cx < 0f || cy < 0f) { cx = width / 2f; cy = height / 2f }
         com.tvbridge.browserui.drawBrowserCursor(canvas, paint, cx, cy, density)
     }
-}
-
-internal class GlassPlate(
-    private val radiusUnits: Float,
-    private val scale: Float,
-    private val focused: Boolean = false,
-    private val activated: Boolean = false,
-    private val dense: Boolean = false,
-    private val border: Boolean = true,
-    private val brighterVideo: Boolean = false,
-    private val fillAlpha: Int = -1
-) : Drawable() {
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glossPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val rect = RectF()
-    private val rimRect = RectF()
-    private var topGloss: Shader? = null
-    private var botGloss: Shader? = null
-    private var rimShader: Shader? = null
-    private var lastW = -1
-    private var lastH = -1
-
-    private fun ensureShaders() {
-        val b = bounds
-        if (b.width() == lastW && b.height() == lastH) return
-        lastW = b.width()
-        lastH = b.height()
-        rect.set(b)
-        val sel = focused || activated
-        val stroke = (if (sel) 2.2f else 1.2f) * scale
-        rimPaint.strokeWidth = stroke
-        rimRect.set(rect)
-        rimRect.inset(stroke / 2f, stroke / 2f)
-        if (rect.width() > 0f && rect.height() > 0f) {
-            topGloss = LinearGradient(0f, rect.top, 0f, rect.top + rect.height() * 0.45f, 0x12FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
-            botGloss = LinearGradient(0f, rect.bottom, 0f, rect.top + rect.height() * 0.55f, 0x12FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
-            rimShader = if (sel) {
-                LinearGradient(
-                    rect.left, rect.top, rect.left, rect.bottom,
-                    intArrayOf(0xF2FFFFFF.toInt(), 0x99FFFFFF.toInt(), 0x99FFFFFF.toInt(), 0xF2FFFFFF.toInt()),
-                    floatArrayOf(0f, 0.4f, 0.6f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            } else {
-                LinearGradient(
-                    rect.left, rect.top, rect.left, rect.bottom,
-                    intArrayOf(0x8CFFFFFF.toInt(), 0x14FFFFFF, 0x14FFFFFF, 0x57FFFFFF),
-                    floatArrayOf(0f, 0.4f, 0.6f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-        }
-    }
-
-    override fun draw(canvas: Canvas) {
-        if (bounds.isEmpty) return
-        ensureShaders()
-        val r = (radiusUnits * scale).coerceAtMost(minOf(rect.width(), rect.height()) / 2f)
-        if (fillAlpha != 0) {
-            val alpha = (178 + if (dense) 22 else 0).coerceIn(0, 242)
-            fillPaint.color = if (brighterVideo) Color.argb(alpha, 34, 38, 45) else Color.argb(alpha, 18, 20, 24)
-            if (r > 0f) canvas.drawRoundRect(rect, r, r, fillPaint) else canvas.drawRect(rect, fillPaint)
-            topGloss?.let {
-                glossPaint.shader = it
-                if (r > 0f) canvas.drawRoundRect(rect, r, r, glossPaint) else canvas.drawRect(rect, glossPaint)
-            }
-            botGloss?.let {
-                glossPaint.shader = it
-                if (r > 0f) canvas.drawRoundRect(rect, r, r, glossPaint) else canvas.drawRect(rect, glossPaint)
-            }
-            glossPaint.shader = null
-        }
-        if (focused || activated) {
-            fillPaint.color = 0x36FFFFFF
-            if (r > 0f) canvas.drawRoundRect(rect, r, r, fillPaint) else canvas.drawRect(rect, fillPaint)
-        }
-        if (radiusUnits > 0f && border && rimShader != null) {
-            rimPaint.color = Color.WHITE
-            rimPaint.shader = rimShader
-            val rr = (r - rimPaint.strokeWidth / 2f).coerceAtLeast(0f)
-            if (rr > 0f) canvas.drawRoundRect(rimRect, rr, rr, rimPaint) else canvas.drawRect(rimRect, rimPaint)
-            rimPaint.shader = null
-        }
-    }
-
-    override fun setAlpha(alpha: Int) { fillPaint.alpha = alpha; rimPaint.alpha = alpha }
-    override fun setColorFilter(cf: ColorFilter?) { fillPaint.colorFilter = cf; rimPaint.colorFilter = cf }
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }

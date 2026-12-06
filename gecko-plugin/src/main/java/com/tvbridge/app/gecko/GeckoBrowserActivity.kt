@@ -32,6 +32,8 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import com.tvbridge.browserui.PlaybackButtonStyle
+import com.tvbridge.browserui.PlaybackSpeedList
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -316,11 +318,11 @@ class GeckoBrowserActivity : Activity() {
 
         toolbar = buildToolbar()
         toolbar.visibility = View.GONE
-        root.addView(toolbar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
-            setMargins(toolbarPx(8), toolbarPx(6), toolbarPx(8), 0)
-        })
+        root.addView(toolbar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
         cursor = GeckoCursorView(this)
+        cursor.onTopEdge = {}
+        cursor.onLeaveTopEdge = {}
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
@@ -366,8 +368,8 @@ class GeckoBrowserActivity : Activity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, 0)
-            background = null
+            setPadding(toolbarPx(10), toolbarPx(8), toolbarPx(10), toolbarPx(8))
+            background = PlaybackButtonStyle.barScrim(top = true)
         }
         fun iconBtn(kind: String, desc: String, action: () -> Unit): android.widget.ImageButton =
             android.widget.ImageButton(this).apply {
@@ -377,8 +379,8 @@ class GeckoBrowserActivity : Activity() {
                 minimumWidth = 0
                 minimumHeight = 0
                 isFocusable = true
-                isFocusableInTouchMode = false
-                background = controlBackground(false)
+                isFocusableInTouchMode = true
+                background = PlaybackButtonStyle.buttonBackground(uiScale(), 24f)
                 if (android.os.Build.VERSION.SDK_INT >= 21) {
                     backgroundTintList = null
                     stateListAnimator = null
@@ -387,8 +389,8 @@ class GeckoBrowserActivity : Activity() {
                 setImageDrawable(com.tvbridge.browserui.BrowserToolbarGlyph(kind) {
                     if (isActivated) 0xffb17b35.toInt() else Color.WHITE
                 })
-                setOnFocusChangeListener { _, hasFocus -> background = controlBackground(hasFocus) }
                 setOnClickListener { action() }
+                PlaybackButtonStyle.enableSingleTap(this)
             }
         fun slot() = LinearLayout.LayoutParams(toolbarPx(40), toolbarPx(40)).apply {
             setMargins(toolbarPx(2), 0, toolbarPx(2), 0)
@@ -399,13 +401,13 @@ class GeckoBrowserActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumWidth = 0
-            background = controlBackground(false)
+            background = PlaybackButtonStyle.buttonBackground(uiScale(), 24f, activateAsFocused = true)
         }
         addressInput = android.widget.EditText(this).apply {
             setSingleLine()
             setHorizontallyScrolling(true)
             hint = "网址或关键词 · 必应"
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * uiScale())
             minWidth = 0
             minimumWidth = 0
             setTextColor(Color.WHITE)
@@ -415,7 +417,7 @@ class GeckoBrowserActivity : Activity() {
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             inputType = android.text.InputType.TYPE_CLASS_TEXT
             setSelectAllOnFocus(true)
-            setOnFocusChangeListener { _, hasFocus -> addressGroup.background = controlBackground(hasFocus) }
+            setOnFocusChangeListener { _, hasFocus -> addressGroup.isActivated = hasFocus || addressGroup.getChildAt(1)?.hasFocus() == true }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
                     navigateInput(text.toString())
@@ -427,7 +429,7 @@ class GeckoBrowserActivity : Activity() {
         val searchBtn = iconBtn("search", "打开") { navigateInput(addressInput.text.toString()) }.apply {
             setPadding(toolbarPx(8), toolbarPx(6), toolbarPx(8), toolbarPx(6))
             background = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-            setOnFocusChangeListener { _, hasFocus -> addressGroup.background = controlBackground(hasFocus) }
+            setOnFocusChangeListener { _, hasFocus -> addressGroup.isActivated = hasFocus || addressInput.hasFocus() }
         }
         addressGroup.addView(searchBtn, LinearLayout.LayoutParams(toolbarPx(36), toolbarPx(40)))
         bar.addView(addressGroup, LinearLayout.LayoutParams(0, toolbarPx(40), 1f))
@@ -668,7 +670,7 @@ class GeckoBrowserActivity : Activity() {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(videoBarSize(8), videoBarSize(8), videoBarSize(8), videoBarSize(8))
-            background = GlassPlate(18f, uiScale(), dense = false, brighterVideo = true)
+            background = PlaybackButtonStyle.panelBackground(uiScale(), 18f)
         }
         fun row(label: String, value: String? = null, action: () -> Unit) {
             val item = LinearLayout(this).apply {
@@ -676,7 +678,7 @@ class GeckoBrowserActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(videoBarSize(10), 0, videoBarSize(10), 0)
                 isFocusable = true
-                isFocusableInTouchMode = false
+                isFocusableInTouchMode = true
             }
             val title = TextView(this).apply {
                 text = label
@@ -692,16 +694,13 @@ class GeckoBrowserActivity : Activity() {
                 setTextColor(0xCCFFFFFF.toInt())
             }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = videoBarSize(8) })
             fun style(focused: Boolean) {
-                item.background = if (focused) {
-                    GlassPlate(17f, uiScale(), focused = true, border = true, brighterVideo = true)
-                } else {
-                    null
-                }
+                item.background = PlaybackButtonStyle.listRow(uiScale(), 16f, focused)
                 title.setTypeface(null, if (focused) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
             }
             style(false)
             item.setOnFocusChangeListener { _, focused -> style(focused) }
             item.setOnClickListener { activePopup?.dismiss(); action() }
+            PlaybackButtonStyle.enableSingleTap(item)
             panel.addView(item, LinearLayout.LayoutParams(-1, videoBarSize(40)))
         }
         fill(::row)
@@ -788,6 +787,7 @@ class GeckoBrowserActivity : Activity() {
             toolbar.clearFocus()
             if (cursor.cy >= 0f && cursor.cy < dp(48)) {
                 cursor.cy = dp(56).toFloat()
+                cursor.refreshTopEdge()
             }
             cursor.visibility = View.VISIBLE
             cursor.bringToFront()
@@ -940,18 +940,9 @@ class GeckoBrowserActivity : Activity() {
             sendWebCmd("detect")
             if (!autoTakeoverEnabled || isVideoFullscreen || autoFullscreenEpoch == pageEpoch) return@runOnUiThread
             root.removeCallbacks(pendingAutoTakeover)
-            // Delay briefly so DOM MSE (blob:) state arrives before deciding web fullscreen vs native ExoPlayer
             root.postDelayed(pendingAutoTakeover, 650L)
         }
     }
-
-    private fun controlBackground(focused: Boolean, activated: Boolean = false, radiusUnits: Float = 18f) = GlassPlate(
-        radiusUnits = radiusUnits,
-        scale = uiScale(),
-        focused = focused,
-        activated = activated,
-        brighterVideo = true
-    )
 
     private fun videoBarButton(label: String, action: () -> Unit): Button = Button(this).apply {
         text = label
@@ -973,9 +964,8 @@ class GeckoBrowserActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
         setPadding(videoBarSize(14), 0, videoBarSize(14), 0)
         isFocusable = true
-        isFocusableInTouchMode = false
-        background = controlBackground(false, radiusUnits = 24f)
-        setOnFocusChangeListener { _, hasFocus -> background = controlBackground(hasFocus, isActivated, radiusUnits = 24f) }
+        isFocusableInTouchMode = true
+        background = PlaybackButtonStyle.buttonBackground(uiScale(), 24f, activateAsFocused = true)
         setOnKeyListener { view, key, event ->
             if (event.action == KeyEvent.ACTION_DOWN && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)) {
                 moveBarFocus(view, key == KeyEvent.KEYCODE_DPAD_LEFT)
@@ -985,6 +975,7 @@ class GeckoBrowserActivity : Activity() {
             showVideoBar()
             action()
         }
+        PlaybackButtonStyle.enableSingleTap(this)
     }
 
     private fun createVideoBar() {
@@ -992,8 +983,8 @@ class GeckoBrowserActivity : Activity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = GlassPlate(radiusUnits = 0f, scale = uiScale(), dense = true, border = false)
-            setPadding(videoBarSize(12), videoBarSize(10), videoBarSize(12), videoBarSize(12))
+            background = PlaybackButtonStyle.barScrim()
+            setPadding(videoBarSize(12), videoBarSize(10), videoBarSize(12), videoBarSize(10))
             visibility = View.GONE
         }
         val rewindBtn = videoBarButton("快退") { seekVideoBy(-10_000L) }
@@ -1040,7 +1031,13 @@ class GeckoBrowserActivity : Activity() {
                     track.right = thumbX
                     canvas.drawRoundRect(track, radius, radius, paint)
                 }
-                canvas.drawCircle(thumbX, center, videoBarSize(6).coerceAtLeast(1).toFloat(), paint)
+                val active = isFocused || isActivated
+                if (active && isEnabled) {
+                    paint.color = 0x3DFFFFFF
+                    canvas.drawCircle(thumbX, center, videoBarSize(10).coerceAtLeast(2).toFloat(), paint)
+                    paint.color = Color.WHITE
+                }
+                canvas.drawCircle(thumbX, center, videoBarSize(if (active) 7 else 5).coerceAtLeast(1).toFloat(), paint)
             }
         }.apply {
             thumb = null
@@ -1049,15 +1046,14 @@ class GeckoBrowserActivity : Activity() {
             max = 0
             progress = 0
             isFocusable = true
-            isFocusableInTouchMode = false
+            isFocusableInTouchMode = true
             contentDescription = "播放进度，按确认调整"
-            background = controlBackground(false, radiusUnits = 10f)
+            background = PlaybackButtonStyle.buttonBackground(uiScale(), 24f, activateAsFocused = true)
             setOnFocusChangeListener { _, focused ->
                 if (!focused) {
                     seekEditing = false
                     isActivated = false
                 }
-                background = controlBackground(focused, isActivated, radiusUnits = 10f)
             }
             setOnKeyListener { _, key, event ->
                 when (key) {
@@ -1065,7 +1061,6 @@ class GeckoBrowserActivity : Activity() {
                         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                             seekEditing = !seekEditing
                             isActivated = seekEditing
-                            background = controlBackground(hasFocus(), isActivated, radiusUnits = 10f)
                             if (seekEditing) Toast.makeText(this@GeckoBrowserActivity, "左右键调整进度，再按确认结束", Toast.LENGTH_SHORT).show()
                         }
                         true
@@ -1227,7 +1222,7 @@ class GeckoBrowserActivity : Activity() {
         val index = items.indexOf(from)
         if (index < 0) return false
         val next = if (left) (index - 1 + items.size) % items.size else (index + 1) % items.size
-        items[next].requestFocus()
+        items[next].requestFocusFromTouch()
         return true
     }
 
@@ -1243,7 +1238,7 @@ class GeckoBrowserActivity : Activity() {
         refreshVideoBar()
         if (opening) {
             val target = lastBarFocus?.takeIf { it.isAttachedToWindow && it.visibility == View.VISIBLE && it.isFocusable } ?: barPlay
-            target?.requestFocus()
+            target?.post { target.requestFocusFromTouch() }
         }
         root.removeCallbacks(barHide)
         if (speedRow == null) root.postDelayed(barHide, BAR_AUTO_HIDE_MS)
@@ -1256,7 +1251,6 @@ class GeckoBrowserActivity : Activity() {
         closeSpeedRow(false)
         seekEditing = false
         barSeek?.isActivated = false
-        barSeek?.let { it.background = controlBackground(it.hasFocus(), false, radiusUnits = 10f) }
         root.removeCallbacks(barHide)
         videoBarView?.visibility = View.GONE
     }
@@ -1266,7 +1260,6 @@ class GeckoBrowserActivity : Activity() {
         speedButton?.text = speedLabel(videoSpeed)
         loopButton?.let {
             it.isActivated = loopVideo
-            it.background = controlBackground(it.hasFocus(), loopVideo)
         }
         val duration = domState.durationMs.coerceAtLeast(0L)
         val position = domState.positionMs.coerceAtLeast(0L)
@@ -1297,7 +1290,7 @@ class GeckoBrowserActivity : Activity() {
         return if (h > 0L) String.format("%d:%02d:%02d", h, m, s) else String.format("%d:%02d", m, s)
     }
 
-    private fun speedLabel(rate: Float): String = rate.toString().removeSuffix(".0") + "×"
+    private fun speedLabel(rate: Float): String = PlaybackSpeedList.label(rate)
 
     private fun toggleSpeedRow() {
         if (speedRow != null) {
@@ -1305,25 +1298,25 @@ class GeckoBrowserActivity : Activity() {
             return
         }
         val bar = videoBarView ?: return
-        val row = LinearLayout(this).apply {
-            background = GlassPlate(radiusUnits = 0f, scale = uiScale(), dense = true, border = false)
-            setPadding(videoBarSize(8), videoBarSize(6), videoBarSize(8), videoBarSize(6))
-        }
-        for (rate in videoSpeeds) {
-            val choice = videoBarButton(speedLabel(rate)) {
-                closeSpeedRow()
-                setVideoSpeed(rate)
-            }
-            choice.isActivated = kotlin.math.abs(rate - videoSpeed) < 0.01f
-            choice.background = controlBackground(false, choice.isActivated)
-            row.addView(choice, LinearLayout.LayoutParams(-2, videoBarSize(40)))
+        val row = PlaybackSpeedList.create(
+            this,
+            uiScale(),
+            videoSpeeds,
+            videoSpeed,
+            { _, focused, selected -> PlaybackButtonStyle.listRow(uiScale(), 16f, focused, selected) }
+        ) { rate ->
+            closeSpeedRow()
+            setVideoSpeed(rate)
+        }.apply {
+            background = PlaybackButtonStyle.panelBackground(uiScale(), 18f)
         }
         speedRow = row
         root.addView(row, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
-            bottomMargin = bar.height.coerceAtLeast(videoBarSize(60))
+            bottomMargin = bar.height + videoBarSize(4)
+            marginEnd = (bar.width - (speedButton?.right ?: bar.width)).coerceAtLeast(videoBarSize(12))
         })
         val idx = videoSpeeds.indexOfFirst { kotlin.math.abs(it - videoSpeed) < 0.01f }.coerceAtLeast(0)
-        row.getChildAt(idx)?.requestFocus()
+        row.getChildAt(idx)?.let { target -> target.post { target.requestFocusFromTouch() } }
         root.removeCallbacks(barHide)
     }
 
@@ -1331,7 +1324,7 @@ class GeckoBrowserActivity : Activity() {
         val row = speedRow ?: return
         speedRow = null
         root.removeView(row)
-        if (restoreFocus) speedButton?.requestFocus()
+        if (restoreFocus) speedButton?.requestFocusFromTouch()
     }
 
     private fun setVideoSpeed(rate: Float) {
@@ -1608,10 +1601,9 @@ class GeckoBrowserActivity : Activity() {
             seekEditing -> {
                 seekEditing = false
                 barSeek?.isActivated = false
-                barSeek?.let { it.background = controlBackground(it.hasFocus(), false, radiusUnits = 10f) }
                 showVideoBar()
             }
-            toolbar.visibility == View.VISIBLE -> setToolbarVisible(false)
+            toolbar.visibility == View.VISIBLE && canGoBack -> setToolbarVisible(false)
             webFullScreen -> setWebFullScreen(false)
             fullScreen -> {
                 fullScreen = false
@@ -1726,7 +1718,6 @@ class GeckoBrowserActivity : Activity() {
                                 root.getLocationOnScreen(origin)
                                 val x = (data.getInt("x") - origin[0]).toFloat()
                                 val y = (data.getInt("y") - origin[1]).toFloat()
-                                if (key == KeyEvent.KEYCODE_DPAD_UP && y <= dp(14)) setToolbarVisible(true)
                                 if ((key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER) && repeat == 0) tapGecko(x, y)
                             } else handlePageKey(key, repeat)
                         }
@@ -1765,10 +1756,6 @@ class GeckoBrowserActivity : Activity() {
         if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER) {
             if (repeat == 0) clickLocalPointer()
         } else {
-            if (!isVideoFullscreen && toolbar.visibility != View.VISIBLE && key == KeyEvent.KEYCODE_DPAD_UP && cursor.cy >= 0f && cursor.cy <= dp(24)) {
-                setToolbarVisible(true)
-                return
-            }
             val step = (if (repeat > 6) 28f else 12f) * resources.displayMetrics.density
             cursor.bringToFront()
             val edge = cursor.move(key, step)

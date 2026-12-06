@@ -68,6 +68,11 @@ class DesktopGuardService:AccessibilityService(){
         }
         fun showPowerMenu():Boolean =
             Build.VERSION.SDK_INT>=21 && instance?.performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)==true
+        fun performSystemAction(cmd:String):Boolean {
+            val s=instance?:return false
+            if(cmd=="home")s.ownHomeAt=SystemClock.uptimeMillis()
+            return PointerGestures.performGlobal(s,cmd)
+        }
         fun sourceSwitchStarted(){instance?.sourceGraceUntil=SystemClock.uptimeMillis()+3000}
         fun openStock(context:Context,component:ComponentName,direct:()->Boolean):Boolean {
             allowStockLauncher(true,component.packageName)

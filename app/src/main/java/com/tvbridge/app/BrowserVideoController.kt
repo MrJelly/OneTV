@@ -147,7 +147,6 @@ internal class BrowserVideoController(
         if (!host.isDestroyed() && !host.isHomepageVisible()) host.onVideoAvailabilityChanged(total)
     }
 
-
     fun onActivityPause() {
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideVideoBar()
@@ -1003,30 +1002,8 @@ internal class BrowserVideoController(
     private fun videoBarSize(value: Int) = (value * 2 * NativeUi.scale(activity)).toInt()
 
     private fun videoBarButton(label: String, run: () -> Unit): Button {
-        return Button(activity).apply {
-            text = label
-            isAllCaps = false
-            includeFontPadding = false
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            if (Build.VERSION.SDK_INT >= 21) {
-                backgroundTintList = null
-                stateListAnimator = null
-                elevation = 0f
-            }
-            if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
-            NativeUi.textSize(this, 28f)
-            maxLines = 1
-            setPadding(videoBarSize(14), 0, videoBarSize(14), 0)
-            background = GlassUi.surface(this, 24f, video = true, dark = true, faint = true)
-            setTextColor(Color.WHITE)
-            isFocusable = true
-            isFocusableInTouchMode = true
-            NativeUi.touchClicks(this)
+        return PlaybackChrome.button(activity, label) { run(); showVideoBar() }.apply {
             setOnKeyListener { view, key, event -> if (event.action == KeyEvent.ACTION_DOWN && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)) moveBarFocus(view, key == KeyEvent.KEYCODE_DPAD_LEFT) else false }
-            setOnClickListener { run(); showVideoBar() }
         }
     }
 
@@ -1035,8 +1012,8 @@ internal class BrowserVideoController(
         val bar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = GlassUi.surface(this, 0f, video = true, dark = true, dense = true, border = false)
-            setPadding(videoBarSize(12), videoBarSize(10), videoBarSize(12), videoBarSize(12))
+            background = PlaybackChrome.panel(this)
+            setPadding(videoBarSize(12), videoBarSize(10), videoBarSize(12), videoBarSize(10))
             visibility = View.GONE
             isFocusable = false
             isFocusableInTouchMode = false
@@ -1045,8 +1022,7 @@ internal class BrowserVideoController(
         val playButton = videoBarButton("播放") { toggleVideoPlay() }
         val forwardButton = videoBarButton("快进") { seekVideoBy(10_000) }.apply { contentDescription = "快进 10 秒" }
         val exitButton = videoBarButton("退出全屏") { exitVideoBar() }
-        val barButtons = listOf(rewindButton, playButton, forwardButton, exitButton)
-        val widest = barButtons.maxOf {
+        val widest = listOf(rewindButton, playButton, forwardButton, exitButton).maxOf {
             it.paint.measureText(it.text.toString()).toInt() + 1 + it.paddingLeft + it.paddingRight
         }
         bar.addView(rewindButton, LinearLayout.LayoutParams(widest, videoBarSize(40)).apply { marginEnd = videoBarSize(8) })
@@ -1054,37 +1030,14 @@ internal class BrowserVideoController(
             bar.addView(it, LinearLayout.LayoutParams(widest, videoBarSize(40)).apply { marginEnd = videoBarSize(8) })
         }
         bar.addView(forwardButton, LinearLayout.LayoutParams(widest, videoBarSize(40)).apply { marginEnd = videoBarSize(8) })
-        barSeek = object : SeekBar(activity) {
-            private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-            private val track = android.graphics.RectF()
-
-            override fun onDraw(canvas: android.graphics.Canvas) {
-                val start = paddingLeft.toFloat()
-                val end = (width - paddingRight).coerceAtLeast(paddingLeft).toFloat()
-                val center = height / 2f
-                val radius = videoBarSize(2).coerceAtLeast(1).toFloat()
-                val fraction = if (max > 0) progress.toFloat() / max else 0f
-                val thumbX = start + (end - start) * fraction
-                track.set(start, center - radius, end, center + radius)
-                paint.color = if (isEnabled) 0x80ffffff.toInt() else 0x40ffffff
-                canvas.drawRoundRect(track, radius, radius, paint)
-                paint.color = if (isEnabled) Color.WHITE else 0x80ffffff.toInt()
-                if (thumbX > start) {
-                    track.right = thumbX
-                    canvas.drawRoundRect(track, radius, radius, paint)
-                }
-                canvas.drawCircle(thumbX, center, videoBarSize(6).coerceAtLeast(1).toFloat(), paint)
-            }
-        }.apply {
-            thumb = null
-            setThumbOffset(0)
+        barSeek = PlaybackSeekBar(activity).apply {
             setPadding(videoBarSize(10), 0, videoBarSize(10), 0)
             max = 0
             progress = 0
             isFocusable = true
             isFocusableInTouchMode = true
             contentDescription = "播放进度，按确认调整"
-            background = GlassUi.surface(this, 10f, video = true, dark = true, faint = true)
+            background = PlaybackChrome.buttonBackground(this, 24f, activateAsFocused = true)
             setOnFocusChangeListener { _, focused ->
                 if (!focused) {
                     seekEditing = false
@@ -1196,7 +1149,10 @@ internal class BrowserVideoController(
         loopButton?.isActivated = loopVideo
         bar.findViewWithTag<View>("native-settings")?.visibility = if (pagePlayer!=null) View.VISIBLE else View.GONE
         bar.visibility = View.VISIBLE
-        if (opening) (lastBarFocus?.takeIf { it.isAttachedToWindow && it.visibility == View.VISIBLE && it.isFocusable } ?: barPlay)?.requestFocus()
+        if (opening) {
+            val target = lastBarFocus?.takeIf { it.isAttachedToWindow && it.visibility == View.VISIBLE && it.isFocusable } ?: barPlay
+            target?.post { target.requestFocusFromTouch() }
+        }
         root.removeCallbacks(barHide)
         if (speedRow == null) root.postDelayed(barHide, BAR_AUTO_HIDE_MS)
         startBarPoll()
@@ -1377,7 +1333,7 @@ internal class BrowserVideoController(
         playDetectedVideo {}
     }
 
-    private fun speedLabel(rate: Float) = rate.toString().removeSuffix(".0") + "×"
+    private fun speedLabel(rate: Float) = PlaybackChrome.speedLabel(rate)
 
     private fun toggleSpeedRow() {
         if (speedRow != null) {
@@ -1385,28 +1341,24 @@ internal class BrowserVideoController(
             return
         }
         val bar = videoBarView ?: return
-        val row = LinearLayout(activity).apply {
-            background = GlassUi.surface(this, 0f, video = true, dark = true, dense = true, border = false)
-            setPadding(videoBarSize(8), videoBarSize(6), videoBarSize(8), videoBarSize(6))
-        }
-        for (rate in videoSpeeds) {
-            val choice = videoBarButton(speedLabel(rate)) { closeSpeedRow(); setVideoSpeed(rate) }
-            choice.isActivated = rate == videoSpeed
-            choice.id = View.generateViewId()
-            choice.nextFocusDownId = choice.id
-            choice.nextFocusUpId = choice.id
-            row.addView(choice, LinearLayout.LayoutParams(-2, videoBarSize(40)))
+        val row = PlaybackChrome.speedList(activity, videoSpeeds, videoSpeed) {
+            closeSpeedRow()
+            setVideoSpeed(it)
         }
         speedRow = row
-        root.addView(row, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { bottomMargin = bar.height })
-        row.getChildAt(videoSpeeds.indexOf(videoSpeed).coerceAtLeast(0)).requestFocus()
+        root.addView(row, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = bar.height + videoBarSize(4)
+            marginEnd = (bar.width - (speedButton?.right ?: bar.width)).coerceAtLeast(videoBarSize(12))
+        })
+        val target = row.getChildAt(videoSpeeds.indexOf(videoSpeed).coerceAtLeast(0))
+        target?.post { target.requestFocusFromTouch() }
     }
 
     private fun closeSpeedRow(restoreFocus: Boolean = true) {
         val row = speedRow ?: return
         speedRow = null
         root.removeView(row)
-        if (restoreFocus) speedButton?.requestFocus()
+        if (restoreFocus) speedButton?.requestFocusFromTouch()
     }
 
     private fun setVideoSpeed(rate: Float): Boolean {

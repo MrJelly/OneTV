@@ -376,10 +376,16 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                     val ok = try { commands.run(cmd, value) } finally {
                         if (importsPlaylist) playlistImports.release()
                     }
+                    val detail = textMessage.get()
                     reply(
                         out,
                         if (ok) 200 else 409,
-                        if (cmd == "inputText") textMessage.get() else if (ok) "已执行" else "操作未完成，请检查电视连接。",
+                        when {
+                            cmd == "inputText" -> detail
+                            ok -> "已执行"
+                            detail.isNotBlank() -> detail
+                            else -> "操作未完成，请检查电视连接。"
+                        },
                         keepAlive
                     )
                     return keepAlive

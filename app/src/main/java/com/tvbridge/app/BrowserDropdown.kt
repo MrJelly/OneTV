@@ -15,10 +15,11 @@ import android.widget.ImageView
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
+import com.tvbridge.browserui.PlaybackButtonStyle
 
 internal object BrowserChromeStyle {
     const val RADIUS_DP = 18f
-    fun background(view: View) = GlassUi.surface(view, RADIUS_DP, video = true, dark = true, faint = true, brighterVideo = true)
+    fun background(view: View) = PlaybackButtonStyle.panelBackground(NativeUi.scale(view.context), RADIUS_DP)
 }
 
 internal object BrowserDropdown {
@@ -198,7 +199,7 @@ internal object BrowserDropdown {
                 addView(android.widget.Button(activity).apply {
                     text = row.label
                     NativeUi.styleDialogAction(this, video = true, dark = true)
-                    background = GlassUi.settingsRow(this, video = true, dark = true, heightPx = dp(40), brighterVideo = true)
+                    background = PlaybackButtonStyle.listRowStateList(NativeUi.scale(activity), 16f)
                     NativeUi.textSize(this, 28f)
                     includeFontPadding = false
                     minWidth = dp(120)
@@ -303,8 +304,7 @@ internal object BrowserDropdown {
             setPadding(dp(if (row.indent) 26 else 10), 0, dp(10), 0)
             isFocusable = true
             isFocusableInTouchMode = true
-            isSelected = row.checked
-            background = GlassUi.settingsRow(this, video = true, dark = true, heightPx = dp(40), brighterVideo = true)
+            background = PlaybackButtonStyle.listRowStateList(NativeUi.scale(activity), 16f)
         }
         val label = TextView(activity).apply {
             text = row.label

@@ -21,6 +21,16 @@ class PointerGestures : AccessibilityService() {
         val ready: Boolean get() = bound != null
         val overlayContext: Context? get() = bound
 
+        fun performGlobal(service: AccessibilityService, cmd: String): Boolean = when (cmd) {
+            "back" -> service.performGlobalAction(GLOBAL_ACTION_BACK)
+            "home" -> service.performGlobalAction(GLOBAL_ACTION_HOME)
+            "recents" -> service.performGlobalAction(GLOBAL_ACTION_RECENTS)
+            "power" -> Build.VERSION.SDK_INT >= 21 && service.performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+            else -> false
+        }
+
+        fun performSystemAction(cmd: String): Boolean = bound?.let { performGlobal(it, cmd) } == true
+
         @WorkerThread
         fun tap(x: Int, y: Int): Boolean? =
             send(x, y, x, y, ViewConfiguration.getTapTimeout().toLong())

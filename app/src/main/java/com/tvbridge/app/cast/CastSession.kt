@@ -1,0 +1,378 @@
+package com.tvbridge.app.cast
+
+import com.tvbridge.app.cast.upnp.DidlParser
+import java.util.concurrent.CopyOnWriteArrayList
+
+enum class TransportState { NO_MEDIA_PRESENT, TRANSITIONING, PLAYING, PAUSED_PLAYBACK, STOPPED }
+
+interface PlayerPort {
+    fun prepareAndPlay(uri: String)
+    fun play()
+    fun pause()
+    fun seekTo(ms: Long)
+    fun stop()
+    fun currentPositionMs(): Long
+    fun currentDurationMs(): Long
+
+    fun currentBufferedPositionMs(): Long = 0L
+
+    fun isLive(): Boolean = false
+
+    fun setPlaybackSpeed(speed: Float) = Unit
+}
+
+fun interface VolumeSink {
+    fun onVolumeChanged(percent: Int)
+}
+
+fun interface MuteSink {
+    fun onMuteChanged(muted: Boolean)
+}
+
+fun interface SpeedSink {
+    fun onSpeedChanged(speed: Float)
+}
+
+class CastSession(
+    private val port: PlayerPort,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+
+    fun interface Listener {
+        fun onStateChanged(state: TransportState)
+    }
+
+    fun interface AudioListener {
+        fun onAudioChanged(volume: Int, muted: Boolean)
+    }
+
+    private val lock = Any()
+    private val listeners = CopyOnWriteArrayList<Listener>()
+    private val audioListeners = CopyOnWriteArrayList<AudioListener>()
+    @Volatile private var volumeSink: VolumeSink? = null
+    @Volatile private var muteSink: MuteSink? = null
+    @Volatile private var speedSink: SpeedSink? = null
+
+    @Volatile var state: TransportState = TransportState.NO_MEDIA_PRESENT
+        private set
+    @Volatile var currentUri: String? = null
+        private set
+    @Volatile var currentSenderHost: String? = null
+        private set
+    @Volatile var currentTitle: String? = null
+        private set
+    @Volatile var currentMetaData: String? = null
+        private set
+    @Volatile var volume: Int = 100
+        private set
+    @Volatile var muted: Boolean = false
+        private set
+    @Volatile var playbackSpeed: Float = PlaybackSpeedPolicy.DEFAULT_SPEED
+        private set
+    @Volatile var lastError: String? = null
+        private set
+    @Volatile var endedNaturally: Boolean = false
+        private set
+
+    private var generation: Long = 0L
+
+    private var elapsedAccumulatedMs = 0L
+    private var elapsedRunningSinceMs: Long? = null
+
+    fun mediaGeneration(): Long = synchronized(lock) { generation }
+
+    fun isLive(): Boolean = port.isLive()
+
+    fun addListener(l: Listener) {
+        listeners += l
+    }
+
+    fun removeListener(l: Listener) {
+        listeners -= l
+    }
+
+    fun addAudioListener(l: AudioListener) {
+        audioListeners += l
+    }
+
+    fun removeAudioListener(l: AudioListener) {
+        audioListeners -= l
+    }
+
+    fun setVolumeSink(sink: VolumeSink) {
+        volumeSink = sink
+    }
+
+    fun setMuteSink(sink: MuteSink) {
+        muteSink = sink
+    }
+
+    fun setSpeedSink(sink: SpeedSink) {
+        speedSink = sink
+    }
+
+    @JvmOverloads
+    fun setUri(uri: String?, metaData: String?, senderHost: String? = null) {
+        val next = synchronized(lock) {
+            if (state != TransportState.NO_MEDIA_PRESENT && state != TransportState.STOPPED) {
+                port.stop()
+            }
+            generation++
+            val normalizedSender = LoopbackUriRewriter.normalizeSenderHost(senderHost)
+            val resolvedUri = LoopbackUriRewriter.rewrite(uri, normalizedSender)?.takeIf { it.isNotEmpty() }
+            currentUri = resolvedUri
+            currentSenderHost = resolvedUri?.let { normalizedSender }
+            currentMetaData = currentUri?.let { metaData }
+            currentTitle = currentMetaData?.let { DidlParser.extractTitle(it) }
+            lastError = null
+            endedNaturally = false
+            resetPlaybackSpeedLocked()
+            resetElapsedLocked()
+            state = TransportState.NO_MEDIA_PRESENT
+            state
+        }
+        notifyListeners(next)
+    }
+
+    fun play() {
+        val next: TransportState? = synchronized(lock) {
+            when (state) {
+                TransportState.PAUSED_PLAYBACK -> {
+                    port.play()
+                    markElapsedRunningLocked()
+                    state = TransportState.PLAYING
+                    state
+                }
+                TransportState.PLAYING, TransportState.TRANSITIONING -> null
+                else -> {
+                    val uri = currentUri ?: return
+                    lastError = null
+                    port.prepareAndPlay(uri)
+                    resetElapsedLocked()
+                    markElapsedRunningLocked()
+                    state = TransportState.TRANSITIONING
+                    state
+                }
+            }
+        }
+        next?.let(::notifyListeners)
+    }
+
+    fun pause() {
+        val next: TransportState? = synchronized(lock) {
+            when (state) {
+                TransportState.PLAYING, TransportState.PAUSED_PLAYBACK -> {
+                    port.pause()
+                    markElapsedPausedLocked()
+                    state = TransportState.PAUSED_PLAYBACK
+                    state
+                }
+                else -> null
+            }
+        }
+        next?.let(::notifyListeners)
+    }
+
+    fun resume() {
+        val next: TransportState? = synchronized(lock) {
+            when (state) {
+                TransportState.PAUSED_PLAYBACK -> {
+                    port.play()
+                    markElapsedRunningLocked()
+                    state = TransportState.PLAYING
+                    state
+                }
+                TransportState.TRANSITIONING -> null
+                TransportState.PLAYING -> null
+                else -> {
+                    val uri = currentUri ?: return
+                    lastError = null
+                    port.prepareAndPlay(uri)
+                    resetElapsedLocked()
+                    markElapsedRunningLocked()
+                    state = TransportState.TRANSITIONING
+                    state
+                }
+            }
+        }
+        next?.let(::notifyListeners)
+    }
+
+    fun stop() {
+        val next = synchronized(lock) {
+            port.stop()
+            resetElapsedLocked()
+            endedNaturally = false
+            state = TransportState.STOPPED
+            state
+        }
+        notifyListeners(next)
+    }
+
+    fun seekTo(ms: Long) {
+        synchronized(lock) {
+
+            if (isLive()) return
+            when (state) {
+                TransportState.PLAYING, TransportState.PAUSED_PLAYBACK, TransportState.TRANSITIONING ->
+                    port.seekTo(ms)
+                else -> Unit
+            }
+        }
+    }
+
+    fun cyclePlaybackSpeed(): Float? {
+        val next = synchronized(lock) {
+            if (!canAdjustSpeedLocked()) return null
+            val candidate = PlaybackSpeedPolicy.nextSpeed(playbackSpeed)
+            playbackSpeed = candidate
+            port.setPlaybackSpeed(candidate)
+            candidate
+        }
+        speedSink?.onSpeedChanged(next)
+        return next
+    }
+
+    fun setPlaybackSpeed(speed: Float): Boolean {
+        val applied = synchronized(lock) {
+            if (!canAdjustSpeedLocked()) return false
+            val matched = PlaybackSpeedPolicy.STEPS.firstOrNull { kotlin.math.abs(it - speed) < 0.001f }
+                ?: return false
+            playbackSpeed = matched
+            port.setPlaybackSpeed(matched)
+            matched
+        }
+        speedSink?.onSpeedChanged(applied)
+        return true
+    }
+
+    private fun canAdjustSpeedLocked(): Boolean {
+        if (isLive()) return false
+        return when (state) {
+            TransportState.PLAYING, TransportState.PAUSED_PLAYBACK, TransportState.TRANSITIONING -> true
+            else -> false
+        }
+    }
+
+    private fun resetPlaybackSpeedLocked() {
+        playbackSpeed = PlaybackSpeedPolicy.DEFAULT_SPEED
+        port.setPlaybackSpeed(PlaybackSpeedPolicy.DEFAULT_SPEED)
+    }
+
+    @JvmOverloads
+    fun onPlayerPrepared(expectedGeneration: Long? = null) {
+        val next: TransportState? = synchronized(lock) {
+            if (expectedGeneration != null && expectedGeneration != generation) return
+            lastError = null
+            if (isLive() && playbackSpeed != PlaybackSpeedPolicy.DEFAULT_SPEED) {
+                resetPlaybackSpeedLocked()
+            }
+            if (state == TransportState.TRANSITIONING) {
+                state = TransportState.PLAYING
+                state
+            } else {
+                null
+            }
+        }
+        next?.let(::notifyListeners)
+    }
+
+    @JvmOverloads
+    fun onPlayerEnded(expectedGeneration: Long? = null) {
+        val next: TransportState? = synchronized(lock) {
+            if (expectedGeneration != null && expectedGeneration != generation) return
+            if (state != TransportState.STOPPED && state != TransportState.NO_MEDIA_PRESENT) {
+                port.stop()
+                resetElapsedLocked()
+                endedNaturally = true
+                state = TransportState.STOPPED
+                state
+            } else {
+                null
+            }
+        }
+        next?.let(::notifyListeners)
+    }
+
+    @JvmOverloads
+    fun onPlayerError(expectedGeneration: Long? = null, reason: String? = null) {
+        val next: TransportState? = synchronized(lock) {
+            if (expectedGeneration != null && expectedGeneration != generation) return
+            lastError = reason?.takeIf { it.isNotBlank() } ?: "PLAYBACK_ERROR"
+            endedNaturally = false
+            if (state != TransportState.STOPPED) {
+                port.stop()
+                resetElapsedLocked()
+                state = TransportState.STOPPED
+                state
+            } else {
+                null
+            }
+        }
+        next?.let(::notifyListeners)
+    }
+
+    fun bufferedPositionMs(): Long = synchronized(lock) {
+        when (state) {
+            TransportState.PLAYING, TransportState.PAUSED_PLAYBACK, TransportState.TRANSITIONING ->
+                if (isLive()) 0L else port.currentBufferedPositionMs().coerceAtLeast(0L)
+            else -> 0L
+        }
+    }
+
+    fun positionMs(): Long = synchronized(lock) {
+        when (state) {
+            TransportState.PLAYING, TransportState.PAUSED_PLAYBACK, TransportState.TRANSITIONING ->
+                if (isLive()) elapsedMsLocked() else port.currentPositionMs().coerceAtLeast(0)
+            else -> 0L
+        }
+    }
+
+    fun durationMs(): Long = synchronized(lock) {
+        when (state) {
+            TransportState.PLAYING, TransportState.PAUSED_PLAYBACK, TransportState.TRANSITIONING ->
+                if (isLive()) 0L else port.currentDurationMs().coerceAtLeast(0)
+            else -> 0L
+        }
+    }
+
+    private fun elapsedMsLocked(): Long =
+        elapsedAccumulatedMs + (elapsedRunningSinceMs?.let { (clockMs() - it).coerceAtLeast(0) } ?: 0L)
+
+    private fun markElapsedRunningLocked() {
+        if (elapsedRunningSinceMs == null) elapsedRunningSinceMs = clockMs()
+    }
+
+    private fun markElapsedPausedLocked() {
+        elapsedRunningSinceMs?.let { elapsedAccumulatedMs += (clockMs() - it).coerceAtLeast(0) }
+        elapsedRunningSinceMs = null
+    }
+
+    private fun resetElapsedLocked() {
+        elapsedAccumulatedMs = 0L
+        elapsedRunningSinceMs = null
+    }
+
+    fun setVolume(percent: Int) {
+        val clamped = VolumeMath.clampPercent(percent)
+        val currentMuted = synchronized(lock) {
+            volume = clamped
+            muted
+        }
+        volumeSink?.onVolumeChanged(clamped)
+        audioListeners.forEach { it.onAudioChanged(clamped, currentMuted) }
+    }
+
+    fun setMute(mute: Boolean) {
+        val currentVol = synchronized(lock) {
+            muted = mute
+            volume
+        }
+        muteSink?.onMuteChanged(mute)
+        audioListeners.forEach { it.onAudioChanged(currentVol, mute) }
+    }
+
+    private fun notifyListeners(next: TransportState) {
+        listeners.forEach { it.onStateChanged(next) }
+    }
+}

@@ -100,7 +100,7 @@ object NativeUi {
             setTextColor(GlassUi.colors(context))
             if(android.os.Build.VERSION.SDK_INT>=21){backgroundTintList=null;stateListAnimator=null}
             if(android.os.Build.VERSION.SDK_INT>=26)defaultFocusHighlightEnabled=false
-            background=GlassUi.surface(this,16f,faint=true,plain=true)
+            background=GlassUi.settingsRow(this)
             if(value.isNotEmpty())setCompoundDrawablesRelative(null,null,trailing(this,value,ink=true),null)
             isSelected=selected
             NativeUi.touchClicks(this)
@@ -113,7 +113,7 @@ object NativeUi {
         button.minWidth=0;button.minimumWidth=0;button.minHeight=0;button.minimumHeight=0
         if(android.os.Build.VERSION.SDK_INT>=21){button.backgroundTintList=null;button.stateListAnimator=null;button.elevation=0f}
         button.setPadding(dp(8),0,dp(8),0)
-        button.background=GlassUi.surface(button,18f,null,video=video,dark=dark,faint=true,scene=!video&&detail==null,detail=detail)
+        button.background=GlassUi.surface(button,18f,null,video=video,dark=dark,faint=true,scene=!video&&detail==null,detail=detail,nested=!video&&detail!=null)
         button.setTextColor(GlassUi.colors(context,dark?:HomeAppearance.dark(context)))
         button.setTypeface(null,android.graphics.Typeface.NORMAL)
     }
@@ -161,7 +161,7 @@ object NativeUi {
         val detail=GlassUi.activity(context)?.window?.decorView?.findViewWithTag<View>(CONTROL_DETAIL)?.takeIf{it.isShown&&it.width>0&&it.height>0}
         var dialogWidth=minOf(dp(widthDp?:if(compact)300 else if(custom!=null)430 else if(list!=null)380 else 340),detail?.width?:(context.resources.displayMetrics.widthPixels*.76f).toInt())
         val buttons=listOf(AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_POSITIVE).mapNotNull{which->value.getButton(which)?.takeIf{it.visibility==View.VISIBLE}?.let{which to it}}
-        val panel=android.widget.LinearLayout(context).apply{orientation=android.widget.LinearLayout.VERTICAL;setPadding(dp(16),dp(14),dp(16),dp(14));background=GlassUi.surface(this,28f,video=video,dark=dark,dense=video||detail==null,scene=!video&&detail==null,detail=detail,brighterVideo=browserStyle)}
+        val panel=android.widget.LinearLayout(context).apply{orientation=android.widget.LinearLayout.VERTICAL;setPadding(dp(16),dp(14),dp(16),dp(14));background=GlassUi.surface(this,28f,video=video,dark=dark,dense=video||detail==null,scene=!video&&detail==null,detail=detail)}
         if(compact)panel.setPadding(dp(12),dp(8),dp(12),dp(8))
         if(title!=null&&title.text.isNotBlank()){
             detach(title);textSize(title,34f);title.setTextColor(GlassUi.colors(context,dark?:HomeAppearance.dark(context)).defaultColor);title.setTypeface(null,android.graphics.Typeface.BOLD);title.setPadding(0,0,0,0)
@@ -175,7 +175,7 @@ object NativeUi {
         if(custom!=null){detach(custom);custom.setPadding(0,0,0,0);panel.addView(custom,android.widget.LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=if(compact||buttons.isEmpty())0 else dp(12)})}
         if(list!=null){
             detach(list);list.isSoundEffectsEnabled=false;list.divider=null;list.dividerHeight=dp(6);list.isVerticalScrollBarEnabled=false;list.setPadding(0,0,0,0)
-            list.selector=GlassUi.selectedBorder(list,18f)
+            list.selector=android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
             val original=list.adapter
             val checked=(0 until original.count).filter{list.isItemChecked(it)}
             list.adapter=object:android.widget.BaseAdapter(){
@@ -184,7 +184,10 @@ object NativeUi {
                 override fun getItemId(position:Int)=original.getItemId(position)
                 override fun getView(position:Int,convert:View?,parent:ViewGroup):View=original.getView(position,convert,parent).also{row->
                     row.layoutParams=android.widget.AbsListView.LayoutParams(-1,dp(44))
-                    if(row is android.widget.TextView){row.setTextColor(GlassUi.colors(context));textSize(row,30f);row.gravity=android.view.Gravity.CENTER_VERTICAL;row.setPadding(dp(16),0,dp(16),0);row.minimumHeight=dp(38);row.background=null
+                    if(row is android.widget.TextView){row.setTextColor(GlassUi.colors(context,dark?:HomeAppearance.dark(context)));textSize(row,30f);row.gravity=android.view.Gravity.CENTER_VERTICAL;row.setPadding(dp(16),0,dp(16),0);row.minimumHeight=dp(38)
+                        if(row.background==null)row.background=GlassUi.settingsRow(row,video=video,dark=dark,heightPx=dp(44))
+                        val selPos=(parent as? android.widget.AbsListView)?.selectedItemPosition?:-1
+                        row.isSelected=list.hasFocus()&&selPos==position
                         listIcons.getOrNull(position)?.let{key->
                             val size=dp(18)
                             val icon=AppIcons.Vector(key){row.currentTextColor}.apply{setBounds(0,0,size,size)}
@@ -193,6 +196,17 @@ object NativeUi {
                         }
                     }
                 }
+            }
+            fun syncListSelection(position:Int=list.selectedItemPosition){
+                val active=list.hasFocus()
+                for(i in 0 until list.childCount){
+                    list.getChildAt(i).isSelected=active&&(list.firstVisiblePosition+i==position)
+                }
+            }
+            list.setOnFocusChangeListener{_,_->syncListSelection()}
+            list.onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
+                override fun onNothingSelected(parent:android.widget.AdapterView<*>?){syncListSelection(-1)}
+                override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:View?,position:Int,id:Long){syncListSelection(position)}
             }
             checked.forEach{list.setItemChecked(it,true)}
             panel.addView(list,android.widget.LinearLayout.LayoutParams(-1,if(maxListHeightDp!=null)dp(maxListHeightDp)else if(tallList)minOf(dp(320),(context.resources.displayMetrics.heightPixels*.60f).toInt())else dp((original.count*44+6*(original.count-1).coerceAtLeast(0)).coerceIn(44,300))).apply{bottomMargin=dp(12)})

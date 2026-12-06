@@ -42,10 +42,11 @@ class AdbRemote(context:Context){
     private var adbOutput:OutputStream?=null
     private var adbPort=-1
     private var adbLocalId=1
+    @Volatile private var lastAutoProbeAt=0L
     fun enabled()=prefs.getBoolean("enabled",false)
     fun port()=prefs.getInt("port",5555)
     fun disconnect(){
-        synchronized(connectionStateLock){connectionGeneration++;prefs.edit().putBoolean("enabled",false).apply();ready=false}
+        synchronized(connectionStateLock){connectionGeneration++;prefs.edit().putBoolean("enabled",false).putBoolean("manual_disconnect",true).apply();ready=false}
         runCatching{adbSocket?.close()}
         runCatching{connectingSocket?.close()}
         message="已关闭 ADB 系统遥控"
@@ -65,10 +66,24 @@ class AdbRemote(context:Context){
             ready=false;message="系统遥控暂未连接，请检查电视调试授权";false
         }
     }
+    fun tryAutoConnect():Boolean {
+        if(ready)return true
+        if(enabled())return restore()
+        if(prefs.getBoolean("manual_disconnect",false))return false
+        val now=SystemClock.elapsedRealtime()
+        if(now-lastAutoProbeAt<10_000L)return false
+        lastAutoProbeAt=now
+        if(connect(port()))return true
+        if(WirelessAdbBackend.supported()){
+            val discovered=WirelessAdbBackend.discoverConnectPort(appContext)
+            if(discovered in 1024..65535&&discovered!=port())return connect(discovered)
+        }
+        return false
+    }
     fun connect(port:Int):Boolean = synchronized(adbLock) {
         if(port !in 1024..65535){message="端口应为 1024–65535";return false}
         val generation=connectionGeneration
-        try{val result=shell("echo tvbridge-adb-ready",port,true);check(result.contains("tvbridge-adb-ready")){"ADB 测试未通过"};synchronized(connectionStateLock){check(generation==connectionGeneration){"连接已取消"};prefs.edit().putInt("port",port).putBoolean("enabled",true).apply();ready=true};message="ADB 已授权，可跨应用遥控";true}catch(e:Exception){if(generation!=connectionGeneration){closeAdb();return@synchronized false};ready=false;message="连接未完成：${e.message?:"请检查调试端口和屏幕授权"}";false}
+        try{val result=shell("echo tvbridge-adb-ready",port,true);check(result.contains("tvbridge-adb-ready")){"ADB 测试未通过"};synchronized(connectionStateLock){check(generation==connectionGeneration){"连接已取消"};prefs.edit().putInt("port",port).putBoolean("enabled",true).putBoolean("manual_disconnect",false).apply();ready=true};message="ADB 已授权，可跨应用遥控";true}catch(e:Exception){if(generation!=connectionGeneration){closeAdb();return@synchronized false};ready=false;message=when(e){is EOFException->"ADB 端口被其他设备占用或连接被断开，请先断开电脑 ADB 后重试";is ConnectException->"ADB 调试未开启，请先开启设备 ADB 或无线调试";else->"ADB 不可用：${e.message?:"请检查调试端口和屏幕授权"}"};false}
     }
     @Volatile var authReport:List<Pair<String,Boolean>> = emptyList()
         private set
@@ -320,10 +335,22 @@ class AdbRemote(context:Context){
         }catch(_:Exception){false}
     }
     fun command(cmd:String):Boolean {
-        if(!enabled())return false
-        if(cmd=="liveOpen")return try{shell("am start -n com.tvbridge.app/.MainActivity --ez open_live true",port(),false);true}catch(_:Exception){ready=false;false}
-        val key=when(cmd){"up"->19;"down"->20;"left"->21;"right"->22;"ok"->23;"back"->4;"home"->3;"recents"->187;"power"->26;"volumeUp"->24;"volumeDown"->25;"volumeMute"->164;else->return false}
-        return try{val output=shell("input keyevent "+(if(cmd=="power")"--longpress " else "")+key,port(),false);check(!Regex("permission denied|exception|usage:|error:|unknown|not found",RegexOption.IGNORE_CASE).containsMatchIn(output)){"设备拒绝此输入命令"};ready=true;true}catch(e:Exception){ready=false;message="ADB 已断开，请重新连接：${e.message.orEmpty()}";false}
+        val useAdb=enabled()
+        if(!useAdb&&!ShizukuBridge.isReady())return false
+        fun exec(shellCmd:String):String? = if(useAdb)shell(shellCmd,port(),false) else ShizukuBridge.exec(shellCmd,5000)
+        val inputCmd=when(cmd){
+            "liveOpen"->"am start -n com.tvbridge.app/.MainActivity --ez open_live true"
+            else->{
+                val key=when(cmd){"up"->19;"down"->20;"left"->21;"right"->22;"ok"->23;"back"->4;"home"->3;"menu"->82;"recents"->187;"power"->26;"volumeUp"->24;"volumeDown"->25;"volumeMute"->164;else->return false}
+                "input keyevent "+(if(cmd=="power"&&android.os.Build.VERSION.SDK_INT>=21)"--longpress " else "")+key
+            }
+        }
+        return try{
+            val output=exec(inputCmd)?:return false
+            if(cmd!="liveOpen")check(!Regex("permission denied|exception|usage:|error:|unknown|not found",RegexOption.IGNORE_CASE).containsMatchIn(output)){"设备拒绝此输入命令"}
+            if(useAdb)ready=true
+            true
+        }catch(e:Exception){if(useAdb){ready=false;message="ADB 已断开，请重新连接：${e.message.orEmpty()}"};false}
     }
     fun pointerTap(x:Int,y:Int)=pointerInput("input tap ${x.coerceIn(0,16384)} ${y.coerceIn(0,16384)}")
     fun sendText(text:String):Boolean {
@@ -396,7 +423,7 @@ class AdbRemote(context:Context){
     }
     private fun shell(command:String,port:Int,authorize:Boolean,timeout:Int=5000,payload:File?=null):String = synchronized(adbLock){
         if(!authorize)check(enabled()){"ADB 已关闭"}
-        if(adbSocket!=null&&SystemClock.elapsedRealtime()-lastAdbUse>=15_000){
+        if(adbSocket!=null&&SystemClock.elapsedRealtime()-lastAdbUse>=60_000){
             runCatching{check(shellExchange("echo one-connection-check",port,false,2500,null).contains("one-connection-check"))}
                 .onFailure{closeAdb()}
         }

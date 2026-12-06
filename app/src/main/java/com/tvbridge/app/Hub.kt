@@ -3,6 +3,7 @@ package com.tvbridge.app
 import android.content.*
 import android.media.AudioManager
 import android.os.*
+import com.tvbridge.app.cast.CastReceiver
 import org.json.JSONObject
 import java.util.concurrent.*
 
@@ -211,6 +212,14 @@ object Hub {
                     val ok=when(cmd){"liveImport"->live.importText(value);"liveSubscribe"->live.subscribe(value);"liveSource"->{live.selectSource(value);true};"liveFavorite"->{live.toggleFavorite(value);true};"liveRemove"->{live.removeSource(value);true};else->{val item=JSONObject(value);live.addDirect(item.optString("name"),item.optString("url"))}}
                     main.post{activity?.liveUpdated(cmd=="liveSource")};return@LanServer ok
                 }
+                if(activity?.visible!=true&&BrowserActivity.active==null&&GeckoPluginBridge.remoteState==null&&cmd in setOf("up","down","left","right","ok","back","menu","home","recents")){
+                    if(adb.tryAutoConnect()||ShizukuBridge.isReady()){
+                        if(adb.command(cmd))return@LanServer true
+                    }
+                    if(DesktopGuardService.performSystemAction(cmd)||PointerGestures.performSystemAction(cmd))return@LanServer true
+                    textMessage.set(adb.message.ifBlank{"ADB 不可用，请开启设备 ADB/无线调试或断开其他占用"})
+                    return@LanServer false
+                }
                 val done=CountDownLatch(1);var result=false
                 main.post{try{
                     val a=activity
@@ -261,13 +270,18 @@ object Hub {
                 }
                 if(result){return@LanServer true}
                 if(cmd.startsWith("browser")){return@LanServer false}
-                if(adb.enabled()&&(adb.ready||adb.restore()))return@LanServer adb.command(cmd)
+                if(adb.tryAutoConnect()||ShizukuBridge.isReady()){
+                    if(adb.command(cmd))return@LanServer true
+                }
+                if(DesktopGuardService.performSystemAction(cmd)||PointerGestures.performSystemAction(cmd))return@LanServer true
+                textMessage.set(adb.message.ifBlank{"ADB 不可用，请开启设备 ADB/无线调试或断开其他占用"})
                 false
             }.also{s->
                 s.capabilities{JSONObject().put("browserSettings",BrowserStores(app).settings.snapshot()).put("browser",JSONObject(BrowserActivity.active?.remotePlaybackState()?:GeckoPluginBridge.remoteState?:"{}").apply{if(!has("history"))put("history",BrowserStores(app).history.toJson())}).put("appearance",if(HomeAppearance.dark(app))"dark"else "light").put("systemRemote",adb.ready).put("adbEnabled",adb.enabled()).put("adbReady",adb.ready).put("adbMessage",adb.message).put("engineNeeded",false).put("engineInstalled",true).put("pointerInputReady",pointerInputReady).put("pointerReady",GlobalPointer.enabled&&pointerInputReady).put("overlayAllowed",GlobalPointer.canShow(app)).put("foreground",activity?.visible==true||BrowserActivity.active!=null||GeckoPluginBridge.remoteState!=null).put("version",app.packageManager.getPackageInfo(app.packageName,0).versionName).put("bootEnabled",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getBoolean("boot",false)).put("bootState",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getString("boot_status","unknown")).toString()}
                 s.liveImport{live.importReader(it)};s.liveData{live.snapshot(it)};s.appsData{appsSnapshot(it)};s.appArtwork{appArtwork(it)};s.liveMessage{live.lastMessage};s.playbackData{PlaybackDiagnostics.snapshot()};s.textMessage{textMessage.get().orEmpty().also{textMessage.remove()}};s.start()
             };error=""
         }catch(e:Exception){error=e.message.orEmpty();server=null}
+        CastReceiver.start(app)
     }
-    fun stop(){main.post{GlobalPointer.hide()};AppThreads.onBoot{synchronized(this){server?.close();server=null}}}
+    fun stop(){main.post{GlobalPointer.hide()};AppThreads.onBoot{synchronized(this){server?.close();server=null;CastReceiver.stop()}}}
 }

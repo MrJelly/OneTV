@@ -407,8 +407,8 @@ object GlassUi {
         plain: Boolean = false,
         marked: Boolean = false,
         detail: View? = null,
-        brighterVideo: Boolean = false
-    ): Drawable = Material(view, radius, frost, video, dark, dense, border, faint, alphaBoost, bottomCorners, false, null, null, scene, plain, marked,detail?.let{WeakReference(it)},brighterVideo)
+        nested: Boolean = false
+    ): Drawable = Material(view, radius, frost, video, dark, dense, border, faint, alphaBoost, bottomCorners, false, null, null, scene, plain, marked,detail?.let{WeakReference(it)},nested)
 
     fun homeGlass(view:View,radius:Float,screenLeft:Int?=null,screenTop:Int?=null):Drawable =
         Material(view,radius,null,false,true,false,true,false,0,true,true,screenLeft,screenTop)
@@ -416,8 +416,14 @@ object GlassUi {
     fun sceneGlass(view:View,radius:Float,screenLeft:Int?=null,screenTop:Int?=null):Drawable =
         Material(view,radius,null,false,true,false,true,false,0,true,true,screenLeft,screenTop,true)
 
-    fun settingsRow(view:View,video:Boolean=video(view.context),dark:Boolean?=null,heightPx:Int=NativeUi.settingsRowHeight(view.context),brighterVideo:Boolean=false):Drawable =
-        surface(view,24f*heightPx/NativeUi.settingsRowHeight(view.context),video=video,dark=dark,faint=true,plain=true,brighterVideo=brighterVideo)
+    fun settingsRow(view:View,video:Boolean=video(view.context),dark:Boolean?=null,heightPx:Int=NativeUi.settingsRowHeight(view.context)):Drawable =
+        surface(view,24f*heightPx/NativeUi.settingsRowHeight(view.context),video=video,dark=dark,faint=true,plain=true,nested=!video)
+
+    fun settingsPageRow(view: View): Drawable {
+        val video = video(view.context)
+        return Material(view, 24f, null, video, null, false, faint = true,
+            plain = true, nested = !video)
+    }
 
     fun selectedBorder(view: View, radius: Float = 18f): Drawable {
         val scale = NativeUi.scale(view.context)
@@ -521,7 +527,7 @@ object GlassUi {
         private val plain: Boolean = false,
         private val marked: Boolean = false,
         private val detail: WeakReference<View>? = null,
-        private val brighterVideo: Boolean = false
+        private val nested: Boolean = false
     ) : Drawable() {
         private var sampled: Bitmap? = null
         private var sampledShader: BitmapShader? = null
@@ -539,6 +545,8 @@ object GlassUi {
         private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private var geometryDirty = true
         private var geometryScale = -1f
+        private var geometryDark: Boolean? = null
+        private var nestedFill: Shader? = null
         private var topHighlight: Shader? = null
         private var bottomHighlight: Shader? = null
 
@@ -546,20 +554,54 @@ object GlassUi {
 
         override fun onBoundsChange(bounds: Rect) { geometryDirty = true }
 
-        private fun geometry(scale: Float) {
-            if (!geometryDirty && geometryScale == scale) return
-            geometryDirty = false; geometryScale = scale
+        private fun geometry(scale: Float, dark: Boolean) {
+            if (!geometryDirty && geometryScale == scale && geometryDark == dark) return
+            geometryDirty = false; geometryScale = scale; geometryDark = dark
             rect.set(bounds)
             val corner = radius * scale
             path.set(SmoothCorners.smoothRect(rect, corner, if (bottomCorners) corner else 0f))
-            val rimWidth = (if(homeGlass) 2.4f else if (scene) 2.0f else if (selected() && !plain) 2.2f else if (selected()) 1.8f else 1.2f) * scale
-            rimPaint.strokeWidth = rimWidth
-            if (plain) {
+            val useNested = nested && !video
+            val rimWidth = (if(homeGlass) 2.4f else if (scene) 2.0f else if (useNested && selected()) 2.0f else if (selected() && !plain) 2.2f else if (selected()) 1.8f else 1.2f) * scale
+            rimPaint.strokeWidth = if (useNested) rimWidth * 2f else rimWidth
+            if (useNested) {
+                rimPaint.color = Color.WHITE
+                if (rect.width() > 0 && rect.height() > 0) {
+                    nestedFill = if (dark) {
+                        LinearGradient(0f, rect.top, 0f, rect.bottom,
+                            if (selected()) intArrayOf(0x4affffff, 0x30ffffff, 0x3cffffff) else intArrayOf(0x1effffff, 0x0effffff, 0x16ffffff),
+                            floatArrayOf(0f, 0.52f, 1f), Shader.TileMode.CLAMP)
+                    } else {
+                        LinearGradient(0f, rect.top, 0f, rect.bottom,
+                            if (selected()) intArrayOf(0x8cffffff.toInt(), 0x66ffffff, 0x76ffffff) else intArrayOf(0x32ffffff, 0x20ffffff, 0x28ffffff),
+                            floatArrayOf(0f, 0.52f, 1f), Shader.TileMode.CLAMP)
+                    }
+                    rimPaint.shader = if (dark) {
+                        LinearGradient(rect.left, rect.top, rect.left, rect.bottom,
+                            if (selected()) intArrayOf(0xf2ffffff.toInt(), 0x8cffffff.toInt(), 0xd8ffffff.toInt()) else intArrayOf(0x5cffffff, 0x18ffffff, 0x34ffffff),
+                            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
+                    } else {
+                        LinearGradient(rect.left, rect.top, rect.left, rect.bottom,
+                            if (selected()) intArrayOf(0xb8ffffff.toInt(), 0x60263c50, 0x70263c50) else intArrayOf(0x60ffffff, 0x24263c50, 0x30263c50),
+                            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+                    }
+                    topHighlight = LinearGradient(0f, rect.top, 0f, rect.top + rect.height() * 0.42f,
+                        if (dark) (if (selected()) 0x22ffffff else 0x14ffffff) else (if (selected()) 0x20ffffff else 0x0cffffff),
+                        0x00ffffff, Shader.TileMode.CLAMP)
+                    bottomHighlight = null
+                } else {
+                    nestedFill = null
+                    rimPaint.shader = null
+                    topHighlight = null
+                    bottomHighlight = null
+                }
+            } else if (plain) {
+                nestedFill = null
                 rimPaint.shader = null
                 rimPaint.color = Color.argb(if (selected()) 178 else 56, 255, 255, 255)
                 topHighlight = null
                 bottomHighlight = null
             } else {
+                nestedFill = null
                 rimPaint.color = Color.WHITE
                 rimPaint.shader = if (selected()) LinearGradient(rect.left,rect.top,rect.left,rect.bottom,
                     intArrayOf(0xf2ffffff.toInt(),0x99ffffff.toInt(),0x99ffffff.toInt(),0xf2ffffff.toInt()),
@@ -580,7 +622,10 @@ object GlassUi {
         override fun isStateful() = true
 
         override fun onStateChange(state: IntArray): Boolean {
-            val sel = state.any { it == android.R.attr.state_focused || it == android.R.attr.state_pressed || it == android.R.attr.state_selected }
+            val sel = state.any {
+                it == android.R.attr.state_focused || it == android.R.attr.state_pressed ||
+                    it == android.R.attr.state_selected
+            }
             if (sel != isSelected) {
                 isSelected = sel
                 geometryDirty = true
@@ -624,9 +669,26 @@ object GlassUi {
             val view = target.get() ?: return
             val dark = forceDark ?: HomeAppearance.dark(view.context)
             val scale = NativeUi.scale(view.context)
-            geometry(scale)
+            geometry(scale, dark)
             if (rect.width() <= 0 || rect.height() <= 0) return
 
+            if (nested && !video) {
+                val saved = canvas.save()
+                canvas.clipPath(path)
+                paint.style = Paint.Style.FILL
+                paint.colorFilter = null
+                paint.alpha = 255
+                paint.shader = nestedFill
+                canvas.drawRect(rect, paint)
+                if (topHighlight != null) {
+                    paint.shader = topHighlight
+                    canvas.drawRect(rect, paint)
+                }
+                paint.shader = null
+                if (radius > 0 && border) canvas.drawPath(path, rimPaint)
+                canvas.restoreToCount(saved)
+                return
+            }
             if(homeGlass){drawHomeGlass(canvas,view);return}
             val saved = canvas.save()
             canvas.clipPath(path)
@@ -635,10 +697,9 @@ object GlassUi {
                 paint.style = Paint.Style.FILL
                 paint.shader = null
                 paint.colorFilter = null
-                val alpha = ((if (dark) 178 else 205) + (if (dense) 22 else 0) + alphaBoost).coerceIn(0, 242)
+                val alpha = ((if (dark) 212 else 205) + (if (dense) 16 else 0) + alphaBoost).coerceIn(0, 244)
                 paint.color = when {
-                    dark && brighterVideo -> Color.argb(alpha, 34, 38, 45)
-                    dark -> Color.argb(alpha, 18, 20, 24)
+                    dark -> Color.argb(alpha, 16, 18, 22)
                     else -> Color.argb(alpha, 233, 237, 240)
                 }
                 canvas.drawRect(rect, paint)
@@ -666,7 +727,7 @@ object GlassUi {
                 }
             }
 
-            if (!plain) {
+            if (!nested && !plain) {
                 paint.style = Paint.Style.FILL
                 paint.shader = topHighlight
                 canvas.drawRect(rect, paint)
@@ -675,7 +736,7 @@ object GlassUi {
                 paint.shader = null
             }
 
-            if (selected()) {
+            if (!nested && selected()) {
                 paint.style = Paint.Style.FILL
                 paint.color = if (dark) 0x36ffffff else 0x42ffffff
                 canvas.drawRect(rect, paint)
