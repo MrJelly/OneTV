@@ -71,6 +71,8 @@ jobs:
           ONE_KEYSTORE_PASSWORD: ${{ secrets.ONE_KEYSTORE_PASSWORD }}
           ONE_KEY_ALIAS: ${{ secrets.ONE_KEY_ALIAS }}
           ONE_KEY_PASSWORD: ${{ secrets.ONE_KEY_PASSWORD }}
+          ONE_DIAGNOSTICS_URL: ${{ secrets.ONE_DIAGNOSTICS_URL }}
+          ONE_DIAGNOSTICS_TOKEN: ${{ secrets.ONE_DIAGNOSTICS_TOKEN }}
         run: |
           set -euo pipefail
           for variable in KEY_DATA ONE_KEYSTORE_PASSWORD ONE_KEY_ALIAS ONE_KEY_PASSWORD; do
@@ -92,6 +94,17 @@ jobs:
           ./gradlew :app:assembleRelease
           ./gradlew :app:assembleRelease -PoneKitkatApk=true
           ./gradlew :app:assembleRelease -PoneModernArmv7Apk=true
+      - name: Archive R8 mappings
+        if: steps.stage.outputs.published != 'true' && steps.stage.outputs.ready != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping-${{ github.sha }}
+          retention-days: 90
+          if-no-files-found: error
+          path: |
+            app/build/outputs/mapping/release/mapping.txt
+            build/kitkat/app/outputs/mapping/release/mapping.txt
+            build/modern-armv7/app/outputs/mapping/release/mapping.txt
       - name: Verify packages and prepare assets
         if: steps.stage.outputs.published != 'true'
         env:

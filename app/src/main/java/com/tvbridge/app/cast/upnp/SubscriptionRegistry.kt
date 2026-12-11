@@ -155,7 +155,16 @@ class SubscriptionRegistry {
                     write(body)
                     flush()
                 }
-                val status = sock.getInputStream().bufferedReader().readLine().orEmpty()
+                val status = sock.getInputStream().bufferedReader().let { reader ->
+                    val line = StringBuilder()
+                    while (line.length < 1024) {
+                        val ch = reader.read()
+                        if (ch == -1 || ch == '\n'.code) break
+                        line.append(ch.toChar())
+                    }
+                    if (line.length == 1024) return false
+                    line.toString().trimEnd('\r')
+                }
                 status.contains(" 200")
             }
         } catch (e: Exception) {

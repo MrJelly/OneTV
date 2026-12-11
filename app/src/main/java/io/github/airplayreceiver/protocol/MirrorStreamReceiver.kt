@@ -4,6 +4,7 @@ import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -12,6 +13,7 @@ import java.net.SocketException
 internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
     private val decryptor: MediaKeys.MirrorDecryptor,
     private val listener: ReceiverListener,
+    private val peer: InetAddress,
 ) {
 
     private val serverSocket: ServerSocket = ServerSocket().apply {
@@ -71,10 +73,27 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
         }
     }
 
+    private fun acceptPeer(): Socket {
+        val deadline = System.nanoTime() + 30_000_000_000L
+        while (running) {
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= 0) break
+            serverSocket.soTimeout = (remaining / 1_000_000L).coerceAtLeast(1L).toInt()
+            val socket = serverSocket.accept()
+            if (socket.inetAddress == peer) return socket
+            socket.close()
+        }
+        throw java.net.SocketTimeoutException("Mirroring peer did not connect")
+    }
+
     @Throws(Exception::class)
     private fun receive() {
-        val socket = serverSocket.accept()
+        val socket = acceptPeer()
         connection = socket
+        if (!running) {
+            socket.close()
+            return
+        }
         socket.tcpNoDelay = true
         socket.receiveBufferSize = 1024 * 1024
         val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 256 * 1024))

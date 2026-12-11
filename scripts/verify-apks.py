@@ -12,7 +12,7 @@ for path in paths:
     with zipfile.ZipFile(path) as archive:
         native = {name for name in archive.namelist() if name.startswith('lib/') and name.endswith('.so')}
         abis = {name.split('/')[1] for name in native}
-        if 'kitkat' in str(path) and native != {'lib/armeabi-v7a/libconscrypt_jni.so'}:
+        if ('kitkat' in path.name or path.parent.parts[-5:] == ('kitkat', 'app', 'outputs', 'apk', 'release')) and native != {'lib/armeabi-v7a/libconscrypt_jni.so'}:
             raise SystemExit(f'Unexpected Android 4.4 native libraries in {path.name}: {sorted(native)}')
         if '-modern-armeabi-v7a.apk' in path.name:
             required = {'libavcodec.so', 'libavutil.so', 'libmedia3ext.so', 'libswresample.so', 'libswscale.so'}

@@ -321,9 +321,9 @@ object CastReceiver {
                 audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (muted) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0)
             } else {
                 if (lastLegacyMuted == muted) return
-                lastLegacyMuted = muted
                 @Suppress("DEPRECATION")
                 audio.setStreamMute(AudioManager.STREAM_MUSIC, muted)
+                lastLegacyMuted = muted
             }
         }
     }

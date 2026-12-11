@@ -77,7 +77,7 @@ let blockedHosts = [];
 browser.webRequest.onBeforeRequest.addListener((details) => {
   if (details.type === 'main_frame') return {};
   try {
-    const page = pages.get(details.tabId);
+    const page = pages.get(keyForTab(details.tabId));
     const documentHost = new URL(page ? page.url : details.documentUrl || details.originUrl || '').hostname;
     if (!filteredSites.has(documentHost)) return {};
     const host = new URL(details.url).hostname;

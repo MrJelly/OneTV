@@ -41,16 +41,21 @@ class MulticastDnsResponder(
     @Throws(IOException::class)
     fun start() {
         val multicastSocket = MulticastSocket(null as SocketAddress?)
-        multicastSocket.reuseAddress = true
-        multicastSocket.bind(InetSocketAddress(PORT))
-        multicastSocket.timeToLive = 255
-        if (networkInterface != null) {
-            multicastSocket.networkInterface = networkInterface
-            multicastSocket.joinGroup(InetSocketAddress(InetAddress.getByName(GROUP), PORT), networkInterface)
-        } else {
-            multicastSocket.joinGroup(InetAddress.getByName(GROUP))
+        try {
+            multicastSocket.reuseAddress = true
+            multicastSocket.bind(InetSocketAddress(PORT))
+            multicastSocket.timeToLive = 255
+            if (networkInterface != null) {
+                multicastSocket.networkInterface = networkInterface
+                multicastSocket.joinGroup(InetSocketAddress(InetAddress.getByName(GROUP), PORT), networkInterface)
+            } else {
+                multicastSocket.joinGroup(InetAddress.getByName(GROUP))
+            }
+            multicastSocket.soTimeout = 1000
+        } catch (error: Exception) {
+            multicastSocket.close()
+            throw error
         }
-        multicastSocket.soTimeout = 1000
         socket = multicastSocket
         running = true
         val worker = Thread({ serve() }, "MulticastDnsResponder")

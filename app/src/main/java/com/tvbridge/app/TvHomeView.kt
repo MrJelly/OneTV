@@ -19,6 +19,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import kotlin.math.roundToInt
 
 class TvHomeView(context:Context,private val liveAction:Runnable,private val filesAction:Runnable,settings:Runnable,refresh:Runnable,private val browseAction:Runnable=Runnable{}):ViewGroup(context){
     private val paint=android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
@@ -716,7 +717,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             gridMargin=((w-(cols*tileWidth+(cols-1)*tileGap))/2).coerceAtLeast(0)
             styledScale=scale
             controlButton.setTextColor(Color.WHITE);controlButton.background=GlassUi.surface(controlButton,GlassUi.CIRCLE_RADIUS)
-            plateView.background=GlassUi.homeGlass(plateView,64f)
+            plateView.background=GlassUi.dockGlass(plateView,64f)
             tiles.forEachIndexed{i,tile->
                 tile.layoutParams=android.widget.GridLayout.LayoutParams().apply{
                     this.width=tileHeight;this.height=tileHeight
@@ -760,10 +761,10 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             }
         }
     }
-    private fun tileLabel(tile: AppTileView, focused: Boolean): String {
-        val key = "${tile.title}|${tile.width}|$focused|${(28f * scale).toInt()}"
+    private fun tileLabel(tile: AppTileView): String {
+        val key = "${tile.title}|${tile.width}|${(28f * scale).toInt()}"
         labelCache[tile]?.let { if (it[0] == key) return it[1] as String }
-        paint.typeface = if (focused) bold else regular
+        paint.typeface = regular
         paint.textSize = 28f * scale
         val label = android.text.TextUtils.ellipsize(tile.title, paint, tile.width.toFloat(), android.text.TextUtils.TruncateAt.END).toString()
         labelCache[tile] = arrayOf(key, label)
@@ -934,26 +935,26 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val focused = focusedTile
         if (focused != null && moving == null) drawOuterFocusRing(canvas, focused)
         selectedTitleBounds.setEmpty()
-        if (focused != null && moving == null && scrollTarget > 0f) {
+        if (focused != null && moving == null) {
             val focusedIndex = tiles.indexOf(focused)
-            val fade = liftFrac * (if (focusedIndex in 0 until cols) 1f else gridAlpha())
+            val fade = liftFrac * if (focusedIndex >= cols) gridAlpha() else 1f
             val fadeAlpha = (fade * 255).toInt().coerceIn(0, 255)
             if (fadeAlpha > 2) {
                 val label=fullTileLabel(focused)
                 selectedTitlePaint.color=ink
                 selectedTitlePaint.alpha=fadeAlpha
-                selectedTitlePaint.setShadowLayer(9f*scale,0f,3f*scale,if(darkHome)Color.argb((0x99*fade).toInt(),0,0,0) else Color.argb((0x70*fade).toInt(),255,255,255))
+                selectedTitlePaint.setShadowLayer(9f*scale,0f,3f*scale,if(darkHome)Color.argb((0x65*liftFrac).toInt(),0,0,0) else Color.argb((0x50*liftFrac).toInt(),255,255,255))
                 val cx = appRail.left + focused.left + focused.width / 2f
                 val bottom = railY + focused.top + focused.height
                 val left=(cx-label.width/2f).coerceIn(24f*scale,(width-label.width-24f*scale).coerceAtLeast(24f*scale))
-                val top=bottom+12f*scale
+                val top=bottom+36f*scale-label.getLineBaseline(0)
                 selectedTitleBounds.set(left,top,left+label.width,top+label.height)
                 val save=canvas.save();canvas.translate(left,top);label.draw(canvas);canvas.restoreToCount(save)
             }
         }
 
         val lift = liftFrac
-        if (lift > 0.01f && moving == null && scrollTarget > 0f) {
+        if (lift > 0.01f && moving == null) {
             paint.style = Paint.Style.FILL
             paint.textAlign = Paint.Align.CENTER
             paint.typeface = regular
@@ -977,7 +978,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 val cx = appRail.left + tile.left + tile.width / 2f
                 if(!selectedTitleBounds.isEmpty&&textY>=selectedTitleBounds.top&&textY-36f*scale<=selectedTitleBounds.bottom&&
                     cx+tile.width/2f>selectedTitleBounds.left&&cx-tile.width/2f<selectedTitleBounds.right)return@forEachIndexed
-                canvas.drawText(tileLabel(tile, false), cx, textY, paint)
+                canvas.drawText(tileLabel(tile), cx, textY, paint)
             }
             paint.textAlign = Paint.Align.LEFT
             paint.clearShadowLayer()
@@ -1107,16 +1108,16 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 val mm = cachedTimeText.substring(colon + 1)
                 val colonPad = 3f
                 var x = 120f
-                c.drawText(hh, x, 296f, paint)
+                c.drawText(hh, x, 272f, paint)
                 x += paint.measureText(hh) + colonPad
                 val prevAlpha = paint.alpha
                 paint.alpha = (prevAlpha * 0.90f).toInt().coerceIn(0, 255)
-                c.drawText(":", x, 282f, paint)
+                c.drawText(":", x, 258f, paint)
                 paint.alpha = prevAlpha
                 x += paint.measureText(":") + colonPad
-                c.drawText(mm, x, 296f, paint)
+                c.drawText(mm, x, 272f, paint)
             } else {
-                c.drawText(cachedTimeText, 120f, 296f, paint)
+                c.drawText(cachedTimeText, 120f, 272f, paint)
             }
             if (android.os.Build.VERSION.SDK_INT >= 21) {
                 paint.letterSpacing = 0f
@@ -1127,11 +1128,35 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             paint.color = subColor
             paint.setShadowLayer(10f, 0f, 3f, faded(if (darkHome) 0x66000000 else 0x50ffffff))
             val subtitle = if (cachedLunarDate.isNotEmpty()) "$cachedDateText $cachedLunarDate" else cachedDateText
-            c.drawText(subtitle, 124f, 368f, paint)
+            c.drawText(subtitle, 124f, 344f, paint)
+            weatherIcon?.let { icon ->
+                icon.color = subColor
+                paint.textSize = 40f
+                icon.setBounds(124, 373, 180, 429)
+                icon.draw(c)
+                c.drawText(homeWeather, 194f, 415f, paint)
+            }
             paint.clearShadowLayer()
             c.restore()
         }
     }
+    private var homeWeather = ""
+    private var weatherIconType = ""
+    private var weatherIcon: WeatherIcon? = null
+    fun setWeather(reading: HomeWeather.Reading?) {
+        val text = reading?.let {
+            val city = it.city.takeIf(String::isNotBlank)?.let { name -> "  $name" }.orEmpty()
+            val current = "${it.temperature.roundToInt()}°$city  ${HomeWeather.description(it.code)}"
+            if (it.high != null && it.low != null) "$current  最高 ${it.high.roundToInt()}°  最低 ${it.low.roundToInt()}°" else current
+        }.orEmpty()
+        val type = reading?.let { HomeWeather.icon(it.code, it.day) }.orEmpty()
+        if (homeWeather == text && weatherIconType == type) return
+        homeWeather = text
+        weatherIconType = type
+        weatherIcon = if (type.isEmpty()) null else WeatherIcon(type)
+        invalidate()
+    }
+
     fun qrBitmap()=connection.qrBitmap()
     fun connectionLineText()=connection.lineText()
     fun connectionCount()=connection.count()

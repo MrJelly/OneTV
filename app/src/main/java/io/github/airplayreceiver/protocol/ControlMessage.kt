@@ -58,25 +58,26 @@ class ControlMessage private constructor(
 
     companion object {
         private val ASCII = Charset.forName("US-ASCII")
-        private const val MAXIMUM_BODY = 32 * 1024 * 1024
+        private const val MAXIMUM_BODY = 1024 * 1024
+        private const val MAXIMUM_PHOTO_BODY = 32 * 1024 * 1024
 
         @Throws(IOException::class)
         fun read(input: InputStream): ControlMessage? {
             var requestLine = readLine(input)
-            while (requestLine != null && requestLine.isEmpty()) {
-                requestLine = readLine(input)
-            }
-            if (requestLine == null) {
-                return null
-            }
-            val parts = requestLine.split(" ").dropLastWhile { it.isEmpty() }
+            repeat(4) { if (requestLine == "") requestLine = readLine(input) }
+            val startLine = requestLine ?: return null
+            val parts = startLine.split(" ").dropLastWhile { it.isEmpty() }
             if (parts.size < 3) {
                 throw IOException("Malformed request line: $requestLine")
             }
             val headers = LinkedHashMap<String, String>()
+            var headerCount = 0
+            var headerLength = 0
             while (true) {
-                val line = readLine(input) ?: break
+                val line = readLine(input) ?: throw IOException("Incomplete headers")
                 if (line.isEmpty()) break
+                headerLength += line.length
+                if (++headerCount > 64 || headerLength > 32_768) throw IOException("Headers too large")
                 val colon = line.indexOf(':')
                 if (colon > 0) {
                     headers[line.substring(0, colon).trim().lowercase(Locale.US)] =
@@ -92,7 +93,8 @@ class ControlMessage private constructor(
                     throw IOException("Malformed content length: $lengthHeader")
                 }
             }
-            if (contentLength < 0 || contentLength > MAXIMUM_BODY) {
+            val bodyLimit = if (parts[1].substringBefore('?') == "/photo") MAXIMUM_PHOTO_BODY else MAXIMUM_BODY
+            if (contentLength < 0 || contentLength > bodyLimit) {
                 throw IOException("Unreasonable content length $contentLength")
             }
             val body = ByteArray(contentLength)
@@ -110,6 +112,7 @@ class ControlMessage private constructor(
         @Throws(IOException::class)
         private fun readLine(input: InputStream): String? {
             val line = ByteArrayOutputStream(128)
+            var consumed = 0
             while (true) {
                 val value = input.read()
                 if (value < 0) {
@@ -121,7 +124,7 @@ class ControlMessage private constructor(
                 if (value != '\r'.code) {
                     line.write(value)
                 }
-                if (line.size() > 16384) {
+                if (++consumed > 16384) {
                     throw IOException("Header line too long")
                 }
             }

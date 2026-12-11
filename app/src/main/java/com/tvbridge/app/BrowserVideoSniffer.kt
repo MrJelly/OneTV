@@ -357,14 +357,17 @@ internal class BrowserVideoSniffer {
                 var origSend=XMLHttpRequest.prototype.send;
                 XMLHttpRequest.prototype.send=function(){
                   try{
-                    this.addEventListener('readystatechange',function(){
+                    if(!this.__oneListen){
+                      this.__oneListen=true;
+                      this.addEventListener('readystatechange',function(){
                       if(this.readyState===2){
                         try{
                           var ct=this.getResponseHeader('content-type')||'';
                           if(ctRe.test(ct))pushUrl(this.responseURL||this.__oneUrl);
                         }catch(e){}
                       }
-                    });
+                      });
+                    }
                   }catch(e){}
                   return origSend.apply(this,arguments);
                 };

@@ -121,7 +121,7 @@ internal class BootRemotePrompt(
             orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
             setPadding(dp(18),verticalPadding,dp(18),verticalPadding)
             isFocusable=false;isClickable=true
-            background=GlassUi.homeGlass(this,24f)
+            background=GlassUi.dockGlass(this,24f)
         }
         val size=qrSize(menu)
         image=ImageView(activity).apply{
@@ -136,7 +136,15 @@ internal class BootRemotePrompt(
         header.addView(label("找不到遥控器？",28f).apply{setTypeface(null,Typeface.BOLD)},LinearLayout.LayoutParams(0,-2,1f))
         header.addView(label("×",40f,0xffd6e4f5.toInt()).apply{
             gravity=Gravity.CENTER;contentDescription="关闭连接提示"
-            background=GlassUi.surface(this,100f,video=false,dark=true,border=false,faint=true)
+            includeFontPadding=false
+            background=android.graphics.drawable.StateListDrawable().apply{
+                fun circle(fill:Int,stroke:Int)=GradientDrawable().apply{
+                    shape=GradientDrawable.OVAL;setColor(fill);setStroke(dp(1).coerceAtLeast(1),stroke)
+                }
+                addState(intArrayOf(android.R.attr.state_pressed),circle(0x42ffffff,0x80ffffff.toInt()))
+                addState(intArrayOf(android.R.attr.state_focused),circle(0x33ffffff,0x70ffffff))
+                addState(intArrayOf(),circle(0x20ffffff,0x36ffffff))
+            }
             setOnClickListener{input()};NativeUi.touchClicks(this)
         },LinearLayout.LayoutParams(dp(32),dp(32)).apply{marginStart=dp(6)})
         words.addView(header,LinearLayout.LayoutParams(-1,-2))

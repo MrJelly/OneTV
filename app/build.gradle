@@ -62,11 +62,15 @@ android {
         applicationId 'com.tvbridge.app'
         minSdk (modernArmv7Apk ? 21 : 19)
         targetSdk 35
-        versionCode 92
-        versionName '1.19'
+        versionCode 93
+        versionName '1.20'
 
         resConfigs "zh", "en"
         buildConfigField 'boolean', 'KITKAT_APK', kitkatApk.toString()
+        buildConfigField 'String', 'DIAGNOSTICS_URL', groovy.json.JsonOutput.toJson(System.getenv('ONE_DIAGNOSTICS_URL') ?: '')
+        buildConfigField 'String', 'DIAGNOSTICS_TOKEN', groovy.json.JsonOutput.toJson(System.getenv('ONE_DIAGNOSTICS_TOKEN') ?: '')
+        buildConfigField 'String', 'DIAGNOSTICS_REVISION', groovy.json.JsonOutput.toJson(System.getenv('GITHUB_SHA') ?: '')
+        buildConfigField 'String', 'DIAGNOSTICS_VARIANT', groovy.json.JsonOutput.toJson(kitkatApk ? 'kitkat' : modernArmv7Apk ? 'modern-armv7' : 'standard')
     }
 
     splits {

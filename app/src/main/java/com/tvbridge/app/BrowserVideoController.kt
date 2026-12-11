@@ -191,9 +191,13 @@ internal class BrowserVideoController(
 
     fun onActivityStop(){
         val player=pagePlayer?:return
+        if (onExternalExit != null) {
+            exitVideo()
+            return
+        }
         val saved=ParkedNative(sessionSources,sourceIndex,if(player.isCurrentMediaItemSeekable)player.currentPosition.coerceAtLeast(0) else 0L,resumeNativeOnForeground)
         exitVideo()
-        host.webView.onPause()
+        host.page?.onPause()
         parkedNative=saved
     }
 
@@ -344,6 +348,8 @@ internal class BrowserVideoController(
         sessionSources = urls
         var surface: NativeVideoView? = null
         val attempts = PlaybackAttempts()
+        var lastCode: Int? = null
+        var failureStage = "prepare"
 
         fun startAttempt(index: Int, resetAttempts: Boolean) {
             if (host.isDestroyed() || !host.isActive() || videoGeneration != generation) return
@@ -356,6 +362,8 @@ internal class BrowserVideoController(
                 exitVideo()
                 fallbackWebVideo { ok ->
                     if (!ok) {
+                        CrashReporter.signal(activity, CrashReporter.Signal.BROWSER_PLAYBACK_ERROR, lastCode,
+                            "stage=$failureStage candidates=${urls.size} fallback=web_failed")
                         publishPlayback("failed")
                         NativeUi.notice(activity, "这个网页视频无法直接播放")
                     }
@@ -428,7 +436,8 @@ internal class BrowserVideoController(
 
                     override fun onPlayerError(error: PlaybackException) {
                         if (pagePlayer !== player) return
-                        android.util.Log.e("OneTakeover", "onPlayerError code=${error.errorCodeName}")
+                        lastCode = error.errorCode
+                        failureStage = if (rendered) "playback" else "first_frame"
                         if (!rendered && error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT && retryBeforeFirstFrame()) return
                         if (isDecoderError(error)) {
                             val mime = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType.orEmpty()
@@ -450,7 +459,11 @@ internal class BrowserVideoController(
                     }
                 })
                 videoDeadline = Runnable {
-                    if (pagePlayer === player && !rendered && !retryBeforeFirstFrame()) startAttempt(index + 1, resetAttempts = true)
+                    if (pagePlayer === player && !rendered && !retryBeforeFirstFrame()) {
+                        lastCode = PlaybackException.ERROR_CODE_TIMEOUT
+                        failureStage = "first_frame"
+                        startAttempt(index + 1, resetAttempts = true)
+                    }
                 }.also { root.postDelayed(it, NATIVE_FIRST_FRAME_TIMEOUT_MS) }
 
                 val headers = sniffer.playbackHeaders(url, externalReferer ?: host.page?.url)
@@ -503,9 +516,9 @@ internal class BrowserVideoController(
         subtitleUrl = null
         subtitleEnabled = false
         subtitleView?.visibility = View.GONE
-        val pageUrl = host.webView.url
-        val headers = sniffer.playbackHeaders(videoUrl, pageUrl)
-        val userAgent = host.webView.settings.userAgentString
+        val page = host.page
+        val headers = sniffer.playbackHeaders(videoUrl, page?.url ?: externalReferer)
+        val userAgent = page?.settings?.userAgentString ?: externalUserAgent.orEmpty()
         AppThreads.onIo {
             val loaded = fetchSubtitle(candidates, headers, userAgent)
             root.post {
@@ -787,7 +800,7 @@ internal class BrowserVideoController(
         onExternalExit = onExit
         val merged = HashMap(headers)
         if (!referer.isNullOrBlank() && merged.keys.none { it.equals("Referer", true) }) merged["Referer"] = referer
-        sniffer.record(url, merged, sniffer.generation, SystemClock.elapsedRealtime())
+        sniffer.record(url, merged, sniffer.generation, SystemClock.uptimeMillis())
         host.page?.let { runCatching { it.onPause() } }
         webPausedForNative = true
         playNativeCandidates(listOf(url), ++videoGeneration)
@@ -912,6 +925,7 @@ internal class BrowserVideoController(
     fun handleRemoteCommand(command: String, value: String): Boolean? {
         return when (command) {
             "browserSelectSource" -> {
+                if (onExternalExit != null) return false
                 val sources = sessionSources
                 val index = value.toIntOrNull()?.takeIf { it in sources.indices } ?: return false
                 exitVideo()
@@ -939,13 +953,14 @@ internal class BrowserVideoController(
                 true
             }
             "browserFullscreen" -> {
-                if (customView != null || webExpanded) {
+                if (customView != null || webExpanded || pagePlayer != null) {
                     exitVideoBar()
                     return true
                 }
                 if (host.isHomepageVisible()) return false
+                val page = host.page ?: return false
                 val generation = videoGeneration
-                host.webView.evaluateJavascript(jsVideo(EXPAND_VIDEO_JS)) { result ->
+                page.evaluateJavascript(jsVideo(EXPAND_VIDEO_JS)) { result ->
                     if (host.isDestroyed() || !host.isActive() || generation != videoGeneration) return@evaluateJavascript
                     if (result?.trim() == "true") showExpandedVideo()
                     else NativeUi.notice(activity, "当前网页没有可全屏的视频")
@@ -961,7 +976,7 @@ internal class BrowserVideoController(
                 }
                 if (pagePlayer == null && !host.isHomepageVisible()) {
                     val loop = if (loopVideo) "true" else "false"
-                    host.webView.evaluateJavascript(jsVideo("v.loop=$loop;return true;"), null)
+                    host.page?.evaluateJavascript(jsVideo("v.loop=$loop;return true;"), null)
                 }
                 NativeUi.notice(activity, if (loopVideo) "已开启单曲循环" else "已关闭单曲循环")
                 true

@@ -119,6 +119,7 @@ object GeckoPluginBridge {
 
     fun launch(context: Context, url: String, desktop: Boolean, autoTakeover: Boolean = true): Boolean {
         if (!isInstalled(context)) return false
+        val app = context.applicationContext
         val intent = Intent(ACTION_OPEN).apply {
             component = ComponentName(PLUGIN_PACKAGE, PLUGIN_ACTIVITY)
             putExtra(EXTRA_URL, url)
@@ -154,13 +155,13 @@ object GeckoPluginBridge {
                     }
                     val reply = payload.getParcelable<ResultReceiver>("reply") ?: return
                     payload.getString("operation")?.let { operation ->
-                        val stores = BrowserStores(context)
+                        val stores = BrowserStores(app)
                         val url = payload.getString("url").orEmpty().take(2000)
                         val title = payload.getString("title").orEmpty().take(100)
                         val result = Bundle()
                         when (operation) {
                             "managePlugin" -> result.putBoolean("opened", runCatching {
-                                context.startActivity(Intent(context, BrowserActivity::class.java)
+                                app.startActivity(Intent(app, BrowserActivity::class.java)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     .putExtra("manage_gecko_plugin", true))
                             }.isSuccess)
@@ -186,6 +187,9 @@ object GeckoPluginBridge {
                             "setEngine" -> stores.settings.setEngine(url)
                             "setAutoFullscreen" -> stores.settings.setAutoFullscreen(payload.getBoolean("enabled"))
                             "disableGecko" -> stores.settings.setUseGeckoPlugin(false)
+                            "recoveryFailed" -> if (url == "crash" || url == "killed") {
+                                CrashReporter.signal(app, CrashReporter.Signal.GECKO_RECOVERY_FAILED, detail = "reason=$url stage=session")
+                            }
                             else -> return
                         }
                         reply.send(1, result)

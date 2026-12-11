@@ -21,6 +21,7 @@ class MainActivity:Activity() {
     @Volatile @JvmField var visible=false
     private lateinit var root:FrameLayout
     private lateinit var home:TvHomeView
+    private val weather by lazy { HomeWeather(this) { reading -> if (::home.isInitialized) home.setWeather(reading) } }
     private var livePanel:LivePanel?=null
     private lateinit var fileExporter:FileExporter
     private lateinit var apkInstaller:ApkInstaller
@@ -158,7 +159,12 @@ class MainActivity:Activity() {
         if(opened){
             BootOpen.done(this)
             DesktopRecovery.noteBootTargetOpened(this)
-        }else queueBootWork(2000L){launchBootTarget(apps,target,ticket)}
+        }else {
+            if (BootOpen.failedAttempt(this, ticket)) {
+                val kind = if (target.startsWith("module:")) "module" else "app"
+                CrashReporter.signal(this, CrashReporter.Signal.BOOT_LAUNCH_FAILED, detail="stage=launch targetKind=$kind")
+            } else queueBootWork(2000L){launchBootTarget(apps,target,ticket)}
+        }
     }
 
     private fun showBootCountdown(apps:LauncherApps,target:String,title:String,ticket:Long){
@@ -221,7 +227,7 @@ class MainActivity:Activity() {
         header.addView(shortcuts,LinearLayout.LayoutParams(shortcutWidth,dp(40)))
         val columns=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
         page.addView(columns,LinearLayout.LayoutParams(-1,0,1f).apply{topMargin=dp(24)})
-        val body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(22),dp(20),dp(22),dp(20));background=GlassUi.surface(this,GlassUi.PANEL_RADIUS)}
+        val body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(22),dp(20),dp(22),dp(20));background=GlassUi.dockGlass(this,GlassUi.PANEL_RADIUS)}
         columns.addView(body,LinearLayout.LayoutParams(0,-1,1f))
         val scroll=ScrollView(this).apply{isVerticalScrollBarEnabled=false;isFillViewport=true;isFocusable=false;isFocusableInTouchMode=false}
         body.addView(scroll,LinearLayout.LayoutParams(-1,-1))
@@ -229,7 +235,7 @@ class MainActivity:Activity() {
         scroll.addView(rows,FrameLayout.LayoutParams(-1,-2))
         val detail=FrameLayout(this).apply{tag=NativeUi.CONTROL_DETAIL}
         columns.addView(detail,LinearLayout.LayoutParams(0,-1,1f).apply{leftMargin=dp(20)})
-        val qrBox=connectionCard()
+        val qrBox=connectionCard().apply{background=GlassUi.dockGlass(this,28f)}
         detail.addView(qrBox,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
         val refreshQr=qrBox.findViewWithTag<Button>("refresh-connection")
         NativeUi.registerQrBox(qrBox)
@@ -303,7 +309,7 @@ class MainActivity:Activity() {
                 background=GlassUi.surface(this,18f,faint=true,plain=true,nested=true)
                 setPadding(dp(16),dp(8),dp(16),dp(8))
             }
-            options.addView(field,LinearLayout.LayoutParams(-1,dp(48)).apply{topMargin=dp(10)})
+            options.addView(field,LinearLayout.LayoutParams(-1,NativeUi.settingsRowHeight(this)).apply{bottomMargin=NativeUi.settingsRowGap(this@MainActivity)})
             val dialog=NativeUi.show(android.app.AlertDialog.Builder(this).setTitle("投屏").setView(options)
                 .setPositiveButton("保存名称",null).setNegativeButton("关闭",null),widthDp=280,initialFocus=options.getChildAt(0))
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.setOnClickListener{
@@ -371,6 +377,7 @@ class MainActivity:Activity() {
         return qrBox
     }
     private fun updateHome(){
+        if(screen=="home")weather.update()
         val addresses=addresses();if(networkAddress !in addresses)networkAddress=addresses.firstOrNull().orEmpty()
         val server=Hub.server
         val payload=if(server!=null&&networkAddress.isNotEmpty())"$networkAddress/#connect=${server.scanSecret()}" else ""
@@ -681,9 +688,9 @@ class MainActivity:Activity() {
             NativeUi.show(AlertDialog.Builder(this).setTitle(file.name).setItems(options.toTypedArray()){_,index->when(options[index]){
                 "预览"->previewFile(file)
                 "安装 APK"->installApk(file)
-                "设为桌面背景"->AppThreads.onIo{val error=try{HomeAppearance.importImage(this,file.inputStream());null}catch(_:OutOfMemoryError){"图片尺寸过大"}catch(e:Throwable){e.message?:"背景导入失败"};runOnUiThread{if(error==null){appearanceUpdated();NativeUi.notice(this,"背景已更新")}else NativeUi.notice(this,error)}}
+                "设为桌面背景"->AppThreads.onIo{val error=try{HomeAppearance.importImage(this,file.inputStream());null}catch(_:OutOfMemoryError){"图片尺寸过大"}catch(e:Throwable){e.message?:"背景导入失败"};runOnUiThread{if(isFinishing||isDestroyed)return@runOnUiThread;if(error==null){appearanceUpdated();NativeUi.notice(this,"背景已更新")}else NativeUi.notice(this,error)}}
                 "保存到下载"->fileExporter.request(file)
-                "导入直播节目单"->AppThreads.onIo{val ok=if(file.length()<=PlaylistParser.MAX_BYTES)Hub.live.importReader(file.reader())else false;runOnUiThread{NativeUi.notice(this,if(ok)"节目单已导入" else Hub.live.lastMessage);liveUpdated()}}
+                "导入直播节目单"->AppThreads.onIo{val ok=if(file.length()<=PlaylistParser.MAX_BYTES)Hub.live.importReader(file.reader())else false;runOnUiThread{if(isFinishing||isDestroyed)return@runOnUiThread;NativeUi.notice(this,if(ok)"节目单已导入" else Hub.live.lastMessage);liveUpdated()}}
                 else->NativeUi.show(AlertDialog.Builder(this).setMessage("确认删除？").setPositiveButton("删除"){_,_->if(!file.delete()&&file.exists())NativeUi.notice(this,"无法删除文件") else if(filesDialog?.isShowing==true)refreshFiles() else showFiles()}.setNegativeButton("取消",null))
             }}.setNegativeButton("关闭",null))
         }.setNegativeButton("关闭",null),maxListHeightDp=240)
@@ -734,8 +741,12 @@ class MainActivity:Activity() {
     override fun onSaveInstanceState(state:Bundle){super.onSaveInstanceState(state);apkInstaller.save(state);state.putInt("pointerSettingsRequest",pointerSettingsRequest);state.putBoolean("waitingForGestures",waitingForGestures)}
     internal fun remoteInputReceived(){bootRemotePrompt.input()}
     override fun onUserInteraction(){super.onUserInteraction();screenSaver.input();bootRemotePrompt.interaction()}
-    override fun onPostResume(){super.onPostResume();if(SystemClock.elapsedRealtime()<180000)onBootSignal()}
     override fun onResume(){super.onResume();if(hasResumed)LauncherApps.invalidateCatalog(this);hasResumed=true;InstallHandoff.acknowledgeSelfUpdate(this);screenSaver.resume();Hub.activity=this;GlassUi.invalidateScene();resumeTakeover();apkInstaller.onResume();apkInstaller.checkInstallStatus();resumeLiveEntry();visible=true;if(PointerGestures.ready)onPointerServiceConnected();resumeHomeFront();if(::home.isInitialized&&screen=="home"){home.refreshApps();home.focusFirst()};if(::home.isInitialized){handler.removeCallbacks(ticker);handler.post(ticker)};if(!isCasting)livePanel?.resume()else castPanel?.resume();if(!AirPlayReceiver.presentPending(this))CastReceiver.presentPending(this);if(screen=="home")scheduleBootApp();bootRemotePrompt.resume()}
+    override fun onPostResume() {
+        super.onPostResume()
+        if (SystemClock.elapsedRealtime() < 180000) onBootSignal()
+        CrashReporter.flush(this)
+    }
     private fun resumeTakeover(){DesktopTakeover.recover(this);DesktopTakeover.finishSetup(this){}}
     private fun resumeLiveEntry(){if(::home.isInitialized&&screen=="liveSetup"&&Hub.live.isLoaded&&Hub.live.resumeChannel()!=null){showLive(false);livePanel?.command("liveFull","")}}
     private fun resumeHomeFront(){DesktopRecovery.setHomeInFront(this,true);if(startupPrefs.getBoolean("boot",false)&&!BootReceiver.arrivedThisBoot(this))BootReceiver.markArrived(this);DesktopGuardService.onOneResumed();desktopConnectionChanged()}

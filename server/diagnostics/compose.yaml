@@ -1,0 +1,18 @@
+services:
+  diagnostics:
+    image: node:24-alpine
+    user: node
+    working_dir: /app
+    command: ["node", "server.mjs"]
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATA_DIR: /data
+    ports:
+      - "127.0.0.1:3019:3000"
+    volumes:
+      - ./server.mjs:/app/server.mjs:ro
+      - ./data:/data

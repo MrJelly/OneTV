@@ -80,7 +80,16 @@ object BinaryPropertyList {
             return intArrayOf(length.toInt(), 2 + byteCount)
         }
 
+        private var remainingNodes = 16_384
+        private var remainingBytes = 4 * 1024 * 1024L
+
+        private fun reserve(count: Int, bytesPerItem: Int) {
+            remainingBytes -= count.toLong() * bytesPerItem
+            require(remainingBytes >= 0) { "Property list allocation limit exceeded" }
+        }
+
         fun readObject(index: Int, depth: Int): Any? {
+            require(--remainingNodes >= 0) { "Property list object limit exceeded" }
             if (depth > 64) {
                 throw IllegalArgumentException("Property list nesting too deep")
             }
@@ -118,16 +127,19 @@ object BinaryPropertyList {
                 0x3 -> java.lang.Double.longBitsToDouble(readUnsigned(position + 1, 8))
                 0x4 -> {
                     val length = readLength(position)
+                    reserve(length[0], 1)
                     val value = ByteArray(length[0])
                     System.arraycopy(data, position + length[1], value, 0, length[0])
                     value
                 }
                 0x5 -> {
                     val length = readLength(position)
+                    reserve(length[0], 2)
                     String(data, position + length[1], length[0], ASCII)
                 }
                 0x6 -> {
                     val length = readLength(position)
+                    reserve(length[0], 2)
                     String(data, position + length[1], length[0] * 2, UTF_16BE)
                 }
                 0x8 -> {
@@ -136,6 +148,8 @@ object BinaryPropertyList {
                 }
                 0xA -> {
                     val length = readLength(position)
+                    require(length[0] <= remainingNodes) { "Property list array too large" }
+                    reserve(length[0], 8)
                     val list = ArrayList<Any?>(length[0])
                     val references = position + length[1]
                     for (i in 0 until length[0]) {
@@ -146,13 +160,17 @@ object BinaryPropertyList {
                 }
                 0xD -> {
                     val length = readLength(position)
+                    require(length[0] <= remainingNodes / 2) { "Property list dictionary too large" }
+                    reserve(length[0], 48)
                     val map = LinkedHashMap<String, Any?>()
                     val keys = position + length[1]
                     val values = keys + length[0] * referenceSize
                     for (i in 0 until length[0]) {
                         val keyReference = readUnsigned(keys + i * referenceSize, referenceSize).toInt()
                         val valueReference = readUnsigned(values + i * referenceSize, referenceSize).toInt()
-                        map[readObject(keyReference, depth + 1).toString()] =
+                        val key = readObject(keyReference, depth + 1) as? String
+                            ?: throw IllegalArgumentException("Invalid property list dictionary key")
+                        map[key] =
                             readObject(valueReference, depth + 1)
                     }
                     map

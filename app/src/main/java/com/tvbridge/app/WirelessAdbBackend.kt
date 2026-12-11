@@ -91,10 +91,15 @@ object WirelessAdbBackend {
             socket.port,
             true
         ) as SSLSocket
-        tls.enabledProtocols = arrayOf("TLSv1.3")
-        tls.soTimeout = timeoutMs
-        tls.startHandshake()
-        return tls
+        try {
+            tls.enabledProtocols = arrayOf("TLSv1.3")
+            tls.soTimeout = timeoutMs
+            tls.startHandshake()
+            return tls
+        } catch (error: Exception) {
+            runCatching { tls.close() }
+            throw error
+        }
     }
 
     private fun loadOrCreateCert(keyPair: KeyPair, keyDir: File): X509Certificate {

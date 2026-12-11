@@ -28,6 +28,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <permission android:name="com.tvbridge.app.permission.GECKO_PLUGIN" android:protectionLevel="signature" />
+    <uses-permission android:name="com.tvbridge.app.permission.GECKO_PLUGIN" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <queries>

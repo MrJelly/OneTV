@@ -113,7 +113,7 @@ object GithubUpdates {
             }
             throw failure?:IOException("更新线路暂不可用")
         }
-        private fun connection(url:String,offset:Long=0):HttpURLConnection {
+        private fun connection(url:String,offset:Long=0,validator:String?=null):HttpURLConnection {
             var current=URL(url)
             repeat(6){
                 ensureActive()
@@ -122,6 +122,7 @@ object GithubUpdates {
                 require(current.host in officialHosts||proxied!=null&&(proxied==LATEST||proxied==GECKO_PLUGIN||assetUrl(proxied))){"更新地址无效"}
                 val c=open(current).apply{connectTimeout=6000;readTimeout=8000;instanceFollowRedirects=false;setRequestProperty("User-Agent","OneTV/${BuildConfig.VERSION_NAME}");setRequestProperty("Accept",if(url.contains("api.github.com/"))"application/vnd.github+json"else "application/octet-stream")}
                 if(offset>0)c.setRequestProperty("Range","bytes=$offset-")
+                if(offset>0&&validator!=null)c.setRequestProperty("If-Range",validator)
                 if(offset>0)c.setRequestProperty("Accept-Encoding","identity")
                 LegacyTls.configure(c)
                 connection=c
@@ -179,6 +180,7 @@ object GithubUpdates {
                 target
             }finally{
                 if(cancelled())partial.delete()
+                if(!partial.exists())File(directory,"${partial.name}.validator").delete()
             }
         }
         fun latest():Release?=routes(LATEST){address,canSwitch->
@@ -220,16 +222,28 @@ object GithubUpdates {
                 target
             }finally{
                 if(cancelled())partial.delete()
+                if(!partial.exists())File(directory,"${partial.name}.validator").delete()
             }
         }
 
         private fun transfer(address:String,partial:File,size:Long,canSwitch:Boolean,progress:(Int)->Unit){
+            val marker=File(partial.parentFile,"${partial.name}.validator")
+            val validator=runCatching{marker.takeIf{it.length() in 1..512}?.readText()}.getOrNull()
+            if(partial.length()>0&&validator==null)partial.delete()
             val offset=partial.length()
-            val c=connection(address,offset)
+            val c=connection(address,offset,validator)
             try{
                 val append=c.responseCode==HttpURLConnection.HTTP_PARTIAL
+                val responseValidator=c.getHeaderField("ETag")?.takeUnless{it.startsWith("W/")}?:c.getHeaderField("Last-Modified")
+                if(append&&offset>0&&responseValidator!=validator){
+                    close(c);partial.delete();marker.delete()
+                    if(partial.exists())throw IOException("无法重置已变化的更新包")
+                    return transfer(address,partial,size,canSwitch,progress)
+                }
                 if(append&&c.getHeaderField("Content-Range")!="bytes $offset-${size-1}/$size")
                     throw IOException("更新线路返回的下载范围无效")
+                if(responseValidator!=null&&responseValidator.length<=512)marker.writeText(responseValidator)
+                else marker.delete()
                 val start=if(append)offset else 0L
                 require(partial.parentFile!!.usableSpace+(offset-start)>size-start+32L*1024*1024){"存储空间不足"}
                 val started=nanoTime()

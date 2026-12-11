@@ -207,6 +207,11 @@ internal class AudioRenderer {
                     activeCodec.inputBuffers[index]
                 }
                 input.clear()
+                if (frame.size > input.remaining()) {
+                    activeCodec.queueInputBuffer(index, 0, 0, 0, 0)
+                    framesDropped++
+                    return
+                }
                 input.put(frame)
                 activeCodec.queueInputBuffer(index, 0, frame.size, 0, 0)
                 drainCodec(5000)

@@ -182,8 +182,9 @@ object SystemCleaner {
         val deepViaAdb = runCatching { Hub.adb.cleanSystem(killBackground = true, trimCaches = true) }.getOrDefault(false)
         var deepViaShizuku = false
         if (!deepViaAdb && ShizukuBridge.isReady()) {
-            runCatching { ShizukuBridge.exec("am kill-all", 4000L); deepViaShizuku = true }
-            runCatching { ShizukuBridge.exec("pm trim-caches 9999999999", 8000L); deepViaShizuku = true }
+            deepViaShizuku = runCatching { ShizukuBridge.exec("am kill-all", 4000L) != null }.getOrDefault(false)
+            val trimmed = runCatching { ShizukuBridge.exec("pm trim-caches 9999999999", 8000L) != null }.getOrDefault(false)
+            deepViaShizuku = deepViaShizuku || trimmed
         }
 
         runCatching { Thread.sleep(300L) }
@@ -210,24 +211,34 @@ object SystemCleaner {
             gravity = android.view.Gravity.CENTER_HORIZONTAL
         }
 
-        val statusView = TextView(activity).apply {
+        fun statusLabel() = TextView(activity).apply {
             NativeUi.textSize(this, 28f)
             setTextColor(GlassUi.ink(activity))
-            setPadding(dp(4), 0, dp(4), dp(14))
         }
-        body.addView(statusView, LinearLayout.LayoutParams(-1, -2))
+        val memoryView = statusLabel()
+        val storageView = statusLabel()
+        val cacheView = statusLabel().apply { visibility = android.view.View.GONE }
+        val stats = LinearLayout(activity).apply {
+            gravity = android.view.Gravity.CENTER
+            addView(memoryView, LinearLayout.LayoutParams(-2, -2))
+            addView(storageView, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(14) })
+            addView(cacheView, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(14) })
+        }
+        body.addView(stats, LinearLayout.LayoutParams(-1, -2))
+        body.addView(android.view.View(activity), LinearLayout.LayoutParams(1, dp(14)))
 
         fun refresh() {
             val mem = memoryStats(activity)
             val storage = storageAvailBytes()
-            statusView.text = "内存：可用 ${formatSize(mem.availBytes)} / ${formatSize(mem.totalBytes)}\n存储：可用 ${formatSize(storage)}"
+            memoryView.text = "内存 ${formatSize(mem.availBytes)} / ${formatSize(mem.totalBytes)}"
+            storageView.text = "存储可用 ${formatSize(storage)}"
             changed()
             AppThreads.onIo {
                 val cache = ownCacheBytes(activity)
                 activity.runOnUiThread {
-                    if (activity.isFinishing || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)) return@runOnUiThread
-                    val cacheText = if (cache >= 1024L) " · 缓存 ${formatSize(cache)}" else ""
-                    statusView.text = "内存：可用 ${formatSize(mem.availBytes)} / ${formatSize(mem.totalBytes)}\n存储：可用 ${formatSize(storage)}$cacheText"
+                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                    cacheView.visibility = if (cache >= 1024L) android.view.View.VISIBLE else android.view.View.GONE
+                    cacheView.text = "缓存 ${formatSize(cache)}"
                 }
             }
         }
@@ -286,7 +297,7 @@ object SystemCleaner {
             AlertDialog.Builder(activity)
                 .setTitle("一键清理")
                 .setView(body),
-            widthDp = 300,
+            widthDp = 360,
             initialFocus = cleanBtn
         )
     }

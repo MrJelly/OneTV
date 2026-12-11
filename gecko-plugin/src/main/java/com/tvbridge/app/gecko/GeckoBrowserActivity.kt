@@ -203,7 +203,7 @@ class GeckoBrowserActivity : Activity() {
     private var canGoForward = false
     private var desktopMode = true
     private var recoveredSession = false
-    private var failedSession: GeckoSession? = null
+    private var failedSession: Pair<GeckoSession, String>? = null
     private var fullScreen = false
     private var webFullScreen = false
     private var currentUrl = ""
@@ -326,8 +326,8 @@ class GeckoBrowserActivity : Activity() {
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
-        val initialUrl = intent.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() }
-            ?: savedInstanceState?.getString(EXTRA_URL)?.takeIf { it.isNotBlank() }
+        val initialUrl = webUrl(intent.getStringExtra(EXTRA_URL))
+            ?: webUrl(savedInstanceState?.getString(EXTRA_URL))
             .orEmpty()
         root.post { if (!isFinishing && !exiting && session == null) openSession(initialUrl) }
     }
@@ -343,7 +343,7 @@ class GeckoBrowserActivity : Activity() {
             previousPointer?.send(0, Bundle().apply { putString("operation", "detach") })
             attachRemote()
         }
-        val url = intent.getStringExtra(EXTRA_URL).orEmpty()
+        val url = webUrl(intent.getStringExtra(EXTRA_URL)).orEmpty()
         if (previousHost != hostComponent || (url.isNotEmpty() && url != currentUrl)) {
             resetPageMediaState()
             if (url.isNotEmpty()) currentUrl = url
@@ -352,6 +352,11 @@ class GeckoBrowserActivity : Activity() {
             resetPageMediaState()
             openSession(currentUrl)
         }
+    }
+
+    private fun webUrl(value: String?): String? = value?.trim()?.takeIf { url ->
+        val uri = android.net.Uri.parse(url)
+        (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) && !uri.host.isNullOrBlank()
     }
 
     private fun updateLaunchOptions(intent: Intent) {
@@ -890,8 +895,8 @@ class GeckoBrowserActivity : Activity() {
             hideVideoBar()
             if (!fullScreen) {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                cursor.visibility = View.VISIBLE
-                cursor.bringToFront()
+                cursor.visibility = if (directFocusMode) View.GONE else View.VISIBLE
+                if (!directFocusMode) cursor.bringToFront()
                 geckoView.requestFocus()
             }
         }
@@ -1001,8 +1006,8 @@ class GeckoBrowserActivity : Activity() {
                 hideVideoBar()
                 session?.exitFullScreen()
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                cursor.visibility = View.VISIBLE
-                cursor.bringToFront()
+                cursor.visibility = if (directFocusMode) View.GONE else View.VISIBLE
+                if (!directFocusMode) cursor.bringToFront()
             }
         }
         val widest = listOf(rewindBtn, playBtn, forwardBtn, exitBtn).maxOf {
@@ -1418,12 +1423,13 @@ class GeckoBrowserActivity : Activity() {
         if (delayMs > 0L) root.postDelayed(kill, delayMs) else kill.run()
     }
 
-    private fun recoverSession(failed: GeckoSession) {
+    private fun recoverSession(failed: GeckoSession, reason: String) {
         if (failed !== session || isFinishing || exiting) return
-        failedSession = failed
+        failedSession = failed to reason
         if (activeActivity !== this) return
         failedSession = null
         if (recoveredSession || currentUrl.isEmpty()) {
+            hostRequest("recoveryFailed", reason)
             setToolbarVisible(true)
             Toast.makeText(this, "网页进程已停止，请刷新网页", Toast.LENGTH_LONG).show()
             return
@@ -1519,8 +1525,8 @@ class GeckoBrowserActivity : Activity() {
                     runOnUiThread { loadingView?.visibility = View.GONE }
                 }
             }
-            override fun onCrash(session: GeckoSession) = recoverSession(session)
-            override fun onKill(session: GeckoSession) = recoverSession(session)
+            override fun onCrash(session: GeckoSession) = recoverSession(session, "crash")
+            override fun onKill(session: GeckoSession) = recoverSession(session, "killed")
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!title.isNullOrBlank()) {
                     runOnUiThread {
@@ -1548,8 +1554,8 @@ class GeckoBrowserActivity : Activity() {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         if (!webFullScreen) {
                             sendWebCmd("stopPoll")
-                            cursor.visibility = View.VISIBLE
-                            cursor.bringToFront()
+                            cursor.visibility = if (directFocusMode) View.GONE else View.VISIBLE
+                            if (!directFocusMode) cursor.bringToFront()
                         }
                     }
                 }
@@ -1603,15 +1609,15 @@ class GeckoBrowserActivity : Activity() {
                 barSeek?.isActivated = false
                 showVideoBar()
             }
-            toolbar.visibility == View.VISIBLE && canGoBack -> setToolbarVisible(false)
+            toolbar.visibility == View.VISIBLE -> setToolbarVisible(false)
             webFullScreen -> setWebFullScreen(false)
             fullScreen -> {
                 fullScreen = false
                 hideVideoBar()
                 session?.exitFullScreen()
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                cursor.visibility = View.VISIBLE
-                cursor.bringToFront()
+                cursor.visibility = if (directFocusMode) View.GONE else View.VISIBLE
+                if (!directFocusMode) cursor.bringToFront()
             }
             canGoBack -> session?.goBack()
             else -> releaseMemoryAndExit(150L)
@@ -1894,7 +1900,7 @@ class GeckoBrowserActivity : Activity() {
     }
 
     private fun sendSiteFilter() {
-        val site = android.net.Uri.parse(currentUrl).host.orEmpty()
+        val site = android.net.Uri.parse(currentUrl).host.orEmpty().lowercase(java.util.Locale.ROOT)
         sendWebPayload(JSONObject().put("cmd", "siteFilter").put("site", site)
             .put("enabled", siteFilter).put("hosts", org.json.JSONArray(blockedHosts)))
     }
@@ -1947,7 +1953,8 @@ class GeckoBrowserActivity : Activity() {
         super.onPause()
         root.removeCallbacks(remoteHeartbeat)
         pointer?.send(0, Bundle().apply { putString("operation", "detach") })
-        toolsPopup?.dismiss()
+        if (fullscreenPending) setWebFullScreen(false, markAutoConsumed = false)
+        cancelPendingUi()
         if (activeActivity === this) activeActivity = null
         session?.setActive(false)
     }
@@ -1973,11 +1980,23 @@ class GeckoBrowserActivity : Activity() {
         attachRemote()
         refreshHostSettings(updateAuto = false)
         updateBookmarkButton()
-        failedSession?.let(::recoverSession)
+        failedSession?.let { (session, reason) -> recoverSession(session, reason) }
         session?.setActive(true)
     }
 
+    private fun cancelPendingUi() {
+        playlistPopup?.dismiss()
+        playlistPopup = null
+        toolsPopup?.dismiss()
+        root.removeCallbacks(enterWebFullscreen)
+        root.removeCallbacks(pendingAutoTakeover)
+        root.removeCallbacks(barHide)
+        root.removeCallbacks(fullscreenTimeout)
+        fullscreenPending = false
+    }
+
     override fun onDestroy() {
+        cancelPendingUi()
         lifecycleHandler.removeCallbacks(releaseInBackground)
         val closing = isFinishing
         if (activeActivity === this) activeActivity = null

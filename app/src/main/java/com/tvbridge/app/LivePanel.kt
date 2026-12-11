@@ -223,6 +223,9 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     private var resumePlayback=false
     private var parkedPosition=0L
     private var lastFailure=""
+    private var finalPlaybackCode: Int? = null
+    private var finalPlaybackHttp: Int? = null
+    private var finalPlaybackStage = "playback"
     private var pendingRetry:Runnable?=null
     private var playbackEpoch=0
     private var renderedEpoch=-1
@@ -266,6 +269,9 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         if(player.playbackState==Player.STATE_READY){
             if(renderedEpoch==playbackEpoch||!player.currentTracks.containsType(C.TRACK_TYPE_VIDEO))return
             lastFailure="视频首帧超时"
+            finalPlaybackStage="first_frame_timeout"
+            finalPlaybackCode=PlaybackException.ERROR_CODE_TIMEOUT
+            finalPlaybackHttp=null
             if(attempts.softwareFallback(NativePlayback.softwareAvailable(),2))startLine()else recover(lastFailure)
             return
         }
@@ -274,7 +280,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         if(bufferedPosition>lastBufferedPosition)mediaProgressAt=now
         lastBufferedPosition=bufferedPosition
         if(PlaybackAttempts.waitForMedia(now-bufferingAt,now-mediaProgressAt))ui.postDelayed(this,5000)
-        else{lastFailure="缓冲超时，请检查网络或切换线路";recover(lastFailure)}
+        else{lastFailure="缓冲超时，请检查网络或切换线路";finalPlaybackStage="buffer_timeout";finalPlaybackCode=PlaybackException.ERROR_CODE_TIMEOUT;finalPlaybackHttp=null;recover(lastFailure)}
     }}
     init {
         setBackgroundColor(Color.BLACK);clipToPadding=false
@@ -326,6 +332,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
                         lastFailure=""
                         if(player.currentTracks.containsType(C.TRACK_TYPE_VIDEO)&&!player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)){
                             lastFailure="视频轨道未能启用";PlaybackDiagnostics.update("missingVideoTrack",true)
+                            finalPlaybackStage="missing_video_track";finalPlaybackCode=null;finalPlaybackHttp=null
                             if(attempts.softwareFallback(NativePlayback.softwareAvailable(),2))startLine()else failLine()
                             return
                         }
@@ -362,6 +369,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         })
     }
     private fun resetAttempt(){
+        finalPlaybackCode=null;finalPlaybackHttp=null;finalPlaybackStage="playback"
         attempts.reset(current?.streams?.getOrNull(line).orEmpty())
         if(manualSoftwareDecode)attempts.softwareFallback(NativePlayback.softwareAvailable(),3)
     }
@@ -764,6 +772,10 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         if(current==null)return
         PlaybackDiagnostics.update("error",error.errorCodeName)
         val http=generateSequence<Throwable>(error){it.cause}.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        if(error.errorCode!=PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW){
+            finalPlaybackCode=error.errorCode;finalPlaybackHttp=http
+            finalPlaybackStage=if(renderedEpoch==playbackEpoch)"playback" else "before_first_frame"
+        }
         when(error.errorCode){
             PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW->resyncLiveEdge()
             PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS->{lastFailure=if(http!=null)"源站返回 HTTP $http"else "源站拒绝请求";if(http in listOf(401,403,404,410))failLine()else recover(error.errorCodeName)}
@@ -779,7 +791,10 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         cancelRecovery()
         if(allowFormatFallback&&attempts.nextFormat()){startLine();return}
         val next=routes.next(line)
-        if(next!=null){line=next;recovery.reset();resetAttempt();startLine()}else{multicastFor(null);nativePlayer?.stop();updateAwake();val reason=lastFailure.ifBlank{"播放失败，请切换线路"};refreshTitle(reason);showCover(reason,false);fullTitle.visibility=View.VISIBLE}
+        if(next!=null){line=next;recovery.reset();resetAttempt();startLine()}else{
+            CrashReporter.signal(context,CrashReporter.Signal.LIVE_PLAYBACK_ERROR,finalPlaybackCode,
+                "stage=$finalPlaybackStage http=${finalPlaybackHttp ?: 0} line=${line + 1} tracks=${effectiveSoftwareTracks()} firstFrame=${renderedEpoch == playbackEpoch}")
+            multicastFor(null);nativePlayer?.stop();updateAwake();val reason=lastFailure.ifBlank{"播放失败，请切换线路"};refreshTitle(reason);showCover(reason,false);fullTitle.visibility=View.VISIBLE}
     }
     private fun refreshTitle(state:String=""){favoriteAction?.text=if(current?.let{repo.favorite(it.id)}==true)"已收藏"else "收藏";lineAction?.text="切换线路";val channel=current;val text=channel?.let{it.name+(if(it.id=="cast")""else " · 线路 ${line+1}/${it.streams.size}")+(if(!castOnly&&repo.favorite(it.id))" · 已收藏" else "")+(if(state.isNotEmpty())" · $state" else "")}?:"直播";fullTitle.text=text}
     private fun nextLine(){val channel=current?:return;if(channel.streams.isEmpty())return;routes.manual();line=(line+1)%channel.streams.size;recovery.reset();lastFailure="";resetAttempt();startLine()}
@@ -1044,7 +1059,19 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         castTrack.progress=played
         castTrack.secondaryProgress=buffered.coerceIn(played,1000)
     }
-    fun command(cmd:String,value:String):Boolean{if(released)return false;if(externalPlayer&&cmd in listOf("liveNext","livePrev","liveLine","liveFull"))return false;return when(cmd){"videoToggle"->{if(isDlnaCastActive){val s=CastReceiver.castSession();when(s?.state){TransportState.PLAYING->s.pause();TransportState.PAUSED_PLAYBACK->s.resume();else->{}}}else{if(player.playWhenReady)player.pause()else player.play()};updateCastToggleLabel();true};"videoPause"->{if(isDlnaCastActive)CastReceiver.castSession()?.pause()else player.pause();updateCastToggleLabel();true};"videoBack"->{castSeekBy(-10000);true};"videoForward"->{castSeekBy(10000);true};"videoFull"->{showControls();true};"liveNext"->{stepChannel(1);true};"livePrev"->{stepChannel(-1);true};"liveLine"->{nextLine();true};"liveFull"->{showDrawer();true};"volumeUp","volumeDown"->{(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).adjustStreamVolume(AudioManager.STREAM_MUSIC,if(cmd=="volumeUp")AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,AudioManager.FLAG_SHOW_UI);true};else->false}}
+    fun command(cmd:String,value:String):Boolean{if(released)return false;if(externalPlayer&&cmd in listOf("liveNext","livePrev","liveLine","liveFull"))return false;return when(cmd){"videoToggle"->{if(isDlnaCastActive){val s=CastReceiver.castSession();when(s?.state){TransportState.PLAYING->s.pause();TransportState.PAUSED_PLAYBACK->s.resume();else->{}}}else{if(player.playWhenReady)player.pause()else player.play()};updateCastToggleLabel();true};"videoPause"->{if(isDlnaCastActive)CastReceiver.castSession()?.pause()else player.pause();updateCastToggleLabel();true};"videoBack"->{castSeekBy(-10000);true};"videoForward"->{castSeekBy(10000);true};"videoFull"->{showControls();true};"liveNext"->{stepChannel(1);true};"livePrev"->{stepChannel(-1);true};"liveLine"->{nextLine();true};"liveFull"->{showDrawer();true};"volumeUp","volumeDown"->{adjustVolume(cmd=="volumeUp");true};else->false}}
+    private fun adjustVolume(up: Boolean) {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        runCatching {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+        }.onFailure {
+            runCatching {
+                val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, (current + if (up) 1 else -1).coerceIn(0, max), AudioManager.FLAG_SHOW_UI)
+            }
+        }
+    }
     private fun updateAwake(){keepScreenOn=!released&&!paused&&nativePlayer?.let{it.isPlaying||(it.playWhenReady&&it.playbackState==Player.STATE_BUFFERING)}==true}
     fun pause(){readySince=0;rebufferAt=null;ui.removeCallbacks(rebufferCover);ui.removeCallbacks(stablePlayback);ui.removeCallbacks(commitChannel);pendingChannel=null;ui.removeCallbacks(selectNumber);channelDigits="";multicastFor(null);resumePlayback=nativePlayer?.playWhenReady==true;paused=true;cancelRecovery();if(isDlnaCastActive)CastReceiver.castSession()?.pause()else nativePlayer?.pause();updateAwake();ui.removeCallbacks(timeout);ui.removeCallbacks(hide)}
     fun releaseInBackground(){

@@ -222,6 +222,7 @@ private class HomeColumnWheel(context: Context, current: Int) : SeekBar(context)
         pen.color = 0x66f5f1e8.toInt()
         canvas.drawPath(roundedRectPath(start-r,y-r,x+r,y+r,r,highlightPath,highlightArc),pen)
         val ball = 22f * scale
+        pen.color = 0xffffffff.toInt()
         pen.shader = android.graphics.RadialGradient(x-ball*.28f,y-ball*.44f,ball*1.55f,
             intArrayOf(0xffffffff.toInt(),0xffeee7f1.toInt(),0xffd8d8e6.toInt()),
             floatArrayOf(0f,.33f,1f),android.graphics.Shader.TileMode.CLAMP)

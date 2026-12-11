@@ -9,15 +9,9 @@ import android.view.*
 import android.view.accessibility.AccessibilityEvent
 
 class DesktopGuardService:AccessibilityService(){
-    override fun dump(fd:java.io.FileDescriptor,writer:java.io.PrintWriter,args:Array<String>){
-        writer.print(DesktopDiagnostics.report(this))
-    }
     companion object{
         @Volatile var connected=false;private set
         @Volatile private var instance:DesktopGuardService?=null
-        internal fun diagnosticState():String?=instance?.let{
-            "mode=${it.mode()} screenOff=${it.screenOff} dreaming=${it.dreaming} homeResumed=$oneResumed hubVisible=${Hub.activity?.visible} usageCached=${it.usageAllowed()} front=${it.front?.flattenToShortString()} frontAt=${it.frontAt} lastUsageQuery=${it.lastUsageQuery} usageProjection=${it.lastUsageProjection} usageComponent=${it.lastUsageComponent} windowEvents=${it.windowCount} homeEvents=${it.homeWindows} usageQueries=${it.usageQueries} usageEmpty=${it.usageEmpty} deaf=${it.deaf} homeDown=${it.homeDown} watch=${it.lastWatchMode}"
-        }
         @Volatile private var allowStockUntil=0L
         @Volatile private var stockVisitStartedAt=0L
         @Volatile private var allowStockFrom:String?=null
@@ -317,7 +311,8 @@ class DesktopGuardService:AccessibilityService(){
             if(!DesktopTakeover.revivedOften(this)&&!DesktopPolicy.startsOnSignalSource(this))launch()
             return
         }
-        if(DesktopPolicy.isJmgoInput(current))return
+        if(DesktopPolicy.isJmgoInput(current)||
+            (Build.MANUFACTURER.equals("Sony",true)&&current.packageName=="com.sony.dtv.tvx"))return
         val recentHome=SystemClock.uptimeMillis()-maxOf(homeAt,homeInOneAt) in 0..6000
         if(stock(current)||(recentHome&&DesktopPolicy.isHomeChooser(current)))launch()
     }
@@ -468,12 +463,15 @@ class DesktopGuardService:AccessibilityService(){
         val info=serviceInfo?:return
         val policy=TakeoverPolicy.resolve(this)
         val padGame=gamepad&&Hub.activity?.visible!=true&&front?.packageName?.let{it!=packageName&&!stock(front)}==true
-        val mouseUnsafe=mouse&&policy.xiaomiInput
+        val inputBoard = listOf(Build.MODEL, Build.DEVICE, Build.PRODUCT).any {
+            it.startsWith("T966D5", true) || it.startsWith("TC8000", true)
+        }
+        val peripheralUnsafe = (mouse || gamepad) && (inputBoard || policy.xiaomiInput)
         val homeFilter=policy.filterHomeWhenDefault||DesktopTakeover.defaultHome(this)?.packageName!=packageName
-        val filter=mode()==Mode.GUARDING&&homeFilter&&!padGame&&!mouseUnsafe&&!policy.passKeys&&!policy.volumeFilterUnsafe&&(Build.VERSION.SDK_INT<=30||!policy.backOnPause||Hub.activity?.visible==true)
+        val filter=mode()==Mode.GUARDING&&homeFilter&&!padGame&&!peripheralUnsafe&&!policy.passKeys&&!policy.volumeFilterUnsafe&&(Build.VERSION.SDK_INT<=30||!policy.backOnPause||Hub.activity?.visible==true)
         val flag=AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
         var next=if(filter||homeDown)info.flags or flag else info.flags and flag.inv()
-        if(DesktopTakeover.unlocked(this)&&policy.neverFilterKeys)next=next and flag.inv()
+        if(peripheralUnsafe||(DesktopTakeover.unlocked(this)&&policy.neverFilterKeys))next=next and flag.inv()
         if(filter&&Build.VERSION.SDK_INT<=23&&policy.otherFilter)next=next and AccessibilityServiceInfo.DEFAULT.inv()
         if(next!=info.flags){info.flags=next;serviceInfo=info}
     }

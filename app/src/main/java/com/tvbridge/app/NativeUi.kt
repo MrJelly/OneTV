@@ -113,7 +113,7 @@ object NativeUi {
         button.minWidth=0;button.minimumWidth=0;button.minHeight=0;button.minimumHeight=0
         if(android.os.Build.VERSION.SDK_INT>=21){button.backgroundTintList=null;button.stateListAnimator=null;button.elevation=0f}
         button.setPadding(dp(8),0,dp(8),0)
-        button.background=GlassUi.surface(button,18f,null,video=video,dark=dark,faint=true,scene=!video&&detail==null,detail=detail,nested=!video&&detail!=null)
+        button.background=GlassUi.surface(button,18f,null,video=video,dark=dark,faint=true,scene=!video&&detail==null,nested=false)
         button.setTextColor(GlassUi.colors(context,dark?:HomeAppearance.dark(context)))
         button.setTypeface(null,android.graphics.Typeface.NORMAL)
     }
@@ -161,7 +161,7 @@ object NativeUi {
         val detail=GlassUi.activity(context)?.window?.decorView?.findViewWithTag<View>(CONTROL_DETAIL)?.takeIf{it.isShown&&it.width>0&&it.height>0}
         var dialogWidth=minOf(dp(widthDp?:if(compact)300 else if(custom!=null)430 else if(list!=null)380 else 340),detail?.width?:(context.resources.displayMetrics.widthPixels*.76f).toInt())
         val buttons=listOf(AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_POSITIVE).mapNotNull{which->value.getButton(which)?.takeIf{it.visibility==View.VISIBLE}?.let{which to it}}
-        val panel=android.widget.LinearLayout(context).apply{orientation=android.widget.LinearLayout.VERTICAL;setPadding(dp(16),dp(14),dp(16),dp(14));background=GlassUi.surface(this,28f,video=video,dark=dark,dense=video||detail==null,scene=!video&&detail==null,detail=detail)}
+        val panel=android.widget.LinearLayout(context).apply{orientation=android.widget.LinearLayout.VERTICAL;setPadding(dp(16),dp(14),dp(16),dp(14));background=if(detail!=null&&!video)GlassUi.dockGlass(this,28f)else GlassUi.surface(this,28f,video=video,dark=dark,dense=true,scene=!video)}
         if(compact)panel.setPadding(dp(12),dp(8),dp(12),dp(8))
         if(title!=null&&title.text.isNotBlank()){
             detach(title);textSize(title,34f);title.setTextColor(GlassUi.colors(context,dark?:HomeAppearance.dark(context)).defaultColor);title.setTypeface(null,android.graphics.Typeface.BOLD);title.setPadding(0,0,0,0)

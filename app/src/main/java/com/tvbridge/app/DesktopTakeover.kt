@@ -23,6 +23,7 @@ object DesktopTakeover {
     private var lastWatchWrite = -60000L
     @Volatile private var homesCache:Set<ComponentName>?=null
     @Volatile private var homesCacheAt=0L
+    private val refreshingHomes=java.util.concurrent.atomic.AtomicBoolean()
     @Volatile private var defaultHomeCache:ComponentName?=null
     @Volatile private var defaultHomeCacheAt=0L
     @Volatile private var defaultHomeCached=false
@@ -141,28 +142,36 @@ object DesktopTakeover {
         removeGuard(context)
     }
     private fun waitForStandbyWake(context:Context){
-        val app=context.applicationContext;standbyOut=true
-        if(standbyWatch==null){
+        val app=context.applicationContext
+        synchronized(stateLock) {
+            standbyOut=true
+            if (standbyWatch != null) return
             val watch=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){
                 if(i.action!=Intent.ACTION_SCREEN_ON)return
                 resumeAfterStandby(app)
                 recover(app)
             }}
-            standbyWatch=watch
             androidx.core.content.ContextCompat.registerReceiver(app,watch,IntentFilter(Intent.ACTION_SCREEN_ON),androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            standbyWatch=watch
         }
     }
     fun resumeAfterStandby(context:Context){
         clearShutdown(context)
-        val watch=standbyWatch
-        standbyWatch=null
-        standbyOut=false
+        val watch=synchronized(stateLock) {
+            standbyOut=false
+            standbyWatch.also { standbyWatch=null }
+        }
         if(watch!=null)runCatching{context.applicationContext.unregisterReceiver(watch)}
     }
     private var unlockWatch:BroadcastReceiver?=null
     private var unlockPoll:Runnable?=null
     fun unlocked(context:Context)=Build.VERSION.SDK_INT<24||(context.getSystemService(Context.USER_SERVICE) as? UserManager)?.isUserUnlocked==true
     fun afterUnlock(context:Context){
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val app = context.applicationContext
+            recovery.post { afterUnlock(app) }
+            return
+        }
         if(unlocked(context)){recover(context);return}
         if(unlockWatch!=null)return
         val app=context.applicationContext
@@ -175,8 +184,8 @@ object DesktopTakeover {
             if(i.action!=Intent.ACTION_USER_UNLOCKED)return
             done()
         }}
-        unlockWatch=receiver
         androidx.core.content.ContextCompat.registerReceiver(app,receiver,IntentFilter(Intent.ACTION_USER_UNLOCKED),androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
+        unlockWatch=receiver
         val poll=object:Runnable{override fun run(){
             if(unlocked(app))done() else if(unlockWatch!=null)recovery.postDelayed(this,2000)
         }}
@@ -257,9 +266,22 @@ object DesktopTakeover {
             rebindIfStalled(app)
         }, 5000)
     }
+    private fun reportUnboundGuard(context: Context) {
+        recovery.postDelayed({
+            if (wanted(context) && !standbyOut && screenReady(context) && !DesktopGuardService.connected &&
+                defaultHome(context)?.packageName != context.packageName) {
+                val secure = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_SECURE_SETTINGS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                CrashReporter.signal(context, CrashReporter.Signal.DESKTOP_GUARD_UNBOUND,
+                    detail="accessibility=${accessibilityEnabled(context)} listed=${enabled(context)} bound=false secureWrite=$secure")
+            }
+        }, 8_000L)
+    }
+
     internal fun rebindIfStalled(context: Context, unresponsive: Boolean = false) {
         if (!wanted(context) || standbyOut || (!unresponsive && DesktopGuardService.connected)) return
-        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_SECURE_SETTINGS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val canWrite = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_SECURE_SETTINGS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val hippo = enabled(context) && hasJmgoHippo(context)
+        if (!canWrite && !hippo) return
         val wasMissing=!enabled(context)
         val now = SystemClock.elapsedRealtime()
         synchronized(stateLock) {
@@ -267,6 +289,14 @@ object DesktopTakeover {
             lastRebind = now
             rebinding = true
         }
+        if (hippo && askJmgoHippo(context, false)) {
+            recovery.postDelayed({
+                rebinding = false
+                if (wanted(context) && !standbyOut) askJmgoHippo(context, true)
+            }, 1500)
+            return
+        }
+        if (!canWrite) { rebinding = false; return }
         val resolver = context.contentResolver
         val me = ComponentName(context, DesktopGuardService::class.java)
         fun others() = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':').filter { it.isNotBlank() && ComponentName.unflattenFromString(it) != me }
@@ -279,12 +309,23 @@ object DesktopTakeover {
                 if (wanted(context) && !standbyOut) runCatching {
                     Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, (others() + me.flattenToString()).joinToString(":"))
                 }
-                if ((reset||wasMissing) && Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().isNotBlank()) {
+                if ((reset||wasMissing||!accessibilityEnabled(context)) && Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().isNotBlank()) {
                     runCatching { Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1) }
                 }
             }, 1500)
         }.onFailure { rebinding = false }
     }
+
+    private fun hasJmgoHippo(context: Context): Boolean = runCatching {
+        val info = context.packageManager.getApplicationInfo("com.jmgo.hippo", 0)
+        info.enabled && info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0
+    }.getOrDefault(false)
+
+    private fun askJmgoHippo(context: Context, enable: Boolean): Boolean = runCatching {
+        val guard = ComponentName(context, DesktopGuardService::class.java)
+        context.sendBroadcast(Intent("action.jmgo.request.accessibility.service").setPackage("com.jmgo.hippo")
+            .putExtra("compontentNameStr", guard.flattenToString()).putExtra("enabled", enable))
+    }.isSuccess
     private const val BOOT_APP_NOT_RESTORED="开机启动项仍指向 One：请连接 ADB 后再点一次「还原原桌面」，卸载前请先完成还原"
     const val ATTEMPT="com.tvbridge.app.BOOT_ATTEMPT"
     private const val REQUEST=7130
@@ -306,6 +347,9 @@ object DesktopTakeover {
         if(boot>=0&&state.getInt("attempted_boot",-1)==boot)return false
         return boot<0||state.edit().putInt("attempted_boot",boot).commit()
     }
+    private fun accessibilityEnabled(context:Context)=
+        Settings.Secure.getInt(context.contentResolver,Settings.Secure.ACCESSIBILITY_ENABLED,0)==1
+
     fun enabled(context:Context):Boolean {
         val component=ComponentName(context,DesktopGuardService::class.java)
         return Settings.Secure.getString(context.contentResolver,Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':').any{ComponentName.unflattenFromString(it)==component}
@@ -381,7 +425,8 @@ object DesktopTakeover {
                     if(needsHome)
                         Hub.adb.setDefaultHome(ComponentName(activity,"com.tvbridge.app.DesktopActivity"))
                 }
-            }catch(_:Exception){
+            }catch(error:Exception){
+                CrashReporter.signal(activity, CrashReporter.Signal.DESKTOP_HANDOVER_ERROR, detail="stage=handover exception=${error.javaClass.simpleName}")
             }finally{
                 handoverRunning.set(false)
                 activity.runOnUiThread{if(!activity.isFinishing&&!activity.isDestroyed)done()}
@@ -397,7 +442,8 @@ object DesktopTakeover {
             guarding()&&DesktopGuardService.connected->"兼容接管"
             handoverRunning.get()->"设置中"
             !guarding()->"未设置"
-            enabled(activity)->"正在连接"
+            !accessibilityEnabled(activity)->"待开启无障碍"
+            enabled(activity)->"守护未连接"
             else->"待授权"
         }
         val body=android.widget.LinearLayout(activity).apply{orientation=android.widget.LinearLayout.VERTICAL}
@@ -408,6 +454,8 @@ object DesktopTakeover {
         }
         fun addRow(label:String,onClick:()->Unit):android.widget.Button{
             val button=NativeUi.optionButton(activity,label)
+            val pad=(32*NativeUi.scale(activity)).toInt()
+            button.setPadding(pad,0,pad,0)
             body.addView(button,android.widget.LinearLayout.LayoutParams(-1,NativeUi.settingsRowHeight(activity)).apply{bottomMargin=NativeUi.settingsRowGap(activity)})
             button.setOnClickListener{onClick()}
             return button
@@ -425,7 +473,6 @@ object DesktopTakeover {
         addRow("还原原桌面"){
             if(!handoverRunning.get())restore(activity,::refresh)
         }
-        if(activity is MainActivity)addRow("桌面接管诊断"){DesktopDiagnostics.show(activity)}
         refresh()
         val dialog=NativeUi.show(AlertDialog.Builder(activity).setTitle("桌面应用").setView(body)
             .setNegativeButton("关闭",null),widthDp=300,initialFocus=body.getChildAt(0))
@@ -433,7 +480,8 @@ object DesktopTakeover {
     }
     fun finishSetup(activity:Activity,changed:()->Unit){
         if(handoverRunning.get()||!setupPending)return
-        val ready=ensureGuard(activity)||enabled(activity)
+        ensureGuard(activity)
+        val ready=DesktopGuardService.connected||(accessibilityEnabled(activity)&&enabled(activity))
         val homeIsOne=runCatching{activity.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName==activity.packageName}.getOrDefault(false)
         changed()
         fun request(step:String,intent:Intent,message:String){
@@ -443,7 +491,9 @@ object DesktopTakeover {
                 finishSetup(activity,changed)
             }
             if(intent.resolveActivity(activity.packageManager)==null){skip();return}
-            if(setupStep==step){setupPending=false;setupStep=null;NativeUi.notice(activity,"授权尚未完成，可再次设置桌面");return}
+            if(setupStep==step){
+                setupPending=false;setupStep=null;NativeUi.notice(activity,"授权尚未完成，可再次设置桌面");return
+            }
             setupStep=step;NativeUi.notice(activity,message)
             try{if(step=="home")activity.startActivityForResult(intent,7043) else activity.startActivity(intent)}catch(_:RuntimeException){
                 if(step=="home"&&intent.action!=Settings.ACTION_HOME_SETTINGS){
@@ -470,6 +520,7 @@ object DesktopTakeover {
         }else {
             setupPending=false;setupStep=null
             recover(activity)
+            if (!homeIsOne && !DesktopGuardService.connected && ready) reportUnboundGuard(activity)
             NativeUi.notice(activity,when{
                 homeIsOne->"One 已是系统默认桌面"
                 DesktopGuardService.connected->"兼容接管已开启"
@@ -508,6 +559,7 @@ object DesktopTakeover {
             val adbUp=runCatching{Hub.adb.ready||(Hub.adb.enabled()&&Hub.adb.restore())}.getOrDefault(false)
             val bootRestored=if(adbUp)runCatching{Hub.adb.restoreBootApp()}.getOrDefault(false) else !Hub.adb.bootAppPending()
             val vendorRestored=if(adbUp)runCatching{Hub.adb.restoreVendorHomePkg()}.getOrDefault(false) else !Hub.adb.vendorHomePending()
+            if(!bootRestored||!vendorRestored)CrashReporter.signal(activity,CrashReporter.Signal.DESKTOP_RESTORE_INCOMPLETE,detail="bootRestored=$bootRestored vendorRestored=$vendorRestored")
             if(target!=null&&adbUp&&vendorRestored)Hub.adb.setDefaultHome(target)
             activity.runOnUiThread{if(!activity.isFinishing&&!activity.isDestroyed){
                 changed()
@@ -580,7 +632,21 @@ object DesktopTakeover {
     fun isStockHome(context:Context,component:ComponentName)=homes(context).contains(component)
     fun homes(context:Context):Set<ComponentName> {
         val now=SystemClock.elapsedRealtime()
-        homesCache?.let{if(now-homesCacheAt<30000)return it}
+        homesCache?.let { cached ->
+            if (now-homesCacheAt<30000) return cached
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                val app = context.applicationContext
+                if (refreshingHomes.compareAndSet(false, true)) {
+                    AppThreads.onIo(onRejected = { refreshingHomes.set(false) }) {
+                        try {
+                            homesCache=computeHomes(app)
+                            homesCacheAt=SystemClock.elapsedRealtime()
+                        } finally { refreshingHomes.set(false) }
+                    }
+                }
+                return cached
+            }
+        }
         val found=computeHomes(context)
         homesCache=found;homesCacheAt=now
         return found
@@ -617,11 +683,12 @@ object DesktopTakeover {
         if(!wanted(context)||androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.WRITE_SECURE_SETTINGS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return false
         val resolver=context.contentResolver;val me=ComponentName(context,DesktopGuardService::class.java)
         val entries=Settings.Secure.getString(resolver,Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':').filter{it.isNotBlank()}
-        if(entries.any{ComponentName.unflattenFromString(it)==me}&&runCatching{Settings.Secure.getInt(resolver,Settings.Secure.ACCESSIBILITY_ENABLED,0)==1}.getOrDefault(false))return true
+        if(entries.any{ComponentName.unflattenFromString(it)==me}&&accessibilityEnabled(context))return true
         val written=runCatching{
             if(entries.none{ComponentName.unflattenFromString(it)==me})Settings.Secure.putString(resolver,Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,(entries+me.flattenToString()).joinToString(":"))
-            Settings.Secure.putInt(resolver,Settings.Secure.ACCESSIBILITY_ENABLED,1);true
+            Settings.Secure.putInt(resolver,Settings.Secure.ACCESSIBILITY_ENABLED,1)&&enabled(context)
         }.getOrDefault(false)
+        if (!written && hasJmgoHippo(context)) askJmgoHippo(context, true)
         return written
     }
 

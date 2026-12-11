@@ -73,6 +73,13 @@ internal object BootOpen {
         p.edit().putInt("boot_open_attempts",attempts+1).apply()
         return true
     }
+    @Synchronized fun failedAttempt(context: Context, ticket: Long): Boolean {
+        val p = prefs(context)
+        if (p.getLong("boot_open_until", -1L) != ticket) return false
+        if (p.getInt("boot_open_attempts", 0) < 3 && SystemClock.elapsedRealtime() + 2_000L <= ticket) return false
+        done(context)
+        return true
+    }
     @Synchronized fun done(context:Context){
         sync(context)
         thisProcessFinished=true

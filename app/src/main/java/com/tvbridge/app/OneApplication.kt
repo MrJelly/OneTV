@@ -54,17 +54,11 @@ class OneApplication : Application() {
                     }
                 } catch (_: Throwable) {
                 }
+                try {
+                    CrashReporter.record(app, error)
+                } catch (_: Throwable) {
+                }
                 previous?.uncaughtException(thread, error)
-            }
-        }
-
-        fun lastCrash(context: Context): String? {
-            return try {
-                val file = File(context.applicationContext.filesDir, CRASH_FILE)
-                if (!file.isFile) return null
-                file.readText().takeIf { it.isNotBlank() }
-            } catch (_: Throwable) {
-                null
             }
         }
     }

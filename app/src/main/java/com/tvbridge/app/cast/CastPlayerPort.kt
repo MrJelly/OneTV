@@ -23,6 +23,7 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import com.tvbridge.app.CrashReporter
 import com.tvbridge.app.NativePlayback
 import com.tvbridge.app.PlaybackDiagnostics
 import com.tvbridge.app.cast.upnp.MimeInference
@@ -103,6 +104,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
                 return
             }
             if (gen == latestRequestedGeneration) {
+                CrashReporter.signal(context, CrashReporter.Signal.CAST_PLAYBACK_ERROR, error.errorCode, "reason=${classification.code} stage=final")
                 onPlaybackError?.invoke(formatUserError(classification))
             }
             session?.onPlayerError(gen, classification.code)

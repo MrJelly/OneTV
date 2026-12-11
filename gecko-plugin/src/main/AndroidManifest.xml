@@ -15,12 +15,14 @@
 
     <application
         android:label="One 增强浏览引擎"
+        android:allowBackup="false"
         android:usesCleartextTraffic="true"
         android:hardwareAccelerated="true"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
         <activity
             android:name=".GeckoBrowserActivity"
             android:exported="true"
+            android:permission="com.tvbridge.app.permission.GECKO_PLUGIN"
             android:launchMode="singleTask"
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode">

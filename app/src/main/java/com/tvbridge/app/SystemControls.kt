@@ -149,7 +149,7 @@ object SystemControls {
                 val intent=inputs[index].intent
                 val jmgoHome=intent.component==ComponentName("com.jmgo.tv","com.jmgo.tv.MainActivity")&&intent.hasExtra("inputSrc")
                 if(jmgoHome)DesktopGuardService.allowStockLauncher()
-                if(!open(activity,listOf(intent),false)){
+                if(!VendorSources.openBroadcast(activity,intent)&&!open(activity,listOf(intent),false)){
                     if(jmgoHome)DesktopGuardService.allowStockLauncher(false)
                     if(!openHaierHdmi(activity,inputs[index]))inputPanel(activity)
                 }
@@ -299,6 +299,7 @@ object SystemControls {
                 tclMs901Settings(activity),
                 Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.pptv.setting","com.pptv.setting.root.SettingsActivity")),
                 Intent(Intent.ACTION_VIEW,android.net.Uri.parse("Settings://com.xgimi.misckey.main/mainPage")),
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.android.newsettings","com.xgimi.newsettings.mock.MockActivity")),
                 Intent(Intent.ACTION_VIEW,android.net.Uri.parse("tvsetting://com.huawei.homevision.settings/main")),
                 Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.helios.setting","com.helios.activity.StartActivity")),
                 Intent("com.xgimi.settings.SETTINGS").setComponent(xgimiSettingsService).putExtra("data","Settings://com.xgimi.misckey.main/mainPage").putExtra("packageName","com.xgimi.misckey").putExtra("unlocked",false),

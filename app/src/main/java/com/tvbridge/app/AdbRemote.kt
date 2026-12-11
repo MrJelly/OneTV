@@ -391,10 +391,10 @@ class AdbRemote(context:Context){
         closeAdb()
         val socket=Socket()
         connectingSocket=socket
+        var activeSocket:Socket=socket
         try{
             socket.connect(InetSocketAddress("127.0.0.1",port),2500)
             socket.soTimeout=if(authorize)30000 else timeout
-            var activeSocket:Socket=socket
             var input=DataInputStream(BufferedInputStream(activeSocket.getInputStream()));var output=activeSocket.getOutputStream()
             fun readPacket():AdbWire.Packet{
                 val remaining=deadline-SystemClock.elapsedRealtime()
@@ -419,7 +419,7 @@ class AdbRemote(context:Context){
             }}}
             check(connected){"未获授权，请在投影仪确认后重试"}
             adbSocket=activeSocket;adbInput=input;adbOutput=output;adbPort=port
-        }catch(e:Exception){runCatching{socket.close()};throw e}finally{if(connectingSocket===socket)connectingSocket=null}
+        }catch(e:Exception){runCatching{activeSocket.close()};throw e}finally{if(connectingSocket===socket)connectingSocket=null}
     }
     private fun shell(command:String,port:Int,authorize:Boolean,timeout:Int=5000,payload:File?=null):String = synchronized(adbLock){
         if(!authorize)check(enabled()){"ADB 已关闭"}

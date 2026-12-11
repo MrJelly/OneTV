@@ -12,7 +12,8 @@ object InputRoutes {
         if(hardware!=null){
             val number=Regex("HDMI\\s*(\\d+)",RegexOption.IGNORE_CASE).find(label)?.groupValues?.get(1)?.toIntOrNull()
             val configured=number?.let{port->runCatching{val c=Class.forName("mitv.common.ConfigurationManager");val o=c.getMethod("getInstance").invoke(null);(c.getMethod("queryTvConfigByKey",String::class.java).invoke(o,"hdmi${port}_order") as? String)?.trim()?.toIntOrNull()?.takeIf{it>0}}.getOrNull()}
-            val source=profile.sources[hardware]?:if(type==1007)configured?:profile.fallback[hardware]?:(hardware+18)else null
+            val droidlogicOrder = configured?.takeIf { type == 1007 && id.startsWith("com.droidlogic.tvinput/") && it in 23..25 }
+            val source=droidlogicOrder?:profile.sources[hardware]?:if(type==1007)configured?:profile.fallback[hardware]?:(hardware+18)else null
             if(source!=null){
                 val intent=Intent("com.xiaomi.mitv.tvplayer.EXTSRC_PLAY").setComponent(ComponentName("com.xiaomi.mitv.tvplayer","com.xiaomi.mitv.tvplayer.ExternalSourceActivity")).putExtra("input",source)
                 if(allowed(context,intent))return intent

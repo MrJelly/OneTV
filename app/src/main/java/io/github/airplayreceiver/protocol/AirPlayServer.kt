@@ -143,6 +143,7 @@ class AirPlayServer(
                 val input: InputStream = BufferedInputStream(socket.getInputStream())
                 val output: OutputStream = BufferedOutputStream(socket.getOutputStream())
                 while (!closed) {
+                    socket.soTimeout = if (mirrorReceiver != null || audioReceiver != null) 0 else 30_000
                     val request = ControlMessage.read(input) ?: break
                     val response = ControlMessage.Response()
                     try {
@@ -420,7 +421,7 @@ class AirPlayServer(
                 val clientName = stringValue(body["name"], "AirPlay client")
                 val clientModel = stringValue(body["model"], "")
 
-                val clientTimingPort = longValue(body["timingPort"]).toInt()
+                val clientTimingPort = portValue(body["timingPort"])
                 synchronized(this) {
                     val timing = TimingClient(socket.inetAddress, clientTimingPort)
                     timing.start()
@@ -449,7 +450,7 @@ class AirPlayServer(
                         val decryptor = MediaKeys.MirrorDecryptor(key, connectionIdentifier)
                         synchronized(this) {
                             mirrorReceiver?.stop()
-                            val mirror = MirrorStreamReceiver(decryptor, listener)
+                            val mirror = MirrorStreamReceiver(decryptor, listener, socket.inetAddress)
                             mirror.start()
                             mirrorReceiver = mirror
                             replyStream["dataPort"] = mirror.localPort().toLong()
@@ -458,9 +459,11 @@ class AirPlayServer(
                         listener.onMirroringStarted()
                     } else if (type == 96L) {
                         val compressionType = longValue(stream["ct"]).toInt()
-                        val samplesPerFrame = longValue(stream["spf"]).toInt()
+                        val samples = longValue(stream["spf"])
+                        require(samples in 0L..8192L) { "Invalid samples per frame" }
+                        val samplesPerFrame = samples.toInt()
                         val usingScreen = true == stream["usingScreen"]
-                        val clientControlPort = longValue(stream["controlPort"]).toInt()
+                        val clientControlPort = portValue(stream["controlPort"])
                         val reorderWindow = if (compressionType == 8) 6 else 24
                         val iv = audioInitializationVector ?: throw IllegalStateException("Audio SETUP before session SETUP")
                         val decryptor = MediaKeys.AudioDecryptor(key, iv)
@@ -549,6 +552,12 @@ class AirPlayServer(
         private const val TAG = "AirPlayServer"
         private val ASCII: Charset = Charset.forName("US-ASCII")
         private const val MAXIMUM_CONNECTIONS = 16
+
+        private fun portValue(value: Any?): Int {
+            val port = longValue(value)
+            require(port in 0L..65535L) { "Invalid AirPlay port" }
+            return port.toInt()
+        }
 
         private fun longValue(value: Any?): Long = if (value is Number) value.toLong() else 0L
 

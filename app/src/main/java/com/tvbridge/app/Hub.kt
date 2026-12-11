@@ -137,6 +137,7 @@ object Hub {
         }
         try{
             server=LanServer(app.filesDir,app.assets.open("remote.html"),onFatal={dead->synchronized(this){if(server===dead)server=null}}){cmd,value->
+                textMessage.remove()
                 BootRemotePromptState.input()
                 if(cmd!="back")main.post{activity?.remoteInputReceived()}
                 if (cmd == "browserSearchEngine") {

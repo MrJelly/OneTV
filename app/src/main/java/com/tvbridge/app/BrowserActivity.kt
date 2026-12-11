@@ -59,6 +59,7 @@ class BrowserActivity : Activity() {
     private var earlySniffRegistered = false
     @Volatile private var directFocusMode = false
     @Volatile private var siteFilterActive = false
+    @Volatile private var siteFilterPage = ""
     private val web: WebView get() = checkNotNull(webInstance)
     private lateinit var cursor: BrowserCursorOverlay
     private lateinit var videoController: BrowserVideoController
@@ -529,22 +530,31 @@ class BrowserActivity : Activity() {
 
             @android.annotation.TargetApi(23)
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if(view===webInstance&&request.isForMainFrame){pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页加载失败")}
+                if(view===webInstance&&request.isForMainFrame){
+                    CrashReporter.signal(this@BrowserActivity,CrashReporter.Signal.WEBVIEW_LOAD_ERROR,error.errorCode,"stage=main_frame")
+                    pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页加载失败")
+                }
             }
 
             @Suppress("DEPRECATION")
             override fun onReceivedError(view: WebView, errorCode: Int, description: String?, failingUrl: String?) {
-                if(view===webInstance&&failingUrl==view.url){pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页加载失败")}
+                if(view===webInstance&&failingUrl==view.url){
+                    CrashReporter.signal(this@BrowserActivity,CrashReporter.Signal.WEBVIEW_LOAD_ERROR,errorCode,"stage=main_frame_legacy")
+                    pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页加载失败")
+                }
             }
 
             @android.annotation.TargetApi(23)
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
-                if(view===webInstance&&request.isForMainFrame){pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页加载失败（HTTP ${errorResponse.statusCode}）")}
+                if(view===webInstance&&request.isForMainFrame){CrashReporter.signal(this@BrowserActivity,CrashReporter.Signal.WEBVIEW_HTTP_ERROR,errorResponse.statusCode);pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页加载失败（HTTP ${errorResponse.statusCode}）")}
             }
 
             override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
                 handler.cancel()
-                if(view===webInstance&&error.url==view.url){pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页证书有问题，无法打开")}
+                if(view===webInstance&&error.url==view.url){
+                    CrashReporter.signal(this@BrowserActivity,CrashReporter.Signal.WEBVIEW_TLS_ERROR,error.primaryError,"stage=main_frame")
+                    pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页证书有问题，无法打开")
+                }
             }
 
             @android.annotation.TargetApi(21)
@@ -566,6 +576,10 @@ class BrowserActivity : Activity() {
             @Suppress("DEPRECATION")
             override fun shouldInterceptRequest(view: WebView, url: String): WebResourceResponse? {
                 if (view === webInstance) {
+                    if (Build.VERSION.SDK_INT < 21 && siteFilterActive && url != siteFilterPage &&
+                        BrowserAdFilter.shouldBlock(android.net.Uri.parse(url).host)) {
+                        return WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(byteArrayOf()))
+                    }
                     sniffer.record(
                         url = url,
                         requestHeaders = emptyMap(),
@@ -628,6 +642,8 @@ class BrowserActivity : Activity() {
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (view !== webInstance) return true
+                CrashReporter.signal(this@BrowserActivity, CrashReporter.Signal.WEBVIEW_RENDERER_EXIT,
+                    detail="crash=${detail.didCrash()} priority=${detail.rendererPriorityAtExit()} recovery=homepage")
                 NativeUi.notice(this@BrowserActivity, "网页已停止，请重新打开")
                 showHomepage(forceReset = true)
                 return true
@@ -756,7 +772,8 @@ class BrowserActivity : Activity() {
 
     private fun toggleBookmark() {
         if (!bookmarkButton.isEnabled || homepage.visibility == View.VISIBLE) return
-        val title = web.title.orEmpty().ifBlank { Uri.parse(currentPageUrl).host.orEmpty() }
+        val page = webInstance ?: return
+        val title = page.title.orEmpty().ifBlank { Uri.parse(currentPageUrl).host.orEmpty() }
         val result = stores.bookmarks.toggle(currentPageUrl, title)
         updateBookmarkButton()
         val message = when (result) {
@@ -872,7 +889,7 @@ class BrowserActivity : Activity() {
         getPreferences(0).edit().putBoolean("desktop", desktop).apply()
         setAgent()
         if (homepage.visibility != View.VISIBLE) {
-            web.reload()
+            webInstance?.reload()
             showTools(false)
         }
     }
@@ -922,7 +939,8 @@ class BrowserActivity : Activity() {
     }
 
     private fun applySiteCompatibility(page:WebView,url:String?){
-        siteFilterActive=stores.settings.siteFilter(url.orEmpty())
+        siteFilterPage=url.orEmpty()
+        siteFilterActive=stores.settings.siteFilter(siteFilterPage)
         directFocusMode=stores.settings.directFocus()
         if(Build.VERSION.SDK_INT>=21){
             val enabled=stores.settings.siteCompatibility(url.orEmpty())
@@ -1261,9 +1279,10 @@ class BrowserActivity : Activity() {
                 return navigateHistory(1)
             }
             "browserReload" -> {
+                val page = webInstance ?: return false
                 if (homepage.visibility == View.VISIBLE) return false
                 videoController.exitVideo()
-                web.reload()
+                page.reload()
                 return true
             }
             "browserHome" -> {
@@ -1277,8 +1296,9 @@ class BrowserActivity : Activity() {
                 (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(address.windowToken, 0)
                 return true
             }
-            if (homepage.visibility == View.VISIBLE || !web.hasFocus() || !web.onCheckIsTextEditor()) return false
-            val connection = web.onCreateInputConnection(EditorInfo()) ?: return false
+            val page = webInstance ?: return false
+            if (homepage.visibility == View.VISIBLE || !page.hasFocus() || !page.onCheckIsTextEditor()) return false
+            val connection = page.onCreateInputConnection(EditorInfo()) ?: return false
             connection.beginBatchEdit()
             return try {
                 connection.finishComposingText()
@@ -1365,7 +1385,7 @@ class BrowserActivity : Activity() {
             cancelPageScale()
             cancelAutoFullscreen()
             destroyed = true
-            if (webInstance != null && ::videoController.isInitialized) videoController.exitVideo()
+            if (::videoController.isInitialized) videoController.exitVideo()
             disposePage()
             Runtime.getRuntime().gc()
         }

@@ -30,16 +30,16 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     private var failures=0
     private var blockedUntil=0L
     @Volatile private var lastAction="等待手机连接"
-    private var capabilities=TextSource{"{}"}
-    private var liveData:(String)->String={"{}"}
-    private var playlistImport:((Reader)->Boolean)?=null
+    @Volatile private var capabilities=TextSource{"{}"}
+    @Volatile private var liveData:(String)->String={"{}"}
+    @Volatile private var playlistImport:((Reader)->Boolean)?=null
     fun liveImport(value:(Reader)->Boolean){playlistImport=value}
-    private var appArtwork:(String)->ByteArray?={null}
+    @Volatile private var appArtwork:(String)->ByteArray?={null}
     fun appArtwork(value:(String)->ByteArray?){appArtwork=value}
-    private var appsData:(String)->String={"{}"}
-    private var liveMessage=TextSource{"直播源操作失败"}
-    private var playbackData=TextSource{"{}"}
-    private var textMessage=TextSource{"请先选中电视输入框，并连接系统遥控"}
+    @Volatile private var appsData:(String)->String={"{}"}
+    @Volatile private var liveMessage=TextSource{"直播源操作失败"}
+    @Volatile private var playbackData=TextSource{"{}"}
+    @Volatile private var textMessage=TextSource{"请先选中电视输入框，并连接系统遥控"}
     init{
         directory.listFiles{_,name->name.endsWith(".part")}?.forEach{it.delete()}
         try{cleanupReceived()}catch(_:Throwable){}
@@ -61,9 +61,10 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
         }
         if(deleted>0)android.util.Log.i("LanServer","清理 received：已删 $deleted 个文件（$deletedBytes 字节）")
     }
-    private fun saveSessions(){
+    private val sessionWriteLock = Any()
+    private fun saveSessions(tokens: List<String>){
         val temp=File(sessionFile.parentFile,"paired-sessions.tmp")
-        FileOutputStream(temp).use{it.write(sessions.entries.joinToString("\n"){entry->entry.key}.toByteArray(Charsets.US_ASCII));it.fd.sync()}
+        FileOutputStream(temp).use{it.write(tokens.joinToString("\n").toByteArray(Charsets.US_ASCII));it.fd.sync()}
         if(!temp.renameTo(sessionFile)){temp.copyTo(sessionFile,true);temp.delete()}
     }
     @Synchronized fun pin():String {if(System.currentTimeMillis()>codeExpires)newPin();return code}
@@ -79,15 +80,20 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     fun liveMessage(value:TextSource){liveMessage=value}
     fun playbackData(value:TextSource){playbackData=value}
     fun textMessage(value:TextSource){textMessage=value}
-    @Synchronized fun pair(candidate:String,existing:String=""):String? {
-        val now=System.currentTimeMillis();if(now<blockedUntil||now>codeExpires)return null
-        val bytes=candidate.toByteArray()
-        if(!MessageDigest.isEqual(code.toByteArray(),bytes)&&!MessageDigest.isEqual(scan.toByteArray(),bytes)){
-            if(++failures>=5){blockedUntil=now+60000;failures=0};return null
+    fun pair(candidate:String,existing:String=""):String? = synchronized(sessionWriteLock) {
+        val (token, snapshot) = synchronized(this) {
+            val now=System.currentTimeMillis();if(now<blockedUntil||now>codeExpires)return null
+            val bytes=candidate.toByteArray()
+            if(!MessageDigest.isEqual(code.toByteArray(),bytes)&&!MessageDigest.isEqual(scan.toByteArray(),bytes)){
+                if(++failures>=5){blockedUntil=now+60000;failures=0};return null
+            }
+            if(hasSession(existing)){failures=0;lastAction="手机已连接";return existing}
+            if(sessions.size>=32)sessions.remove(sessions.keys.first())
+            val created=randomToken();sessions[created]=true;failures=0;lastAction="手机已连接"
+            created to sessions.keys.toList()
         }
-        if(hasSession(existing)){failures=0;lastAction="手机已连接";return existing}
-        if(sessions.size>=32)sessions.remove(sessions.keys.first())
-        val token=randomToken();sessions[token]=true;saveSessions();failures=0;lastAction="手机已连接";return token
+        saveSessions(snapshot)
+        token
     }
     private fun randomToken()=ByteArray(32).also{random.nextBytes(it)}.joinToString(""){"%02x".format(it)}
     @Throws(IOException::class) fun start(){
@@ -142,6 +148,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                         return
                     }
                     if (requestLine.isEmpty()) continue
+                    s.soTimeout = 30_000
                     handled++
                     val wantsKeepAlive = handled < 64 && (holdingKeepAlive || keepAliveSlots.tryAcquire().also { if (it) holdingKeepAlive = true })
                     if (!handleOne(requestLine, input, out, wantsKeepAlive)) return

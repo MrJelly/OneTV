@@ -57,7 +57,7 @@ class PointerGestures : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         if (Build.VERSION.SDK_INT >= 24 &&
-            (serviceInfo.capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0) {
+            ((serviceInfo?.capabilities ?: 0) and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0) {
             bound = this
             Hub.activity?.onPointerServiceConnected()
         }
