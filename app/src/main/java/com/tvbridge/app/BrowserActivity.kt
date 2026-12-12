@@ -337,7 +337,7 @@ class BrowserActivity : Activity() {
             setPadding(toolbarPx(10), toolbarPx(8), toolbarPx(10), toolbarPx(8))
             background = PlaybackChrome.panel(this, top = true)
         }
-        address = object:EditText(this){
+        address = object:TvEditText(this){
             override fun onKeyPreIme(keyCode:Int,event:KeyEvent):Boolean{
                 if(keyCode==KeyEvent.KEYCODE_BACK&&hasFocus()){
                     if(event.action==KeyEvent.ACTION_UP&&!event.isCanceled){

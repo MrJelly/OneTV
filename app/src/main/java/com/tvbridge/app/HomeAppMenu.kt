@@ -160,7 +160,7 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
             rows.addView(row,android.widget.LinearLayout.LayoutParams(-1,(76*scale).toInt()).apply{bottomMargin=(8*scale).toInt()})
         }
         addRow("新建文件夹","plus"){
-            val field=android.widget.EditText(android.view.ContextThemeWrapper(context,R.style.FolderInput)).apply{
+            val field=TvEditText(android.view.ContextThemeWrapper(context,R.style.FolderInput)).apply{
                 hint="文件夹名称";isSingleLine=true
                 val defaultName=if("文件夹" !in names)"文件夹" else
                     generateSequence(2){it+1}.map{"文件夹 $it"}.first{it !in names}
@@ -177,6 +177,8 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
                 setHintTextColor(GlassUi.ink(context) and 0x75ffffff)
                 background=GlassUi.surface(this,14f,faint=true,plain=true)
                 setPadding((20*scale).toInt(),(14*scale).toInt(),(20*scale).toInt(),(14*scale).toInt())
+                gravity=Gravity.CENTER_VERTICAL
+                minHeight=(80*scale).toInt()
             }
             val editor=NativeUi.show(android.app.AlertDialog.Builder(context).setTitle("新建文件夹").setView(field)
                 .setPositiveButton("创建",null).setNegativeButton("取消",null),widthDp=280,initialFocus=field)
@@ -194,10 +196,21 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
         picker.setOnCancelListener{show(anchor)}
     }
     private fun renameFolder(name:String){
-        val field=android.widget.EditText(context).apply{
+        val scale=host.scale
+        val field=TvEditText(android.view.ContextThemeWrapper(context,R.style.FolderInput)).apply{
             setText(name);selectAll();isSingleLine=true
+            if(android.os.Build.VERSION.SDK_INT>=29){
+                textCursorDrawable=GradientDrawable().apply{
+                    setColor(if(host.darkHome)0xffa9d5ff.toInt() else 0xff245a94.toInt())
+                    setSize((4*scale).toInt().coerceAtLeast(2),-1)
+                }
+            }
             filters=arrayOf(android.text.InputFilter.LengthFilter(20))
-            setTextColor(GlassUi.ink(context))
+            NativeUi.textSize(this,32f);setTextColor(GlassUi.ink(context))
+            background=GlassUi.surface(this,14f,faint=true,plain=true)
+            setPadding((20*scale).toInt(),(14*scale).toInt(),(20*scale).toInt(),(14*scale).toInt())
+            gravity=Gravity.CENTER_VERTICAL
+            minHeight=(80*scale).toInt()
         }
         val dialog=NativeUi.show(android.app.AlertDialog.Builder(context).setTitle("重命名文件夹").setView(field)
             .setPositiveButton("保存",null).setNegativeButton("取消",null),widthDp=280,initialFocus=field)

@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   test-build:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/public-test'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/public-test' || startsWith(github.ref, 'refs/heads/release-')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -42,6 +42,13 @@ jobs:
           trap 'rm -f "$ONE_KEYSTORE_PATH"' EXIT
           printf '%s' "$KEY_DATA" | base64 --decode > "$ONE_KEYSTORE_PATH"
           ./gradlew :app:assembleRelease
+      - name: Archive R8 mapping
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r8-mapping-${{ github.sha }}
+          retention-days: 90
+          if-no-files-found: error
+          path: app/build/outputs/mapping/release/mapping.txt
       - name: Verify packages and prepare assets
         run: |
           set -euo pipefail

@@ -36,7 +36,7 @@ class LauncherApps(context:Context){
         }
         val found=linkedMapOf<String,Entry>()
         for(category in listOf(Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER,"android.intent.category.APPSTORE_LAUNCHER")){
-            val matches=runCatching{pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category),0)}.getOrDefault(emptyList())
+            val matches=runCatching{pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category),0)}.getOrNull().orEmpty()
             for(result in matches){
                 val info=result.activityInfo?:continue
                 if(info.packageName==context.packageName||!info.exported||!info.enabled||found.containsKey(info.packageName))continue

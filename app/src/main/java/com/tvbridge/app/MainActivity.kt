@@ -298,7 +298,7 @@ class MainActivity:Activity() {
         castNameButton=action(rows,"投屏",castDetail()){
             val options=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
             toggle(options,"接收投屏",CastReceiver.isEnabled(this)){CastReceiver.setEnabled(this,it,::refreshCastSetting)}
-            val field=android.widget.EditText(android.view.ContextThemeWrapper(this,R.style.FolderInput)).apply{
+            val field=TvEditText(android.view.ContextThemeWrapper(this,R.style.FolderInput)).apply{
                 hint="接收器名称";isSingleLine=true
                 setText(CastReceiver.friendlyName(this@MainActivity))
                 setSelectAllOnFocus(true)
@@ -741,7 +741,7 @@ class MainActivity:Activity() {
     override fun onSaveInstanceState(state:Bundle){super.onSaveInstanceState(state);apkInstaller.save(state);state.putInt("pointerSettingsRequest",pointerSettingsRequest);state.putBoolean("waitingForGestures",waitingForGestures)}
     internal fun remoteInputReceived(){bootRemotePrompt.input()}
     override fun onUserInteraction(){super.onUserInteraction();screenSaver.input();bootRemotePrompt.interaction()}
-    override fun onResume(){super.onResume();if(hasResumed)LauncherApps.invalidateCatalog(this);hasResumed=true;InstallHandoff.acknowledgeSelfUpdate(this);screenSaver.resume();Hub.activity=this;GlassUi.invalidateScene();resumeTakeover();apkInstaller.onResume();apkInstaller.checkInstallStatus();resumeLiveEntry();visible=true;if(PointerGestures.ready)onPointerServiceConnected();resumeHomeFront();if(::home.isInitialized&&screen=="home"){home.refreshApps();home.focusFirst()};if(::home.isInitialized){handler.removeCallbacks(ticker);handler.post(ticker)};if(!isCasting)livePanel?.resume()else castPanel?.resume();if(!AirPlayReceiver.presentPending(this))CastReceiver.presentPending(this);if(screen=="home")scheduleBootApp();bootRemotePrompt.resume()}
+    override fun onResume(){super.onResume();if(hasResumed)LauncherApps.invalidateCatalog(this);hasResumed=true;InstallHandoff.acknowledgeSelfUpdate(this);screenSaver.resume();Hub.activity=this;GlassUi.invalidateScene();resumeTakeover();apkInstaller.onResume();apkInstaller.checkInstallStatus();resumeLiveEntry();visible=true;if(PointerGestures.ready)onPointerServiceConnected();resumeHomeFront();if(::home.isInitialized&&screen=="home"){home.refreshApps();home.focusFirst()};if(::home.isInitialized){handler.removeCallbacks(ticker);handler.post(ticker)};if(!isCasting)livePanel?.resume()else castPanel?.resume();if(!AirPlayReceiver.presentPending(this))CastReceiver.presentPending(this);if(screen=="home")scheduleBootApp();bootRemotePrompt.resume();SystemControls.resumeSettingsFallback(this)}
     override fun onPostResume() {
         super.onPostResume()
         if (SystemClock.elapsedRealtime() < 180000) onBootSignal()
