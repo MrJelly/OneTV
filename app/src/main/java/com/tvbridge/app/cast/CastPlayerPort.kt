@@ -43,6 +43,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
     @Volatile private var latestRequestedGeneration: Long = -1L
     private var boundPlayerGeneration: Long = -1L
     private var retryCountForGeneration: Int = 0
+    private var recoveringLiveWindow = false
     private var pendingRetry: Runnable? = null
     private var softwareTracks: Int = 0
     private var openedAtMs: Long = 0L
@@ -69,6 +70,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
                 Player.STATE_READY -> {
                     cancelPendingRetry()
                     retryCountForGeneration = 0
+                    recoveringLiveWindow = false
                     val p = exoPlayer ?: return
                     refreshCacheFrom(p)
                     session?.onPlayerPrepared(gen)
@@ -81,7 +83,15 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
         override fun onPlayerError(error: PlaybackException) {
             val gen = boundPlayerGeneration
             val uri = lastUri
-            if (gen < 0L || uri == null) return
+            if (gen < 0L || uri == null || gen != latestRequestedGeneration) return
+            val player = exoPlayer
+            if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && !recoveringLiveWindow && player != null) {
+                recoveringLiveWindow = true
+                cancelPendingRetry()
+                player.seekToDefaultPosition()
+                player.prepare()
+                return
+            }
             if (isDecoderError(error) && softwareTracks != 3 && NativePlayback.softwareAvailable()) {
                 Log.i(TAG, "decoder error, rebuild with software tracks gen=$gen")
                 softwareTracks = 3
@@ -167,6 +177,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
             if (released || gen != latestRequestedGeneration) return@post
             cancelPendingRetry()
             retryCountForGeneration = 0
+            recoveringLiveWindow = false
             if (softwareTracks != 0) {
                 softwareTracks = 0
                 exoPlayer?.let { it.stop(); it.release() }

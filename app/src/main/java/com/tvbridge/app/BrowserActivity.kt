@@ -361,8 +361,9 @@ class BrowserActivity : Activity() {
             setSelectAllOnFocus(true)
             setBackgroundColor(Color.TRANSPARENT)
             setPadding(toolbarPx(16), 0, toolbarPx(16), 0)
-            setOnEditorActionListener { _, action, _ ->
-                if (action == EditorInfo.IME_ACTION_GO || action == EditorInfo.IME_ACTION_SEARCH) {
+            setOnEditorActionListener { _, action, event ->
+                if (action == EditorInfo.IME_ACTION_GO || action == EditorInfo.IME_ACTION_SEARCH ||
+                    event?.let { it.keyCode == KeyEvent.KEYCODE_ENTER && it.action == KeyEvent.ACTION_UP } == true) {
                     navigate(text.toString())
                     true
                 } else false
@@ -1044,7 +1045,13 @@ class BrowserActivity : Activity() {
             row.addView(this, LinearLayout.LayoutParams(toolbarPx(40), toolbarPx(40)).apply { setMargins(toolbarPx(2), 0, toolbarPx(2), 0) })
         }
 
+    private var lastNavigateValue = ""
+    private var lastNavigateAt = 0L
     private fun navigate(value: String) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (value == lastNavigateValue && now - lastNavigateAt < 800L) return
+        lastNavigateValue = value
+        lastNavigateAt = now
         val candidate = BrowserNavigation.resolve(value, stores.settings.engine())
         if (candidate == null) { NativeUi.notice(this, "请输入有效的网址或搜索关键词"); return }
         val uri = Uri.parse(candidate)

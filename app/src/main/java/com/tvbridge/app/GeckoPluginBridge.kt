@@ -37,6 +37,12 @@ object GeckoPluginBridge {
     val remoteState: String? get() =
         latestRemoteState?.takeIf { android.os.SystemClock.uptimeMillis() - remoteUpdatedAt < 12_000L }
 
+    fun clearRemoteConnection() {
+        remote = null
+        remoteOwner = null
+        latestRemoteState = null
+    }
+
     fun remoteCommand(command: String, value: String = ""): Boolean {
         val endpoint = remote ?: return false
         if (remoteState == null || command !in remoteCommands) return false
@@ -123,6 +129,7 @@ object GeckoPluginBridge {
         val intent = Intent(ACTION_OPEN).apply {
             component = ComponentName(PLUGIN_PACKAGE, PLUGIN_ACTIVITY)
             putExtra(EXTRA_URL, url)
+            putExtra("extra_search_engine", BrowserStores(app).settings.engine())
             putExtra(EXTRA_DESKTOP, desktop)
             putExtra(EXTRA_AUTO_TAKEOVER, autoTakeover)
             putExtra(EXTRA_HOST_PACKAGE, context.packageName)
@@ -139,9 +146,7 @@ object GeckoPluginBridge {
                         }
                         "detach" -> {
                             if (remoteOwner === this) {
-                                remote = null
-                                remoteOwner = null
-                                latestRemoteState = null
+                                clearRemoteConnection()
                             }
                             return
                         }

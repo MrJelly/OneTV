@@ -1124,17 +1124,19 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 paint.fontFeatureSettings = null
             }
             paint.typeface = medium
-            paint.textSize = 44f
+            paint.textSize = 38f
             paint.color = subColor
             paint.setShadowLayer(10f, 0f, 3f, faded(if (darkHome) 0x66000000 else 0x50ffffff))
             val subtitle = if (cachedLunarDate.isNotEmpty()) "$cachedDateText $cachedLunarDate" else cachedDateText
             c.drawText(subtitle, 124f, 344f, paint)
             weatherIcon?.let { icon ->
                 icon.color = subColor
-                paint.textSize = 40f
-                icon.setBounds(124, 373, 180, 429)
+                paint.textSize = 34f
+                val centerY = 401f
+                icon.setBounds(124, (centerY - 20f).toInt(), 164, (centerY + 20f).toInt())
                 icon.draw(c)
-                c.drawText(homeWeather, 194f, 415f, paint)
+                val metrics = paint.fontMetrics
+                c.drawText(homeWeather, 176f, centerY - (metrics.ascent + metrics.descent) / 2f, paint)
             }
             paint.clearShadowLayer()
             c.restore()

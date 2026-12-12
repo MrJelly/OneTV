@@ -4,26 +4,7 @@ import android.content.Context
 import android.os.Build
 import org.json.JSONObject
 import java.net.URI
-import java.net.URLEncoder
 import java.util.Locale
-
-internal object BrowserNavigation {
-    val engines = linkedMapOf("bing" to "必应", "baidu" to "百度", "google" to "Google")
-    fun resolve(input: String, engine: String): String? {
-        val value = input.trim()
-        if (value.isEmpty() || value.length > 2000 || value.any { it.isISOControl() }) return null
-        val explicit = value.contains("://")
-        val address = explicit || (!value.any { it.isWhitespace() } &&
-            (Regex("^localhost(?::[0-9]+)?(?:/.*)?$", RegexOption.IGNORE_CASE).matches(value) || Regex("^[^/\\s]+\\.[^/\\s]+(?:/.*)?$").matches(value)))
-        if (address) {
-            val url = if (explicit) value else "https://$value"
-            return runCatching { URI(url).takeIf { it.scheme?.lowercase() in listOf("http", "https") && it.userInfo == null && !it.host.isNullOrEmpty() }?.toASCIIString() }.getOrNull()
-        }
-        if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(value)) return null
-        val base = when (engine) { "baidu" -> "https://www.baidu.com/s?wd="; "google" -> "https://www.google.com/search?q="; else -> "https://cn.bing.com/search?q=" }
-        return base + URLEncoder.encode(value, "UTF-8")
-    }
-}
 
 internal class BrowserSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("browser-settings", Context.MODE_PRIVATE)

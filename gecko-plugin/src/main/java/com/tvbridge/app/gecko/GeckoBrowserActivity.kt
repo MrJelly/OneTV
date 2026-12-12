@@ -1,6 +1,7 @@
 package com.tvbridge.app.gecko
 
 import android.app.Activity
+import com.tvbridge.app.BrowserNavigation
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -230,7 +231,7 @@ class GeckoBrowserActivity : Activity() {
     private var blockedHosts = emptyList<String>()
     private var remoteDiscovery = JSONObject()
     private var remoteInspect = false
-    private val engines = linkedMapOf("bing" to "必应", "baidu" to "百度", "google" to "Google")
+    private val engines = BrowserNavigation.engines
 
     private var pointer: ResultReceiver? = null
     private var hostComponent: ComponentName? = null
@@ -344,13 +345,11 @@ class GeckoBrowserActivity : Activity() {
             attachRemote()
         }
         val url = webUrl(intent.getStringExtra(EXTRA_URL)).orEmpty()
-        if (previousHost != hostComponent || (url.isNotEmpty() && url != currentUrl)) {
+        if (previousHost != hostComponent || desktopMode != previousDesktop) {
             resetPageMediaState()
-            if (url.isNotEmpty()) currentUrl = url
-            openSession(currentUrl)
-        } else if (desktopMode != previousDesktop) {
-            resetPageMediaState()
-            openSession(currentUrl)
+            openSession(url.ifEmpty { currentUrl })
+        } else if (url.isNotEmpty() && url != currentUrl) {
+            loadPage(url)
         }
     }
 
@@ -361,6 +360,7 @@ class GeckoBrowserActivity : Activity() {
 
     private fun updateLaunchOptions(intent: Intent) {
         desktopMode = intent.getBooleanExtra(EXTRA_DESKTOP, true)
+        intent.getStringExtra("extra_search_engine")?.takeIf { it in BrowserNavigation.engines }?.let { searchEngine = it }
         autoTakeoverEnabled = intent.getBooleanExtra(EXTRA_AUTO_TAKEOVER, true)
         pointer = intent.getParcelableExtra("extra_pointer")
         val host = intent.getStringExtra(EXTRA_HOST_PACKAGE) ?: DEFAULT_HOST_PACKAGE
@@ -408,10 +408,15 @@ class GeckoBrowserActivity : Activity() {
             minimumWidth = 0
             background = PlaybackButtonStyle.buttonBackground(uiScale(), 24f, activateAsFocused = true)
         }
-        addressInput = android.widget.EditText(this).apply {
+        addressInput = object : android.widget.EditText(this) {
+            override fun performLongClick(): Boolean {
+                showAddressEditMenu()
+                return true
+            }
+        }.apply {
             setSingleLine()
             setHorizontallyScrolling(true)
-            hint = "网址或关键词 · 必应"
+            hint = "网址或关键词 · ${engines[searchEngine]}"
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * uiScale())
             minWidth = 0
             minimumWidth = 0
@@ -419,12 +424,22 @@ class GeckoBrowserActivity : Activity() {
             setHintTextColor(0xFFE0E5EA.toInt())
             setBackgroundColor(Color.TRANSPARENT)
             setPadding(toolbarPx(16), 0, toolbarPx(16), 0)
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             inputType = android.text.InputType.TYPE_CLASS_TEXT
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             setSelectAllOnFocus(true)
+            val noActionMode = object : android.view.ActionMode.Callback {
+                override fun onCreateActionMode(mode: android.view.ActionMode, menu: android.view.Menu) = false
+                override fun onPrepareActionMode(mode: android.view.ActionMode, menu: android.view.Menu) = false
+                override fun onActionItemClicked(mode: android.view.ActionMode, item: android.view.MenuItem) = false
+                override fun onDestroyActionMode(mode: android.view.ActionMode) {}
+            }
+            customSelectionActionModeCallback = noActionMode
+            if (android.os.Build.VERSION.SDK_INT >= 23) customInsertionActionModeCallback = noActionMode
             setOnFocusChangeListener { _, hasFocus -> addressGroup.isActivated = hasFocus || addressGroup.getChildAt(1)?.hasFocus() == true }
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+            setOnEditorActionListener { _, actionId, event ->
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO ||
+                    actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
+                    event?.let { it.keyCode == KeyEvent.KEYCODE_ENTER && it.action == KeyEvent.ACTION_UP } == true) {
                     navigateInput(text.toString())
                     true
                 } else false
@@ -497,27 +512,61 @@ class GeckoBrowserActivity : Activity() {
         })
     }
 
-    private fun navigateInput(raw: String) {
-        if (pointer != null) {
-            hostRequest("resolve", raw) { result ->
-                val target = result.getString("url")
-                if (target == null) Toast.makeText(this, "请输入有效的网址或搜索关键词", Toast.LENGTH_SHORT).show()
-                else loadPage(target)
+    private fun showAddressEditMenu() {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+        val paste = runCatching {
+            clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+        }.getOrNull().orEmpty()
+        if (paste.isEmpty() && addressInput.text.isEmpty()) return
+        showListPopup(addressInput, 240) { row ->
+            if (paste.isNotEmpty()) row("粘贴", null) {
+                val start = addressInput.selectionStart.takeIf { it >= 0 } ?: addressInput.length()
+                val end = addressInput.selectionEnd.takeIf { it >= 0 } ?: start
+                val from = minOf(start, end)
+                addressInput.text.replace(from, maxOf(start, end), paste)
+                addressInput.setSelection(from + paste.length)
             }
-        } else {
-            val uri = android.net.Uri.parse(raw.trim())
-            if (uri.scheme in listOf("http", "https") && !uri.host.isNullOrEmpty()) loadPage(uri.toString())
+            if (addressInput.text.isNotEmpty()) {
+                row("复制", null) {
+                    runCatching { clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OneTV", addressInput.text.toString())) }
+                }
+                row("全选", null) { addressInput.requestFocus(); addressInput.selectAll() }
+                row("清空", null) { addressInput.setText("") }
+            }
         }
     }
 
+    private var lastNavigateValue = ""
+    private var lastNavigateAt = 0L
+    private fun navigateInput(raw: String) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (raw == lastNavigateValue && now - lastNavigateAt < 800L) return
+        lastNavigateValue = raw
+        lastNavigateAt = now
+        val target = BrowserNavigation.resolve(raw, searchEngine)
+        if (target == null) {
+            Toast.makeText(this, "请输入有效的网址或搜索关键词", Toast.LENGTH_SHORT).show()
+            return
+        }
+        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+            .hideSoftInputFromWindow(addressInput.windowToken, 0)
+        loadPage(target)
+    }
+
     private fun loadPage(url: String) {
+        val current = session
         resetPageMediaState()
+        addressInput.setText(url)
+        if (current == null || !current.isOpen) {
+            openSession(url)
+            return
+        }
         navigating = true
         currentUrl = url
         updateBookmarkButton()
         recoveredSession = false
         failedSession = null
-        session?.loadUri(url)
+        current.loadUri(url)
         setToolbarVisible(false)
     }
 
@@ -1563,12 +1612,16 @@ class GeckoBrowserActivity : Activity() {
         }
         val opened = runCatching {
             next.open(runtime(this))
+            if (geckoView.session != null) geckoView.releaseSession()
             geckoView.setSession(next)
             next.setActive(activeActivity === this)
         }
         if (opened.isFailure) {
             runCatching { next.close() }
-            if (previous != null && geckoView.session !== previous) runCatching { geckoView.setSession(previous) }
+            if (previous != null && geckoView.session !== previous) runCatching {
+                if (geckoView.session != null) geckoView.releaseSession()
+                geckoView.setSession(previous)
+            }
             runOnUiThread { loadingView?.visibility = View.GONE }
             Toast.makeText(this, "浏览引擎启动失败，请重试或切回系统内核", Toast.LENGTH_LONG).show()
             return
@@ -1580,6 +1633,7 @@ class GeckoBrowserActivity : Activity() {
         if (url.isNotEmpty()) {
             navigating = true
             currentUrl = url
+            addressInput.setText(url)
             next.loadUri(url)
             root.postDelayed({ loadingView?.visibility = View.GONE }, 8000L)
         } else {

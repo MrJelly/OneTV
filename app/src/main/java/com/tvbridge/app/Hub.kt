@@ -242,6 +242,13 @@ object Hub {
                             app.startActivity(Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("pointer_setup",true))
                             true
                         }
+                        cmd=="browserNavigate" && GeckoPluginBridge.remoteState!=null->{
+                            val url=BrowserNavigation.resolve(value,BrowserStores(app).settings.engine())
+                            if(url==null) false else if(GeckoPluginBridge.remoteCommand(cmd,url)) true else {
+                                app.startActivity(Intent(app,BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("address",url))
+                                true
+                            }
+                        }
                         GeckoPluginBridge.remoteCommand(cmd,value)->true
                         cmd=="browserOpen"||(cmd=="browserNavigate"||cmd=="browserHome")&&BrowserActivity.active==null->{
                             val intent=Intent(app,BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

@@ -32,7 +32,16 @@ class MainActivity:Activity() {
     private var controlQrDot:View?=null
     private var catalogReceiverRegistered=false
     private var hasResumed=false
-    private val catalogReceiver=object:BroadcastReceiver(){override fun onReceive(context:Context,intent:Intent){LauncherApps.invalidate(context);if(::home.isInitialized)home.refreshApps()}}
+    private val catalogReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.data?.schemeSpecificPart == GeckoPluginBridge.PLUGIN_PACKAGE &&
+                (intent.action == Intent.ACTION_PACKAGE_REPLACED || intent.action == Intent.ACTION_PACKAGE_REMOVED)) {
+                GeckoPluginBridge.clearRemoteConnection()
+            }
+            LauncherApps.invalidate(context)
+            if (::home.isInitialized) home.refreshApps()
+        }
+    }
     private val clockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (::home.isInitialized) home.invalidate()
@@ -221,7 +230,7 @@ class MainActivity:Activity() {
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         page.addView(header,LinearLayout.LayoutParams(-1,dp(48)))
         button(header,"返回"){showHome()}
-        header.addView(TextView(this).apply{text="设置";NativeUi.textSize(this,NativeUi.BODY_TEXT_SIZE);setTypeface(null,android.graphics.Typeface.BOLD);setTextColor(GlassUi.ink(this@MainActivity));setPadding(dp(18),0,0,0)},LinearLayout.LayoutParams(0,-2,1f))
+        header.addView(View(this),LinearLayout.LayoutParams(0,-2,1f))
         val shortcuts=SystemControls.quickActions(this)
         val shortcutWidth=(0 until shortcuts.childCount).sumOf{(shortcuts.getChildAt(it).layoutParams as LinearLayout.LayoutParams).let{p->p.width+p.leftMargin+p.rightMargin}}
         header.addView(shortcuts,LinearLayout.LayoutParams(shortcutWidth,dp(40)))
@@ -279,7 +288,7 @@ class MainActivity:Activity() {
                                 grid.addView(TextView(this).apply{text="没有隐藏的应用";setTextColor(GlassUi.ink(this@MainActivity));NativeUi.textSize(this,30f)})
                             }else render(index.coerceAtMost(remaining.lastIndex))?.requestFocusFromTouch()
                         }
-                        row.addView(tile,LinearLayout.LayoutParams(cellWidth,NativeUi.settingsRowHeight(this)).apply{if(column>0)leftMargin=dp(6)})
+                        row.addView(tile,LinearLayout.LayoutParams(cellWidth,dp(44)).apply{if(column>0)leftMargin=dp(6)})
                     }
                 }
                 return focus
