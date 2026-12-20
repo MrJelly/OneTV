@@ -151,7 +151,7 @@ object DesktopTakeover {
                 resumeAfterStandby(app)
                 recover(app)
             }}
-            androidx.core.content.ContextCompat.registerReceiver(app,watch,IntentFilter(Intent.ACTION_SCREEN_ON),androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            Receivers.register(app,watch,IntentFilter(Intent.ACTION_SCREEN_ON),androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
             standbyWatch=watch
         }
     }
@@ -165,7 +165,7 @@ object DesktopTakeover {
     }
     private var unlockWatch:BroadcastReceiver?=null
     private var unlockPoll:Runnable?=null
-    fun unlocked(context:Context)=Build.VERSION.SDK_INT<24||(context.getSystemService(Context.USER_SERVICE) as? UserManager)?.isUserUnlocked==true
+    fun unlocked(context:Context)=Build.VERSION.SDK_INT<24||runCatching{(context.getSystemService(Context.USER_SERVICE) as? UserManager)?.isUserUnlocked==true}.getOrDefault(false)
     fun afterUnlock(context:Context){
         if (Looper.myLooper() != Looper.getMainLooper()) {
             val app = context.applicationContext
@@ -184,7 +184,7 @@ object DesktopTakeover {
             if(i.action!=Intent.ACTION_USER_UNLOCKED)return
             done()
         }}
-        androidx.core.content.ContextCompat.registerReceiver(app,receiver,IntentFilter(Intent.ACTION_USER_UNLOCKED),androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
+        Receivers.register(app,receiver,IntentFilter(Intent.ACTION_USER_UNLOCKED),androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
         unlockWatch=receiver
         val poll=object:Runnable{override fun run(){
             if(unlocked(app))done() else if(unlockWatch!=null)recovery.postDelayed(this,2000)

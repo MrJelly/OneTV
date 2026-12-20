@@ -88,11 +88,11 @@ class MainActivity:Activity() {
         val packages=IntentFilter().apply{addAction(Intent.ACTION_PACKAGE_ADDED);addAction(Intent.ACTION_PACKAGE_REMOVED);addAction(Intent.ACTION_PACKAGE_CHANGED);addAction(Intent.ACTION_PACKAGE_REPLACED);addDataScheme("package")}
         if(Build.VERSION.SDK_INT>=33)registerReceiver(catalogReceiver,packages,Context.RECEIVER_NOT_EXPORTED)else registerReceiver(catalogReceiver,packages);catalogReceiverRegistered=true
         val storageApps=IntentFilter(Intent.ACTION_EXTERNAL_APPLICATIONS_AVAILABLE).apply{addAction(Intent.ACTION_EXTERNAL_APPLICATIONS_UNAVAILABLE)}
-        androidx.core.content.ContextCompat.registerReceiver(this,catalogReceiver,storageApps,androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        Receivers.register(this,catalogReceiver,storageApps,androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         val clockChanges = IntentFilter(Intent.ACTION_TIME_CHANGED).apply {
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }
-        androidx.core.content.ContextCompat.registerReceiver(this, clockReceiver, clockChanges, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        Receivers.register(this, clockReceiver, clockChanges, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         home=TvHomeView(this,{openTelevision()},{showFiles()},{showAppSettings()},{Hub.server?.refreshInvite();updateHome()},{BootOpen.done(this);startActivity(Intent(this,BrowserActivity::class.java))}).apply{drawsBackdrop=false}
         root.addView(home,FrameLayout.LayoutParams(-1,-1));updateHome();home.focusFirst()
         root.post{
@@ -538,6 +538,8 @@ class MainActivity:Activity() {
         }
         desktopButton?.requestFocus()
     }
+    fun weatherCityChanged(){if(!isFinishing&&!isDestroyed&&::home.isInitialized)weather.reload()}
+
     fun command(cmd:String,value:String):Boolean {
         screenSaver.input()
         if(bootRemotePrompt.input()&&cmd=="back")return true
@@ -682,27 +684,27 @@ class MainActivity:Activity() {
             val updated=currentFiles()
             if(updated.map{it.name to it.length()}==files.map{it.name to it.length()})return
             files=updated
-            val hadFocus=dialog.listView?.hasFocus()==true
-            val selected=dialog.listView?.selectedItemPosition?:-1
+            val hadFocus=NativeUi.listOf(dialog)?.hasFocus()==true
+            val selected=NativeUi.listOf(dialog)?.selectedItemPosition?:-1
             fileAdapter.clear();fileAdapter.addAll(files.map(::label))
-            (dialog.listView?.adapter as? android.widget.BaseAdapter)?.notifyDataSetChanged()
-            if(hadFocus&&files.isNotEmpty()){dialog.listView?.let{list->list.setSelection(selected.coerceIn(0,files.size-1));list.requestFocus()}}
+            (NativeUi.listOf(dialog)?.adapter as? android.widget.BaseAdapter)?.notifyDataSetChanged()
+            if(hadFocus&&files.isNotEmpty()){NativeUi.listOf(dialog)?.let{list->list.setSelection(selected.coerceIn(0,files.size-1));list.requestFocus()}}
         }
         fileObserver=object:android.os.FileObserver(receivedDir.path,android.os.FileObserver.CREATE or android.os.FileObserver.MOVED_TO or android.os.FileObserver.DELETE or android.os.FileObserver.MOVED_FROM){
             override fun onEvent(event:Int,path:String?){handler.post{refreshFiles()}}
         }
-        filesDialog=NativeUi.show(AlertDialog.Builder(this).setTitle("收到的文件").setAdapter(fileAdapter){_,which->val file=files.getOrNull(which)?:return@setAdapter
+        filesDialog=NativeUi.show(AlertDialog.Builder(this).setTitle("收到的文件").setNegativeButton("关闭",null),maxListHeightDp=240,listAdapter=fileAdapter,onListItem=onListItem@{which->val file=files.getOrNull(which)?:return@onListItem
             val extension=file.extension.lowercase()
             val options=(if(extension in listOf("jpg","jpeg","png","webp","gif","bmp","mp4","mkv","webm","mov","m4v","ts"))listOf("预览")else emptyList())+(if(extension in listOf("jpg","jpeg","png","webp","gif","bmp"))listOf("设为桌面背景")else emptyList())+(if(extension=="apk")listOf("安装 APK")else emptyList())+(if(extension in listOf("m3u","m3u8","txt","json","csv","pls","xspf"))listOf("导入直播节目单")else emptyList())+listOf("保存到下载","删除")
-            NativeUi.show(AlertDialog.Builder(this).setTitle(file.name).setItems(options.toTypedArray()){_,index->when(options[index]){
+            NativeUi.show(AlertDialog.Builder(this).setTitle(file.name).setNegativeButton("关闭",null),listItems=options,onListItem={index->when(options[index]){
                 "预览"->previewFile(file)
                 "安装 APK"->installApk(file)
                 "设为桌面背景"->AppThreads.onIo{val error=try{HomeAppearance.importImage(this,file.inputStream());null}catch(_:OutOfMemoryError){"图片尺寸过大"}catch(e:Throwable){e.message?:"背景导入失败"};runOnUiThread{if(isFinishing||isDestroyed)return@runOnUiThread;if(error==null){appearanceUpdated();NativeUi.notice(this,"背景已更新")}else NativeUi.notice(this,error)}}
                 "保存到下载"->fileExporter.request(file)
                 "导入直播节目单"->AppThreads.onIo{val ok=if(file.length()<=PlaylistParser.MAX_BYTES)Hub.live.importReader(file.reader())else false;runOnUiThread{if(isFinishing||isDestroyed)return@runOnUiThread;NativeUi.notice(this,if(ok)"节目单已导入" else Hub.live.lastMessage);liveUpdated()}}
                 else->NativeUi.show(AlertDialog.Builder(this).setMessage("确认删除？").setPositiveButton("删除"){_,_->if(!file.delete()&&file.exists())NativeUi.notice(this,"无法删除文件") else if(filesDialog?.isShowing==true)refreshFiles() else showFiles()}.setNegativeButton("取消",null))
-            }}.setNegativeButton("关闭",null))
-        }.setNegativeButton("关闭",null),maxListHeightDp=240)
+            }})
+        })
         filesDialog?.setOnDismissListener{dialog->
             (dialog as? AlertDialog)?.let(NativeUi::handleExternalDismiss)
             fileObserver?.stopWatching()

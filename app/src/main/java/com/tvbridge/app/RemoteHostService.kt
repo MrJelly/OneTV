@@ -36,7 +36,7 @@ class RemoteHostService:Service(){
                 Intent.ACTION_SCREEN_OFF->{screenOff=true;health.removeCallbacks(check)}
                 Intent.ACTION_SCREEN_ON->{screenOff=false;health.removeCallbacks(check);health.post(check)}
             }
-        }}.also{androidx.core.content.ContextCompat.registerReceiver(this,it,IntentFilter(Intent.ACTION_SCREEN_OFF).apply{addAction(Intent.ACTION_SCREEN_ON)},androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)}
+        }}.also{Receivers.register(this,it,IntentFilter(Intent.ACTION_SCREEN_OFF).apply{addAction(Intent.ACTION_SCREEN_ON)},androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)}
         started=true
         if(screenOff)AppThreads.onState{if(started)DesktopTakeover.recover(this@RemoteHostService)}
         else health.post(check)

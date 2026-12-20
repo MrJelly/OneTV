@@ -36,6 +36,16 @@ class SoapRouter(private val session: CastSession) {
                 ok(action, UpnpService.AVT)
             }
         }
+        "SetNextAVTransportURI" -> {
+            val uri = args["NextURI"]?.trim().orEmpty()
+            val parsed = runCatching { java.net.URI(uri) }.getOrNull()
+            if (uri.isNotEmpty() && (parsed?.host == null || parsed.scheme?.lowercase() !in setOf("http", "https"))) {
+                Result(400, SoapResponses.fault(714, "Illegal MIME-type"))
+            } else {
+                session.setNextUri(uri, args["NextURIMetaData"], senderHost)
+                ok(action, UpnpService.AVT)
+            }
+        }
         "Play" -> {
             session.play()
             PlaybackSpeedPolicy.parseExplicitUpnpSpeed(args["Speed"])?.let {
@@ -83,6 +93,7 @@ class SoapRouter(private val session: CastSession) {
                 durationMs = session.durationMs(),
                 currentUri = session.currentUri,
                 currentUriMetaData = session.currentMetaData,
+                next = session.nextMedia,
             ),
         )
         "GetTransportSettings" -> Result(200, SoapResponses.getTransportSettings())

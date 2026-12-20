@@ -22,10 +22,12 @@ internal object DesktopPolicy {
         "com.mitv.tvhome.atv" to "com.mitv.tvhome.atv.app.PatchWallActivity"
     )
     val FIRMWARE_BOOT_APPS=setOf("com.yunos.tv.bluray")
-    private val trampolines=mapOf(
+    private val trampolines=listOf(
         "com.stv.deskplatform" to "com.stv.deskplatform.ui.activity.Launcher",
         "com.ktcp.launcher" to "com.ktcp.launcher.activity.LauncherHomeSingleTaskActivity",
-        "com.cos.launcher" to "com.dangbei.tvlauncher.IndexActivity"
+        "com.cos.launcher" to "com.dangbei.tvlauncher.IndexActivity",
+        "com.jd.tvos.launcher" to "com.jd.tvos.launcher.MainActivity",
+        "com.jd.tvos.launcher" to "com.jd.tvos.launcher.ui.activity.elder.ElderMainActivity"
     )
     fun vendorCategory(category:String)=category.startsWith("android.intent.category.HOME.")||(category.endsWith("_HOME")&&category!="android.intent.category.SECONDARY_HOME"&&!category.endsWith("_AT_HOME"))
     fun acceptsPriority(component:ComponentName,priority:Int)=priority>=0||component==ComponentName("com.keylab.speech.view.vidaa","com.ju.secondscreen.HomeActivity")
@@ -56,6 +58,9 @@ internal object DesktopPolicy {
     fun dangbeiStandbyDisable(manufacturer:String=Build.MANUFACTURER,brand:String=Build.BRAND)=manufacturer.equals("dangbei",true)||brand.equals("dangbei",true)
     fun isJmgoInput(component: ComponentName) =
         component.packageName == "com.jmgo.tv" && component.className.endsWith(".AmlogicTvActivity")
+
+    fun isXiaomiExternalInput(component:ComponentName) =
+        component.packageName=="com.xiaomi.mitv.tvplayer"&&component.className.endsWith(".ExternalSourceActivity")
 
     fun isHomeChooser(component: ComponentName?) =
         component != null && (((component.packageName == "com.xgimi.xgimiframeworkui" || component.packageName == "com.xgimi.framework") &&
@@ -91,7 +96,7 @@ internal object DesktopPolicy {
     }
     fun extras(context:Context,known:Set<ComponentName>):Set<ComponentName> {
         val packages=known.map{it.packageName}.toSet()
-        return (unfiltered+trampolines.filterKeys{it in packages}.toList()).map{(pkg,cls)->ComponentName(pkg,cls)}
+        return (unfiltered+trampolines.filter{it.first in packages}).map{(pkg,cls)->ComponentName(pkg,cls)}
             .filter{runCatching{context.packageManager.getActivityInfo(it,0).let{a->a.enabled&&a.applicationInfo.enabled}}.getOrDefault(false)}.toSet()
     }
 }

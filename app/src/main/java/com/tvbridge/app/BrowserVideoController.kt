@@ -1125,7 +1125,7 @@ internal class BrowserVideoController(
                 options.add(if(subtitleEnabled)"字幕：关" else "字幕：开")
                 if(subtitleEnabled){options.add("字幕快 0.5 秒");options.add("字幕慢 0.5 秒")}
             }
-            NativeUi.show(android.app.AlertDialog.Builder(activity).setTitle("原生播放设置").setItems(options.toTypedArray()){_,i->
+            NativeUi.show(android.app.AlertDialog.Builder(activity).setTitle("原生播放设置"),listItems=options,onListItem={i->
                 when(options[i]){
                     "切换软／硬解"->toggleSoftwareDecode()
                     "切回网页播放"->switchToWebPlayer()

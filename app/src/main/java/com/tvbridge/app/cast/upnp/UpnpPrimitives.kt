@@ -58,6 +58,12 @@ object MimeInference {
     const val HLS: String = "application/vnd.apple.mpegurl"
     const val DASH: String = "application/dash+xml"
 
+    fun manifestMime(contentType: String?): String? = when (contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)) {
+        "application/vnd.apple.mpegurl", "application/mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl" -> HLS
+        DASH -> DASH
+        else -> null
+    }
+
     fun guessMimeType(uri: String?): String? = when {
         uri == null -> null
         uri.contains("m3u8", ignoreCase = true) -> HLS

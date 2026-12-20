@@ -16,6 +16,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     private val sessionFile=File(base,"paired-sessions")
     private val pool=ThreadPoolExecutor(8,8,30,TimeUnit.SECONDS,ArrayBlockingQueue(32)).apply{allowCoreThreadTimeOut(true)}
     private val playlistImports=java.util.concurrent.Semaphore(1)
+    private val weatherSearches=Semaphore(1)
     private val connections=java.util.Collections.newSetFromMap(ConcurrentHashMap<Socket,Boolean>())
     private val uploads=Semaphore(1)
     private val keepAliveSlots=Semaphore(4)
@@ -37,6 +38,8 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     @Volatile private var appArtwork:(String)->ByteArray?={null}
     fun appArtwork(value:(String)->ByteArray?){appArtwork=value}
     @Volatile private var appsData:(String)->String={"{}"}
+    @Volatile private var weatherSearch:(String)->String={"[]"}
+    fun weatherSearch(value:(String)->String){weatherSearch=value}
     @Volatile private var liveMessage=TextSource{"直播源操作失败"}
     @Volatile private var playbackData=TextSource{"{}"}
     @Volatile private var textMessage=TextSource{"请先选中电视输入框，并连接系统遥控"}
@@ -258,6 +261,18 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                     if (length > 8192) return reject(413, "请求体过大")
                     if (length > 0) read(input, length.toInt())
                     response(out, 200, "application/json; charset=utf-8", playbackData.get().toByteArray(), keepAlive)
+                    return keepAlive
+                }
+                "/weather/search" -> {
+                    if(length !in 1..256)return reject(400,"城市名无效")
+                    val query=read(input,length.toInt()).trim()
+                    if(query.length !in 1..40){reply(out,400,"城市名无效",keepAlive=false);return false}
+                    if(!weatherSearches.tryAcquire()){reply(out,409,"正在搜索，请稍候",keepAlive=false);return false}
+                    try{
+                        val result=runCatching{weatherSearch(query)}.getOrNull()
+                        if(result==null){reply(out,503,"天气城市搜索失败，请稍后重试",keepAlive=false);return false}
+                        response(out,200,"application/json; charset=utf-8",result.toByteArray(),keepAlive)
+                    }finally{weatherSearches.release()}
                     return keepAlive
                 }
                 "/appArtwork" -> {

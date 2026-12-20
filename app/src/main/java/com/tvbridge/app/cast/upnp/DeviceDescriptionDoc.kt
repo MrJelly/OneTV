@@ -53,6 +53,11 @@ class DeviceDescriptionDoc(private val desc: RendererDescription) {
       <argument><name>CurrentURI</name><direction>in</direction><relatedStateVariable>CurrentTrackURI</relatedStateVariable></argument>
       <argument><name>CurrentURIMetaData</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_AVTransportURIMetaData</relatedStateVariable></argument>
     </argumentList></action>
+    <action><name>SetNextAVTransportURI</name><argumentList>
+      <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+      <argument><name>NextURI</name><direction>in</direction><relatedStateVariable>NextAVTransportURI</relatedStateVariable></argument>
+      <argument><name>NextURIMetaData</name><direction>in</direction><relatedStateVariable>NextAVTransportURIMetaData</relatedStateVariable></argument>
+    </argumentList></action>
     <action><name>Play</name><argumentList>
       <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
       <argument><name>Speed</name><direction>in</direction><relatedStateVariable>TransportPlaySpeed</relatedStateVariable></argument>

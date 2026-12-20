@@ -126,8 +126,7 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
 
             message("暂无可上传的图片，请在设置页手机连接扫码上传");return}
         uploadDialog=NativeUi.show(AlertDialog.Builder(activity).setTitle("选择背景")
-            .setItems(files.map{it.name}.toTypedArray()){_,which->importWallpaper(Uri.fromFile(files[which]))}
-            .setNegativeButton("取消",null),listIcons=List(files.size){"folder"})
+            .setNegativeButton("取消",null),listIcons=List(files.size){"folder"},listItems=files.map{it.name},onListItem={which->importWallpaper(Uri.fromFile(files[which]))})
     }
     fun onResult(request:Int,result:Int,data:Intent?):Boolean {
         if(request!=IMAGE)return false

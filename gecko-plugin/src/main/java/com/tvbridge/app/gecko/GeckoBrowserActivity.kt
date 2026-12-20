@@ -409,6 +409,9 @@ class GeckoBrowserActivity : Activity() {
             background = PlaybackButtonStyle.buttonBackground(uiScale(), 24f, activateAsFocused = true)
         }
         addressInput = object : android.widget.EditText(this) {
+            override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+                runCatching { super.onInitializeAccessibilityNodeInfo(info) }
+            }
             override fun performLongClick(): Boolean {
                 showAddressEditMenu()
                 return true

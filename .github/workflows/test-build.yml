@@ -43,6 +43,7 @@ jobs:
           printf '%s' "$KEY_DATA" | base64 --decode > "$ONE_KEYSTORE_PATH"
           ./gradlew :app:assembleRelease
       - name: Archive R8 mapping
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: r8-mapping-${{ github.sha }}

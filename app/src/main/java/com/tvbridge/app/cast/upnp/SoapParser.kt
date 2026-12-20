@@ -52,8 +52,9 @@ object SoapParser {
     }
 
     private fun parseBody(body: String): ParsedBody? {
-        if (body.isBlank()) return null
-        val parser = newParser(body)
+        val xml = body.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (xml.isBlank()) return null
+        val parser = newParser(xml)
         var inBody = false
         var actionDepth = -1
         var action: String? = null
@@ -136,6 +137,27 @@ object SoapParser {
 }
 
 object DidlParser {
+
+    fun extractManifestMime(metadata: String?, uri: String? = null, senderHost: String? = null): String? {
+        if (metadata.isNullOrBlank()) return null
+        return runCatching {
+            val parser = XmlPullParserFactory.newInstance().newPullParser()
+            parser.setInput(StringReader(metadata))
+            var count = 0
+            var onlyMime: String? = null
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType == XmlPullParser.START_TAG && parser.name.substringAfter(':') == "res") {
+                    val protocol = parser.getAttributeValue(null, "protocolInfo").orEmpty().split(':', limit=4)
+                    val mime = MimeInference.manifestMime(protocol.getOrNull(2))
+                    val resource = parser.nextText().trim()
+                    if (uri != null && (resource == uri || com.tvbridge.app.cast.LoopbackUriRewriter.rewrite(resource, senderHost) == uri)) return mime
+                    count++
+                    onlyMime = mime
+                }
+            }
+            onlyMime.takeIf { count == 1 }
+        }.getOrNull()
+    }
 
     fun extractTitle(metadata: String?): String? {
         if (metadata.isNullOrBlank()) return null

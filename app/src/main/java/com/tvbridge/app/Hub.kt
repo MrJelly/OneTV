@@ -140,6 +140,19 @@ object Hub {
                 textMessage.remove()
                 BootRemotePromptState.input()
                 if(cmd!="back")main.post{activity?.remoteInputReceived()}
+                if(cmd=="weatherCity"){
+                    val choice=if(value.isEmpty())null else runCatching{
+                        val data=JSONObject(value)
+                        val name=data.getString("name").trim()
+                        val lat=data.getDouble("lat")
+                        val lon=data.getDouble("lon")
+                        require(name.length in 1..36&&name.none{it.isISOControl()}&&lat in -90.0..90.0&&lon in -180.0..180.0)
+                        HomeWeather.CityChoice(name,"",lat,lon)
+                    }.getOrElse{return@LanServer false}
+                    val change=FutureTask<Boolean>{HomeWeather.setManual(app,choice);activity?.weatherCityChanged();true}
+                    if(!main.post(change))return@LanServer false
+                    return@LanServer try{change.get(3,TimeUnit.SECONDS)}catch(_:Exception){change.cancel(false);main.removeCallbacks(change);false}
+                }
                 if (cmd == "browserSearchEngine") {
                     val ok = BrowserStores(app).settings.setEngine(value)
                     if (ok) main.post { BrowserActivity.active?.onBrowserSettingsChanged(); GeckoPluginBridge.remoteCommand("browserSettingsChanged") }
@@ -285,7 +298,10 @@ object Hub {
                 textMessage.set(adb.message.ifBlank{"ADB 不可用，请开启设备 ADB/无线调试或断开其他占用"})
                 false
             }.also{s->
-                s.capabilities{JSONObject().put("browserSettings",BrowserStores(app).settings.snapshot()).put("browser",JSONObject(BrowserActivity.active?.remotePlaybackState()?:GeckoPluginBridge.remoteState?:"{}").apply{if(!has("history"))put("history",BrowserStores(app).history.toJson())}).put("appearance",if(HomeAppearance.dark(app))"dark"else "light").put("systemRemote",adb.ready).put("adbEnabled",adb.enabled()).put("adbReady",adb.ready).put("adbMessage",adb.message).put("engineNeeded",false).put("engineInstalled",true).put("pointerInputReady",pointerInputReady).put("pointerReady",GlobalPointer.enabled&&pointerInputReady).put("overlayAllowed",GlobalPointer.canShow(app)).put("foreground",activity?.visible==true||BrowserActivity.active!=null||GeckoPluginBridge.remoteState!=null).put("version",app.packageManager.getPackageInfo(app.packageName,0).versionName).put("bootEnabled",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getBoolean("boot",false)).put("bootState",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getString("boot_status","unknown")).toString()}
+                s.weatherSearch{query->org.json.JSONArray().apply{HomeWeather.searchCities(app,query).forEach{choice->
+                    put(JSONObject().put("name",choice.name).put("detail",choice.detail).put("lat",choice.lat).put("lon",choice.lon))
+                }}.toString()}
+                s.capabilities{JSONObject().put("browserSettings",BrowserStores(app).settings.snapshot()).put("browser",JSONObject(BrowserActivity.active?.remotePlaybackState()?:GeckoPluginBridge.remoteState?:"{}").apply{if(!has("history"))put("history",BrowserStores(app).history.toJson())}).put("weatherCity",HomeWeather.manualLabel(app)).put("appearance",if(HomeAppearance.dark(app))"dark"else "light").put("systemRemote",adb.ready).put("adbEnabled",adb.enabled()).put("adbReady",adb.ready).put("adbMessage",adb.message).put("engineNeeded",false).put("engineInstalled",true).put("pointerInputReady",pointerInputReady).put("pointerReady",GlobalPointer.enabled&&pointerInputReady).put("overlayAllowed",GlobalPointer.canShow(app)).put("foreground",activity?.visible==true||BrowserActivity.active!=null||GeckoPluginBridge.remoteState!=null).put("version",app.packageManager.getPackageInfo(app.packageName,0).versionName).put("bootEnabled",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getBoolean("boot",false)).put("bootState",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getString("boot_status","unknown")).toString()}
                 s.liveImport{live.importReader(it)};s.liveData{live.snapshot(it)};s.appsData{appsSnapshot(it)};s.appArtwork{appArtwork(it)};s.liveMessage{live.lastMessage};s.playbackData{PlaybackDiagnostics.snapshot()};s.textMessage{textMessage.get().orEmpty().also{textMessage.remove()}};s.start()
             };error=""
         }catch(e:Exception){error=e.message.orEmpty();server=null}

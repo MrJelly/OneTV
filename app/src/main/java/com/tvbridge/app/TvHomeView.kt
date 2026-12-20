@@ -557,9 +557,9 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                     setOnClickListener{dialog.dismiss();if(!launchHomeApp(id))NativeUi.notice(context,"应用已移除或无法打开")}
                     setOnLongClickListener{
                         NativeUi.show(android.app.AlertDialog.Builder(context).setTitle(title)
-                            .setItems(arrayOf("移出文件夹")){_,_->
+                            .setNegativeButton("取消",null),widthDp=250,listIcons=listOf("folder"),listItems=listOf("移出文件夹"),onListItem={
                                 launcherApps.moveToFolder(id,null);dialog.dismiss();refreshApps();showFolder(name)
-                            }.setNegativeButton("取消",null),widthDp=250,listIcons=listOf("folder"))
+                            })
                         true
                     }
                     NativeUi.touchClicks(this);isFocusableInTouchMode=true

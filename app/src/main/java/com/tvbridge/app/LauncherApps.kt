@@ -436,11 +436,16 @@ class LauncherApps(context:Context){
 
     fun launchBootTarget(id:String):Boolean {
         val component=ComponentName.unflattenFromString(id)?:return false
-        return runCatching{
+        val homeTarget=component.packageName!=context.packageName&&
+            (DesktopTakeover.isStockHome(context,component)||DesktopTakeover.homes(context).any{it.packageName==component.packageName})
+        if(homeTarget)DesktopGuardService.allowStockLauncher(true,component.packageName)
+        val opened=runCatching{
             context.startActivity(Intent(Intent.ACTION_MAIN).setComponent(component)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
             DesktopRecovery.noteLeftForApp()
         }.isSuccess
+        if(!opened&&homeTarget)DesktopGuardService.allowStockLauncher(false)
+        return opened
     }
 
     fun swap(first:String,second:String)=synchronized(orderLock){

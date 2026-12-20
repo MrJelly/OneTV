@@ -41,15 +41,39 @@ object SystemControls {
         intent.component=ComponentName(receiver.packageName,receiver.name)
         return intent
     }
+    private val haierSettingsPanel=ComponentName("com.haier.tv.menusetting.ui","com.haier.tv.menusetting.ui.SettingsService")
+    private fun smartisanSettings(context:Context):Intent? = runCatching {
+        val intent=Intent(Settings.ACTION_SETTINGS)
+        val info=context.packageManager.resolveActivity(intent,PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
+        if(info?.name?.startsWith("com.smartisan.settings.")==true&&info.exported&&info.enabled&&info.applicationInfo.enabled)
+            intent.setComponent(ComponentName(info.packageName,info.name)) else null
+    }.getOrNull()
     private var settingsFallback:Intent?=null
+    private var settingsRest:List<Intent> = emptyList()
     private var settingsArmedAt=0L
-    fun openSettings(activity:Activity){
-        settingsFallback=xiaomiPopupIntent(activity)
+    private var settingsCoveredAt=0L
+    fun coveredByStockHome(){
+        val now=SystemClock.uptimeMillis()
+        if(settingsRest.isNotEmpty()&&now-settingsArmedAt<=2500L)settingsCoveredAt=now
+    }
+    private fun openChained(activity:Activity,options:List<Intent>,fallback:Intent?=null){
+        settingsFallback=fallback
+        val (opened,rest)=openRest(activity,options)
+        settingsRest=rest
         settingsArmedAt=SystemClock.uptimeMillis()
-        val opened=open(activity,listOfNotNull(
+        settingsCoveredAt=0L
+        if(!opened){
+            settingsFallback=null;settingsRest=emptyList()
+            if(fallback==null||!runCatching{activity.sendBroadcast(fallback)}.isSuccess)NativeUi.notice(activity,"系统未提供此入口")
+        }
+    }
+    fun openSettings(activity:Activity){
+        openChained(activity,listOfNotNull(
             fengOsSettings(activity),ChanghongSettings.intent(activity),
             Intent("com.xiaomi.mitv.settings.SETTINGS").setComponent(xiaomiSettingsComponent),
+            Intent("com.haier.settings.intent.action.SettingsService").setComponent(haierSettingsPanel).putExtra("command",0),
             Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.haier.tv.menusetting","com.haier.tv.menusetting.RootActivity")),
+            smartisanSettings(activity),
             Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.konka.tvsettings","com.konka.settingcenter.settings.view.MainSettingsActivity")),
             Intent(Settings.ACTION_SETTINGS).setComponent(ComponentName("com.android.tv.settings","com.hisense.systemsettings.MainActivity")),
             Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.stv.globalsetting","com.stv.globalsetting.activity.SettingActivity")),
@@ -69,13 +93,24 @@ object SystemControls {
             Intent(Intent.ACTION_VIEW,android.net.Uri.parse("tvsetting://com.huawei.homevision.settings/main")),
             Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.helios.setting","com.helios.activity.StartActivity")),
             Intent("com.xgimi.settings.SETTINGS").setComponent(xgimiSettingsService).putExtra("data","Settings://com.xgimi.misckey.main/mainPage").putExtra("packageName","com.xgimi.misckey").putExtra("unlocked",false),
-            Intent("com.konka.settings.action.SETTING_MAIN_VIEW").setComponent(konkaSettingsService)))
-        if(!opened)settingsFallback=null
+            Intent("com.konka.settings.action.SETTING_MAIN_VIEW").setComponent(konkaSettingsService)),xiaomiPopupIntent(activity))
     }
     fun resumeSettingsFallback(context:Context){
+        val age=SystemClock.uptimeMillis()-settingsArmedAt
+        val soon=age<=800L||(settingsCoveredAt>=settingsArmedAt&&age<=2500L)
+        if(settingsRest.isNotEmpty()&&soon){
+            val (opened,rest)=openRest(context,settingsRest)
+            if(opened){
+                settingsRest=rest
+                settingsArmedAt=SystemClock.uptimeMillis()
+                settingsCoveredAt=0L
+                return
+            }
+        }
+        settingsRest=emptyList()
         val intent=settingsFallback
         settingsFallback=null
-        if(intent==null||SystemClock.uptimeMillis()-settingsArmedAt>800L)return
+        if(intent==null||age>800L)return
         runCatching{context.sendBroadcast(intent)}
     }
     private fun tclMs901Settings(context:Context):Intent?{
@@ -118,17 +153,25 @@ object SystemControls {
         {context,intent->runCatching{HisenseInputAdapter.open(context,intent)}.getOrDefault(false)},
         {context,intent->intent.component==ChanghongSettings.component&&ChanghongSettings.open(context,intent)},
         {context,intent->HisenseInputAdapter.openLegacy(context,intent)},
-        {context,intent->val component=intent.component;(component==xgimiSettingsService||component==konkaSettingsService)&&serviceAvailable(context,component)&&runCatching{context.startService(intent)}.getOrNull()!=null}
+        {context,intent->val component=intent.component;(component==xgimiSettingsService||component==konkaSettingsService)&&serviceAvailable(context,component)&&runCatching{context.startService(intent)}.getOrNull()!=null},
+        {context,intent->intent.component==haierSettingsPanel&&serviceAvailable(context,haierSettingsPanel)&&runCatching{if(Build.VERSION.SDK_INT>=26)context.startForegroundService(intent)else context.startService(intent)}.getOrNull()!=null}
     )
     fun open(context:Context,options:List<Intent>,reportFailure:Boolean=true):Boolean {
-        for(intent in options)for(opener in specialOpeners)if(opener(context,intent))return true
-        for(intent in options)if(startable(context,intent))try{
-            val start=Intent(intent)
-            val target=context.packageManager.resolveActivity(intent,0)?.activityInfo
-            if(!(context is Activity&&target?.packageName=="com.android.tv.settings"&&target.name=="com.android.tv.settings.MainSettings"))start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(start);return true
-        }catch(_:RuntimeException){}
-        if(reportFailure)NativeUi.notice(context,"系统未提供此入口");return false
+        val opened=openRest(context,options).first
+        if(!opened&&reportFailure)NativeUi.notice(context,"系统未提供此入口")
+        return opened
+    }
+    private fun openRest(context:Context,options:List<Intent>):Pair<Boolean,List<Intent>> {
+        options.forEachIndexed{index,intent->
+            for(opener in specialOpeners)if(opener(context,intent))return true to if(intent.component in setOf(haierSettingsPanel,xgimiSettingsService,konkaSettingsService))emptyList() else options.drop(index+1)
+            if(startable(context,intent))try{
+                val start=Intent(intent)
+                val target=context.packageManager.resolveActivity(intent,0)?.activityInfo
+                if(!(context is Activity&&target?.packageName=="com.android.tv.settings"&&target.name=="com.android.tv.settings.MainSettings"))start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(start);return true to options.drop(index+1)
+            }catch(_:RuntimeException){}
+        }
+        return false to emptyList()
     }
     fun sources(context:Context):List<Input> {
         val standard=if(Build.VERSION.SDK_INT>=21)InputFramework.list(context)else emptyList()
@@ -194,23 +237,24 @@ object SystemControls {
                 val intent=inputs[index].intent
                 val jmgoHome=intent.component==ComponentName("com.jmgo.tv","com.jmgo.tv.MainActivity")&&intent.hasExtra("inputSrc")
                 if(jmgoHome)DesktopGuardService.allowStockLauncher()
-                if(!VendorSources.openBroadcast(activity,intent)&&!open(activity,listOf(intent),false)){
+                val haierDroidlogic=inputs[index].id.startsWith("com.droidlogic.tvinput/")
+                val haierHdmi=haierDroidlogic&&openHaierHdmi(activity,inputs[index])
+                if(!haierHdmi&&!VendorSources.openBroadcast(activity,intent)&&!open(activity,listOf(intent),false)){
                     if(jmgoHome)DesktopGuardService.allowStockLauncher(false)
-                    if(!openHaierHdmi(activity,inputs[index]))inputPanel(activity)
+                    if(haierDroidlogic||!openHaierHdmi(activity,inputs[index]))inputPanel(activity)
                 }
             }
             list.setSelection(0);list.requestFocus()
         }}
     }
     private fun openHaierHdmi(context: Context, input: Input): Boolean {
-        if (Build.VERSION.SDK_INT !in 21..22 || !Build.MANUFACTURER.equals("haier", true) || input.kind != Kind.Hdmi)
+        if (!Build.MANUFACTURER.equals("haier", true) || input.kind != Kind.Hdmi)
             return false
-        val inputId = input.intent.data?.lastPathSegment ?: return false
-        val hardware = Regex("com[.]droidlogic[.]tvinput/[^/]*HdmiInputService/HW([56])")
-            .matchEntire(inputId)?.groupValues?.get(1)?.toIntOrNull() ?: return false
+        val hardware = Regex("/HW(\\d+)$").find(input.id)?.groupValues?.get(1)?.toIntOrNull() ?: return false
         val intent = Intent(Intent.ACTION_MAIN)
             .setComponent(ComponentName("com.haier.tv.menusetting", "com.haier.tv.menusetting.RootActivity"))
             .putExtra("isNewSource", 1).putExtra("sourceid", hardware)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         return open(context, listOf(intent), false)
     }
     private fun inputPanel(context:Context){
@@ -228,8 +272,9 @@ object SystemControls {
         changhongInputPanel(context)?.let{intent->if(runCatching{context.startService(intent)}.getOrNull()!=null)return}
         if(DeviceAdapters.xgimiPage(context,"Settings://com.xgimi.settings.signalSource/hdmi_misckey"))return
         if(open(context,listOf(Intent("com.dangbei.action.INPUTSOURCE_CHOOSER_ACTIVITY").setPackage("com.huanglong.tvui")),false))return
+        if(openTclInputPanel(context))return
         if(open(context,listOf(Intent("android.settings.TV_INPUT_SETTINGS"),Intent("android.intent.action.TV_INPUT_SETTINGS"),Intent("coocaa.intent.action.SOURCE_DIALOG")),false))return
-        for(intent in listOf(Intent("com.tcl.insrc.SHOW_WINDOW").setPackage("com.tcl.settings"),Intent("com.hisense.tv.start_inputs").setComponent(ComponentName("com.hisense.tv.inputs","com.hisense.tv.InputsUIService")))){
+        for(intent in listOf(Intent("com.hisense.tv.start_inputs").setComponent(ComponentName("com.hisense.tv.inputs","com.hisense.tv.InputsUIService")))){
             val info=runCatching{context.packageManager.resolveService(intent,0)?.serviceInfo}.getOrNull()
             if(info?.exported==true)try{if(Build.VERSION.SDK_INT>=26&&info.packageName=="com.hisense.tv.inputs")context.startForegroundService(intent)else context.startService(intent);return}catch(_:RuntimeException){}
         }
@@ -245,6 +290,21 @@ object SystemControls {
         val alliance=Intent(Intent.ACTION_VIEW,android.net.Uri.parse("alliance://start_signal")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if(runCatching{context.packageManager.resolveActivity(alliance,0)?.activityInfo}.getOrNull()?.exported==true&&runCatching{context.startActivity(alliance)}.isSuccess)return
         NativeUi.notice(context,"设备未提供可用的信号源入口")
+    }
+    private fun openTclInputPanel(context:Context):Boolean {
+        val options=listOfNotNull(
+            Intent("com.tcl.tvstatusbar.action.SHOW_WINDOW").setPackage("com.android.systemui")
+                .putExtra("TvStatusBar_Type","Source").putExtra("TvStatusBar_StartFrom","input")
+                .takeIf{context.packageManager.hasSystemFeature("com.tcl.software.systemui_custom_tv_source")},
+            Intent("com.tcl.insrc.SHOW_WINDOW").setPackage("com.tcl.settings"),
+            Intent("com.tcl.insrc.SHOW_WINDOW").setPackage("com.tcl.tv")
+        )
+        for(intent in options){
+            val info=runCatching{context.packageManager.resolveService(intent,0)?.serviceInfo}.getOrNull()?:continue
+            val component=ComponentName(info.packageName,info.name)
+            if(serviceAvailable(context,component)&&runCatching{context.startService(intent.setComponent(component))}.getOrNull()!=null)return true
+        }
+        return false
     }
     private fun changhongInputPanel(context:Context):Intent?{
         val intent=Intent("CH_MENU_SOURCE").setComponent(ComponentName("com.changhong.SourceMenu","com.changhong.source.SourceMenuService")).putExtra("MenuSource","menuSource").putExtra("keyCode",2001)
@@ -287,7 +347,7 @@ object SystemControls {
         }
         row("信号源","monitor"){openSources(activity)}
         val netButton=row(if(net=="网络已连接")"网络"else net,when(net){"有线网络"->"ethernet";"未连接"->"network_off";"Wi-Fi"->wifiIcon(activity);"移动网络"->"cellular";else->"monitor"}){
-            if(!DeviceAdapters.xgimiPage(activity,"Settings://com.xgimi.settings.net/wifi_misckey"))open(activity,networkIntents(activity))
+            if(!DeviceAdapters.xgimiPage(activity,"Settings://com.xgimi.settings.net/wifi_misckey"))openChained(activity,networkIntents(activity))
         }
         var shown=""
         fun refreshNet(){
@@ -328,8 +388,19 @@ object SystemControls {
         row("系统设置","settings"){openSettings(activity)}
         return body
     }
+    fun allPassthroughDisconnected(context:Context):Boolean =
+        Build.VERSION.SDK_INT>=21&&InputFramework.allPassthroughDisconnected(context)
+
     @android.annotation.TargetApi(21)
     private object InputFramework {
+        fun allPassthroughDisconnected(context:Context):Boolean=runCatching{
+            val manager=context.getSystemService(Context.TV_INPUT_SERVICE) as android.media.tv.TvInputManager
+            val inputs=manager.tvInputList.filter{it.isPassthroughInput&&it.type!=android.media.tv.TvInputInfo.TYPE_TUNER}
+            inputs.isNotEmpty()&&inputs.all{
+                val state=manager.getInputState(it.id)
+                state==android.media.tv.TvInputManager.INPUT_STATE_CONNECTED_STANDBY||state==android.media.tv.TvInputManager.INPUT_STATE_DISCONNECTED
+            }
+        }.getOrDefault(false)
         fun list(context:Context):List<Input> = runCatching{
             val manager=context.getSystemService(Context.TV_INPUT_SERVICE) as android.media.tv.TvInputManager
             val profile=DeviceAdapters.profile(context)

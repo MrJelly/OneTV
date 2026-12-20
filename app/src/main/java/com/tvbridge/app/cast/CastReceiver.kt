@@ -83,6 +83,7 @@ object CastReceiver {
     private var watcher: ScheduledExecutorService? = null
     private var audio: AudioManager? = null
     private var lastLegacyMuted: Boolean? = null
+    private var mutedAtLevel: Int? = null
 
     @Synchronized fun start(context: Context) {
         val app = context.applicationContext
@@ -184,6 +185,7 @@ object CastReceiver {
         lock = null
         audio = null
         lastLegacyMuted = null
+        mutedAtLevel = null
     }
 
     private fun surfaceCast(request: SurfaceRequest) {
@@ -305,7 +307,7 @@ object CastReceiver {
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
         castSession.setVolume(cur * 100 / max)
-        castSession.setMute(if (Build.VERSION.SDK_INT >= 23) audio.isStreamMute(AudioManager.STREAM_MUSIC) else false)
+        castSession.setMute(if (Build.VERSION.SDK_INT >= 23) audio.isStreamMute(AudioManager.STREAM_MUSIC) else lastLegacyMuted == true && (mutedAtLevel == null || cur == 0))
     }
 
     private fun applyDeviceVolume(percent: Int) {
@@ -319,11 +321,29 @@ object CastReceiver {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (muted) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0)
+            } else if (!muted && mutedAtLevel != null) {
+                val saved = mutedAtLevel
+                mutedAtLevel = null
+                lastLegacyMuted = false
+                if (saved != null && audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, saved, 0)
+                }
             } else {
                 if (lastLegacyMuted == muted) return
-                @Suppress("DEPRECATION")
-                audio.setStreamMute(AudioManager.STREAM_MUSIC, muted)
-                lastLegacyMuted = muted
+                try {
+                    @Suppress("DEPRECATION")
+                    audio.setStreamMute(AudioManager.STREAM_MUSIC, muted)
+                    lastLegacyMuted = muted
+                } catch (e: SecurityException) {
+                    if (muted) {
+                        val level = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        if (level > 0) {
+                            audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                            mutedAtLevel = level
+                        }
+                    }
+                    lastLegacyMuted = muted
+                }
             }
         }
     }

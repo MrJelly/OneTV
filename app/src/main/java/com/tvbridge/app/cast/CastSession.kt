@@ -63,6 +63,9 @@ class CastSession(
         private set
     @Volatile var currentMetaData: String? = null
         private set
+    data class QueuedMedia(val uri: String, val metadata: String?, val senderHost: String?)
+    @Volatile var nextMedia: QueuedMedia? = null
+        private set
     @Volatile var volume: Int = 100
         private set
     @Volatile var muted: Boolean = false
@@ -118,6 +121,7 @@ class CastSession(
                 port.stop()
             }
             generation++
+            nextMedia = null
             val normalizedSender = LoopbackUriRewriter.normalizeSenderHost(senderHost)
             val resolvedUri = LoopbackUriRewriter.rewrite(uri, normalizedSender)?.takeIf { it.isNotEmpty() }
             currentUri = resolvedUri
@@ -132,6 +136,11 @@ class CastSession(
             state
         }
         notifyListeners(next)
+    }
+
+    fun setNextUri(uri: String?, metadata: String?, senderHost: String?) = synchronized(lock) {
+        val sender = LoopbackUriRewriter.normalizeSenderHost(senderHost)
+        nextMedia = LoopbackUriRewriter.rewrite(uri, sender)?.takeIf { it.isNotEmpty() }?.let { QueuedMedia(it, metadata, sender) }
     }
 
     fun play() {
@@ -200,6 +209,7 @@ class CastSession(
 
     fun stop() {
         val next = synchronized(lock) {
+            nextMedia = null
             port.stop()
             resetElapsedLocked()
             endedNaturally = false
@@ -284,8 +294,24 @@ class CastSession(
             if (state != TransportState.STOPPED && state != TransportState.NO_MEDIA_PRESENT) {
                 port.stop()
                 resetElapsedLocked()
-                endedNaturally = true
-                state = TransportState.STOPPED
+                val queued = nextMedia
+                nextMedia = null
+                if (queued != null) {
+                    generation++
+                    currentUri = queued.uri
+                    currentMetaData = queued.metadata
+                    currentTitle = queued.metadata?.let { DidlParser.extractTitle(it) }
+                    currentSenderHost = queued.senderHost
+                    lastError = null
+                    endedNaturally = false
+                    resetPlaybackSpeedLocked()
+                    state = TransportState.TRANSITIONING
+                    markElapsedRunningLocked()
+                    port.prepareAndPlay(queued.uri)
+                } else {
+                    endedNaturally = true
+                    state = TransportState.STOPPED
+                }
                 state
             } else {
                 null

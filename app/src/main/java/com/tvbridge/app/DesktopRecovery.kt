@@ -216,7 +216,7 @@ class DesktopRevivalService:NotificationListenerService(){
         if(Build.VERSION.SDK_INT<21){connected=true;DesktopRecovery.revived(this)}
         if(Build.VERSION.SDK_INT>=24){
             runCatching{
-                androidx.core.content.ContextCompat.registerReceiver(this,unlocked,IntentFilter(Intent.ACTION_USER_UNLOCKED),androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
+                Receivers.register(this,unlocked,IntentFilter(Intent.ACTION_USER_UNLOCKED),androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
                 watchingUnlock=true
             }
         }

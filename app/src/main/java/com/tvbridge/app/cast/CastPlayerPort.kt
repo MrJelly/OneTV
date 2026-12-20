@@ -44,6 +44,10 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
     private var boundPlayerGeneration: Long = -1L
     private var retryCountForGeneration: Int = 0
     private var recoveringLiveWindow = false
+    private var downgradedVideo = false
+    private var manifestRetry = false
+    private var chosenMime: String? = null
+    @Volatile private var observedManifestMime: String? = null
     private var pendingRetry: Runnable? = null
     private var softwareTracks: Int = 0
     private var openedAtMs: Long = 0L
@@ -92,11 +96,31 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
                 player.prepare()
                 return
             }
+            if (error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES && !downgradedVideo && player != null &&
+                player.currentTracks.groups.any { group -> group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any { index ->
+                    val format = group.getTrackFormat(index)
+                    !group.isTrackSelected(index) && group.isTrackSupported(index) && format.width in 1..1280 && format.height in 1..720
+                } }) {
+                downgradedVideo = true
+                cancelPendingRetry()
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setMaxVideoSize(1280, 720).build()
+                player.prepare()
+                return
+            }
             if (isDecoderError(error) && softwareTracks != 3 && NativePlayback.softwareAvailable()) {
                 Log.i(TAG, "decoder error, rebuild with software tracks gen=$gen")
                 softwareTracks = 3
                 retryCountForGeneration = 0
                 rebuildAndPrepare(uri, cachedPositionMs)
+                return
+            }
+            val manifest = observedManifestMime
+            if (!manifestRetry && player != null && manifest != null && manifest != chosenMime &&
+                error.errorCode in setOf(PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED, PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED, PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE)) {
+                manifestRetry = true
+                chosenMime = manifest
+                cancelPendingRetry()
+                prepareSourceOnMain(uri)
                 return
             }
             val classification = classifyError(error, uri)
@@ -114,7 +138,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
                 return
             }
             if (gen == latestRequestedGeneration) {
-                CrashReporter.signal(context, CrashReporter.Signal.CAST_PLAYBACK_ERROR, error.errorCode, "reason=${classification.code} stage=final")
+                CrashReporter.signal(context, CrashReporter.Signal.CAST_PLAYBACK_ERROR, error.errorCode, "reason=${classification.code} stage=final source=${if(chosenMime==MimeInference.HLS) "hls" else if(chosenMime==MimeInference.DASH) "dash" else "progressive"} software=${softwareTracks} manifest_retry=${if(manifestRetry) 1 else 0}")
                 onPlaybackError?.invoke(formatUserError(classification))
             }
             session?.onPlayerError(gen, classification.code)
@@ -178,10 +202,18 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
             cancelPendingRetry()
             retryCountForGeneration = 0
             recoveringLiveWindow = false
+            downgradedVideo = false
+            manifestRetry = false
+            observedManifestMime = null
+            chosenMime = MimeInference.guessMimeType(uri) ?: com.tvbridge.app.cast.upnp.DidlParser.extractManifestMime(session?.currentMetaData, uri, session?.currentSenderHost)
             if (softwareTracks != 0) {
                 softwareTracks = 0
                 exoPlayer?.let { it.stop(); it.release() }
                 exoPlayer = null
+            } else {
+                exoPlayer?.let {
+                    it.trackSelectionParameters = it.trackSelectionParameters.buildUpon().clearVideoSizeConstraints().build()
+                }
             }
             boundPlayerGeneration = gen
             obtain()
@@ -260,7 +292,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
         openedAtMs = SystemClock.elapsedRealtime()
         val p = obtain()
         presentPlayer(uri, boundPlayerGeneration) {
-            p.setMediaSource(mediaSource(uri, MimeInference.guessMimeType(uri)))
+            p.setMediaSource(mediaSource(uri, chosenMime))
             p.setPlaybackSpeed(session?.playbackSpeed ?: 1.0f)
             if (positionMs > 0L) p.seekTo(positionMs)
             p.prepare()
@@ -279,7 +311,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
     private fun prepareSourceOnMain(uri: String) {
         val p = obtain()
         openedAtMs = SystemClock.elapsedRealtime()
-        p.setMediaSource(mediaSource(uri, MimeInference.guessMimeType(uri)))
+        p.setMediaSource(mediaSource(uri, chosenMime))
         p.setPlaybackSpeed(session?.playbackSpeed ?: 1.0f)
         p.prepare()
         p.playWhenReady = true
@@ -293,7 +325,22 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(CONNECT_TIMEOUT_MS)
             .setReadTimeoutMs(READ_TIMEOUT_MS)
-        return ResolvingDataSource.Factory(http) { spec ->
+        val generation = boundPlayerGeneration
+        val factory = DataSource.Factory {
+            http.createDataSource().apply {
+                addTransferListener(object : androidx.media3.datasource.TransferListener {
+                    override fun onTransferInitializing(source: DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) = Unit
+                    override fun onTransferStart(source: DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {
+                        if (generation != latestRequestedGeneration || !isNetwork) return
+                        val type = source.responseHeaders.entries.firstOrNull { it.key.equals("Content-Type", true) }?.value?.firstOrNull()
+                        MimeInference.manifestMime(type)?.let { observedManifestMime = it }
+                    }
+                    override fun onBytesTransferred(source: DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean, bytesTransferred: Int) = Unit
+                    override fun onTransferEnd(source: DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) = Unit
+                })
+            }
+        }
+        return ResolvingDataSource.Factory(factory) { spec ->
             val raw = spec.uri.toString()
             val target = LoopbackUriRewriter.rewrite(raw, senderHost)?.let(Uri::parse) ?: spec.uri
             if (target.scheme?.lowercase() !in setOf("http", "https") || target.host.isNullOrBlank()) {
@@ -355,14 +402,14 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
     }
 
     private fun formatUserError(classification: PlaybackErrorClassifier.Classification): String = when (classification.kind) {
-        PlaybackErrorClassifier.Kind.HTTP -> "投屏源站返回 ${classification.code}"
+        PlaybackErrorClassifier.Kind.HTTP -> "投屏链接被源站拒绝（HTTP ${classification.code}），请换个源"
         PlaybackErrorClassifier.Kind.TLS_CERT, PlaybackErrorClassifier.Kind.TLS -> "投屏源安全连接失败"
         PlaybackErrorClassifier.Kind.TIMEOUT -> "投屏连接超时，请检查网络"
         PlaybackErrorClassifier.Kind.DNS -> "无法解析投屏地址"
         PlaybackErrorClassifier.Kind.CONN_REFUSED, PlaybackErrorClassifier.Kind.UNREACHABLE, PlaybackErrorClassifier.Kind.CONN_RESET, PlaybackErrorClassifier.Kind.NETWORK -> "无法连接投屏媒体源"
         PlaybackErrorClassifier.Kind.BAD_URL, PlaybackErrorClassifier.Kind.CLEARTEXT -> "投屏地址无效或不受支持"
-        PlaybackErrorClassifier.Kind.CODEC -> "当前设备无法解码此投屏视频"
-        PlaybackErrorClassifier.Kind.FORMAT -> "投屏视频格式不受支持"
+        PlaybackErrorClassifier.Kind.CODEC -> "编码超出这台电视的解码能力，请降低清晰度或换个源"
+        PlaybackErrorClassifier.Kind.FORMAT -> "这个格式电视播不了，请换个源或转码后再投"
         PlaybackErrorClassifier.Kind.OTHER -> "投屏播放失败"
     }
 

@@ -7,6 +7,7 @@ import android.os.Build
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
 
 open class TvEditText(context:Context):EditText(context){
@@ -19,6 +20,9 @@ open class TvEditText(context:Context):EditText(context){
         }
         customSelectionActionModeCallback=noActionMode
         if(Build.VERSION.SDK_INT>=23)customInsertionActionModeCallback=noActionMode
+    }
+    override fun onInitializeAccessibilityNodeInfo(info:AccessibilityNodeInfo){
+        runCatching{super.onInitializeAccessibilityNodeInfo(info)}
     }
     override fun performLongClick():Boolean{
         showEditMenu()
@@ -51,11 +55,10 @@ open class TvEditText(context:Context):EditText(context){
         }
         if(labels.isEmpty())return
         NativeUi.show(android.app.AlertDialog.Builder(context).setTitle("编辑")
-            .setItems(labels.toTypedArray()){_,which->
+            .setNegativeButton("取消",null),widthDp=240,anchor=this,listIcons=icons,listItems=labels,onListItem={which->
                 actions[which]()
                 post{requestFocus()}
-            }
-            .setNegativeButton("取消",null),widthDp=240,anchor=this,listIcons=icons)
+            })
     }
     private fun paste(clip:String){
         val start=selectionStart.takeIf{it>=0}?:text.length

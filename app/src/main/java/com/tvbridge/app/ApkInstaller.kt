@@ -237,10 +237,10 @@ class ApkInstaller(private val activity:Activity){
     }
     private fun ensureInstallReceiver(){
         if(installReceiver!=null)return
-        installReceiver=object:BroadcastReceiver(){
+        val receiver=object:BroadcastReceiver(){
             override fun onReceive(context:Context,intent:Intent){
                 val returnedId=intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID,-1)
-                if(returnedId in abandonedSessions||(returnedId>=0&&returnedId!=sessionId))return
+                if(sessionId<0||returnedId!=sessionId||returnedId in abandonedSessions)return
                 if(returnedId==sessionId&&sessionId>=0)stopAwait()
                 val status=intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,android.content.pm.PackageInstaller.STATUS_FAILURE)
                 val msg=intent.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE)
@@ -261,7 +261,9 @@ class ApkInstaller(private val activity:Activity){
                 message("安装失败"+if(!msg.isNullOrBlank())"：$msg" else "")
             }
         }
-        androidx.core.content.ContextCompat.registerReceiver(activity,installReceiver,IntentFilter(INSTALL_STATUS_ACTION),androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        Receivers.register(activity,receiver,IntentFilter(INSTALL_STATUS_ACTION),
+            "com.tvbridge.app.permission.GECKO_PLUGIN",null,androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        installReceiver=receiver
     }
 
     private fun installViaSession(file:File):Boolean{

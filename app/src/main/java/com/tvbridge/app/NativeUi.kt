@@ -10,7 +10,7 @@ import android.view.*
 import java.lang.ref.WeakReference
 
 object NativeUi {
-    internal const val CONTROL_DETAIL="one.control.detail";internal const val QR_BOX="one.qr.box"
+    internal const val CONTROL_DETAIL="one.control.detail";internal const val QR_BOX="one.qr.box";private const val LIST_TAG="one.native.list"
     private var controlOrigin=WeakReference<View>(null)
     private var dialogRootFocus=WeakReference<View>(null)
     internal fun selectControl(view:View){
@@ -117,7 +117,7 @@ object NativeUi {
         button.setTextColor(GlassUi.colors(context,dark?:HomeAppearance.dark(context)))
         button.setTypeface(null,android.graphics.Typeface.NORMAL)
     }
-    fun show(builder:AlertDialog.Builder,tallList:Boolean=false,compact:Boolean=false,widthDp:Int?=null,anchor:View?=null,maxListHeightDp:Int?=null,initialFocus:View?=null,listIcons:List<String> = emptyList(),fillDetailWith:View?=null,browserStyle:Boolean=false):AlertDialog {
+    fun show(builder:AlertDialog.Builder,tallList:Boolean=false,compact:Boolean=false,widthDp:Int?=null,anchor:View?=null,maxListHeightDp:Int?=null,initialFocus:View?=null,listIcons:List<String> = emptyList(),fillDetailWith:View?=null,browserStyle:Boolean=false,listItems:List<String>?=null,listAdapter:android.widget.ListAdapter?=null,onListItem:((Int)->Unit)?=null):AlertDialog {
         val video=browserStyle||GlassUi.video(builder.context)
         val dark=if(browserStyle)true else null
         val detailEarly=GlassUi.activity(builder.context)?.window?.decorView?.findViewWithTag<View>(CONTROL_DETAIL)?.takeIf{it.isShown&&it.width>0&&it.height>0}
@@ -157,7 +157,8 @@ object NativeUi {
         val title=old.findViewById<android.widget.TextView>(titleId)
         val message=old.findViewById<android.widget.TextView>(android.R.id.message)
         val custom=old.findViewById<ViewGroup>(android.R.id.custom)?.takeIf{it.childCount>0}
-        val list=value.listView
+        val ownList=listItems!=null||listAdapter!=null
+        val list=if(ownList)android.widget.ListView(context).apply{tag=LIST_TAG} else value.listView
         val detail=GlassUi.activity(context)?.window?.decorView?.findViewWithTag<View>(CONTROL_DETAIL)?.takeIf{it.isShown&&it.width>0&&it.height>0}
         var dialogWidth=minOf(dp(widthDp?:if(compact)300 else if(custom!=null)430 else if(list!=null)380 else 340),detail?.width?:(context.resources.displayMetrics.widthPixels*.76f).toInt())
         val buttons=listOf(AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_POSITIVE).mapNotNull{which->value.getButton(which)?.takeIf{it.visibility==View.VISIBLE}?.let{which to it}}
@@ -174,11 +175,11 @@ object NativeUi {
         }
         if(custom!=null){detach(custom);custom.setPadding(0,0,0,0);panel.addView(custom,android.widget.LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=if(compact||buttons.isEmpty())0 else dp(12)})}
         if(list!=null){
-            detach(list);list.isSoundEffectsEnabled=false;list.divider=null;list.dividerHeight=dp(6);list.isVerticalScrollBarEnabled=false;list.setPadding(0,0,0,0)
+            if(!ownList)detach(list);list.isSoundEffectsEnabled=false;list.divider=null;list.dividerHeight=dp(6);list.isVerticalScrollBarEnabled=false;list.setPadding(0,0,0,0)
             list.selector=android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-            val original=list.adapter
-            val checked=(0 until original.count).filter{list.isItemChecked(it)}
-            list.adapter=object:android.widget.BaseAdapter(){
+            val original=if(ownList)listAdapter?:android.widget.ArrayAdapter(context,android.R.layout.simple_list_item_1,listItems.orEmpty()) else list.adapter
+            val checked=if(original==null)emptyList() else (0 until original.count).filter{list.isItemChecked(it)}
+            if(original!=null)list.adapter=object:android.widget.BaseAdapter(){
                 override fun getCount()=original.count
                 override fun getItem(position:Int)=original.getItem(position)
                 override fun getItemId(position:Int)=original.getItemId(position)
@@ -208,8 +209,9 @@ object NativeUi {
                 override fun onNothingSelected(parent:android.widget.AdapterView<*>?){syncListSelection(-1)}
                 override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:View?,position:Int,id:Long){syncListSelection(position)}
             }
+            if(ownList)list.setOnItemClickListener{_,_,position,_ -> value.dismiss();onListItem?.invoke(position)}
             checked.forEach{list.setItemChecked(it,true)}
-            panel.addView(list,android.widget.LinearLayout.LayoutParams(-1,if(maxListHeightDp!=null)dp(maxListHeightDp)else if(tallList)minOf(dp(320),(context.resources.displayMetrics.heightPixels*.60f).toInt())else dp((original.count*44+6*(original.count-1).coerceAtLeast(0)).coerceIn(44,300))).apply{bottomMargin=dp(12)})
+            panel.addView(list,android.widget.LinearLayout.LayoutParams(-1,if(maxListHeightDp!=null)dp(maxListHeightDp)else if(tallList)minOf(dp(320),(context.resources.displayMetrics.heightPixels*.60f).toInt())else dp((((original?.count?:0)*44+6*((original?.count?:0)-1).coerceAtLeast(0))).coerceIn(44,300))).apply{bottomMargin=dp(12)})
         }
         if(buttons.isNotEmpty()){
             val row=android.widget.LinearLayout(context).apply{gravity=android.view.Gravity.CENTER;orientation=android.widget.LinearLayout.HORIZONTAL}
@@ -303,6 +305,8 @@ object NativeUi {
         value.show();dialog=WeakReference(value);dialogStack.add(WeakReference(value))
         return value
     }
+    fun listOf(dialog:android.app.Dialog):android.widget.ListView?=
+        (dialog as? AlertDialog)?.window?.decorView?.findViewWithTag<android.widget.ListView>(LIST_TAG)?:(dialog as? AlertDialog)?.listView
     fun registerDialog(value:android.app.Dialog,previousFocus:View?=null){
         dialogStack.removeAll{it.get()?.isShowing!=true}
         if(dialogStack.isEmpty()){
@@ -340,7 +344,7 @@ object NativeUi {
         if(cmd=="back"){value.dismiss();return true}
         if(cmd=="ok"){
             val alert=value as? AlertDialog
-            val list=alert?.listView
+            val list=alert?.let{listOf(it)}
             if(list!=null&&list.hasFocus())return list.selectedItemPosition>=0&&list.performItemClick(list.selectedView,list.selectedItemPosition,list.selectedItemId)
             val focused=value.currentFocus
             if(focused!=null&&focused.performClick())return true

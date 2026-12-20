@@ -443,7 +443,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun restorePageState(state: Bundle): Boolean {
-        if (webInstance == null) createPage()
+        if (webInstance == null && !createPage()) return false
         return web.restoreState(state) != null
     }
 
@@ -456,14 +456,16 @@ class BrowserActivity : Activity() {
         }.getOrDefault(false)
     }
 
-    private fun createPage() {
+    private fun createPage(): Boolean {
         disposePage()
-        webInstance = object : WebView(this) {
-            override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
-                super.onScrollChanged(l, t, oldl, oldt)
-                pageScrolled(t, oldt)
+        webInstance = runCatching {
+            object : WebView(this) {
+                override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+                    super.onScrollChanged(l, t, oldl, oldt)
+                    pageScrolled(t, oldt)
+                }
             }
-        }
+        }.getOrNull() ?: return false
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
         root.addView(web, 0, FrameLayout.LayoutParams(-1, -1))
         web.settings.apply {
@@ -554,7 +556,7 @@ class BrowserActivity : Activity() {
                 handler.cancel()
                 if(view===webInstance&&error.url==view.url){
                     CrashReporter.signal(this@BrowserActivity,CrashReporter.Signal.WEBVIEW_TLS_ERROR,error.primaryError,"stage=main_frame")
-                    pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页证书有问题，无法打开")
+                    pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页证书无法验证，请检查电视系统时间，或安装 Gecko 插件打开")
                 }
             }
 
@@ -701,6 +703,7 @@ class BrowserActivity : Activity() {
                 override fun onRenderProcessResponsive(view: WebView, renderer: WebViewRenderProcess?) {if(view===webInstance)cancelUnresponsiveCheck()}
             })
         }
+        return true
     }
 
     private fun showHomepage(forceReset: Boolean = false) {
@@ -1060,18 +1063,20 @@ class BrowserActivity : Activity() {
             return
         }
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(address.windowToken, 0)
-        if (webInstance == null) createPage()
         videoController.exitVideo()
         parkedHistory = null
         sniffer.clear()
         updateVideoAvailability(0)
-        web.stopLoading()
+        webInstance?.stopLoading()
         finishAddressEditing()
         if (GeckoPluginBridge.isInstalled(this) && stores.settings.useGeckoPlugin()) {
-            finishAddressEditing()
             address.setText(candidate)
             stores.history.record(candidate, candidate)
             if (GeckoPluginBridge.launch(this, candidate, desktop, autoTakeover = stores.settings.autoFullscreen())) return
+        }
+        if (webInstance == null && !createPage()) {
+            NativeUi.notice(this, "系统 WebView 组件异常，无法打开网页，可安装 Gecko 插件后重试")
+            return
         }
         address.setText(candidate)
         homepage.visibility = View.GONE
@@ -1306,13 +1311,8 @@ class BrowserActivity : Activity() {
             val page = webInstance ?: return false
             if (homepage.visibility == View.VISIBLE || !page.hasFocus() || !page.onCheckIsTextEditor()) return false
             val connection = page.onCreateInputConnection(EditorInfo()) ?: return false
-            connection.beginBatchEdit()
-            return try {
-                connection.finishComposingText()
-                connection.commitText(value, 1)
-            } finally {
-                connection.endBatchEdit()
-            }
+            connection.finishComposingText()
+            return connection.commitText(value, 1)
         }
         if (command == "touchMove" || command == "touchScroll") {
             val parts = value.split(',')

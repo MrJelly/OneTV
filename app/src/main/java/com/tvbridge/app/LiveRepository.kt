@@ -1,6 +1,8 @@
 package com.tvbridge.app
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.os.Build
 import android.util.AtomicFile
 import android.util.Log
 import org.json.JSONArray
@@ -16,7 +18,28 @@ class LiveRepository(private val context:Context) {
     @Volatile private var persistSeq=0L
     private val storeWriteLock=Any()
     private var saveQueued=false
-    private val playback=context.getSharedPreferences("live-resume",Context.MODE_PRIVATE)
+    private val prefsMigrationLock = Any()
+    private val playback:SharedPreferences? get()=openPrefs("live-resume")
+    private fun openPrefs(name:String):SharedPreferences? {
+        if (Build.VERSION.SDK_INT < 24) return runCatching { context.getSharedPreferences(name,Context.MODE_PRIVATE) }.getOrNull()
+        val normal = runCatching { context.applicationContext.getSharedPreferences(name,Context.MODE_PRIVATE) }.getOrNull()
+        val device = runCatching { context.createDeviceProtectedStorageContext().getSharedPreferences(name,Context.MODE_PRIVATE) }.getOrNull()
+        if (!DesktopTakeover.unlocked(context) || normal == null) return device ?: normal
+        if (device != null && device.all.isNotEmpty()) synchronized(prefsMigrationLock) {
+            val entries = device.all
+            if (entries.isNotEmpty()) {
+                val edit = normal.edit()
+                if (name == "live-resume") {
+                    val time = device.getLong("time",0)
+                    if (time > normal.getLong("time",0)) edit.putLong("time",time).putString("channel",device.getString("channel",""))
+                } else {
+                    entries.forEach { (key,value) -> if (value is String && !normal.contains(key)) edit.putString(key,value) }
+                }
+                if (edit.commit()) device.edit().clear().apply()
+            }
+        }
+        return normal
+    }
     private val sources=mutableListOf<Source>()
     private val favorites=mutableSetOf<String>()
     private var active="local"
@@ -92,8 +115,8 @@ class LiveRepository(private val context:Context) {
                 remaining -= channels.size
             }
         } catch (_: Exception) {}
-        val playedAt = playback.getLong("time", 0)
-        val playedId = playback.getString("channel", "").orEmpty()
+        val playedAt = playback?.getLong("time", 0) ?: 0
+        val playedId = playback?.getString("channel", "").orEmpty()
         val playedSource = loadedSources.firstOrNull { source -> source.channels.any { it.id == playedId } }
         if (playedAt > loadedLastPlayedAt && playedSource != null) {
             loadedLastPlayedAt = playedAt
@@ -242,7 +265,10 @@ class LiveRepository(private val context:Context) {
             lastChannel = id
             lastPlayedAt = maxOf(System.currentTimeMillis(), lastPlayedAt + 1)
             active = source.url
-            playback.edit().putString("channel", id).putLong("time", lastPlayedAt).apply()
+            val playedAt=lastPlayedAt
+            AppThreads.onPersist{
+                playback?.edit()?.putString("channel",id)?.putLong("time",playedAt)?.apply()
+            }
         }
     }
 
@@ -478,10 +504,10 @@ class LiveRepository(private val context:Context) {
             }finally{connection.disconnect()}
         }
         check(downloaded){"订阅读取失败"}
-        val digests=context.getSharedPreferences("live-subscriptions",Context.MODE_PRIVATE)
+        val digests=openPrefs("live-subscriptions")
         val digest=download.inputStream().use{PlaylistParser.digest(it)}+"\n"+next
         val refreshed=synchronized(storeWriteLock){
-            digests.getString(original,null)==digest && synchronized(this){
+            digests?.getString(original,null)==digest && synchronized(this){
                 val index=sources.indexOfFirst{it.url==original && it.channels.isNotEmpty()}
                 if(index>=0){sources[index]=sources[index].copy(updated=System.currentTimeMillis());saveAsync()}
                 index>=0
@@ -493,7 +519,7 @@ class LiveRepository(private val context:Context) {
         synchronized(storeWriteLock){
             val name=synchronized(this){sources.firstOrNull{it.url==original}?.name}?:URL(original).host
             replace(Source(original,name,channels,System.currentTimeMillis()))
-            digests.edit().putString(original,digest).apply()
+            openPrefs("live-subscriptions")?.edit()?.putString(original,digest)?.apply()
         }
         }finally{download.delete()}
     }

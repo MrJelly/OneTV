@@ -21,10 +21,12 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         val high: Double? = null, val low: Double? = null, val dayEnd: Long = 0L,
         val city: String = ""
     )
+    data class CityChoice(val name: String, val detail: String, val lat: Double, val lon: Double)
 
     private val prefs = activity.getSharedPreferences("home_weather", 0)
     private var reading = loadCachedWeather()
     private var busy = false
+    @Volatile private var selectionGeneration = 0L
     private var nextAttempt = 0L
 
     private fun loadCachedWeather(): Reading? {
@@ -36,7 +38,23 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             if (wasManual) edit.remove("cache").remove("fetched").remove("auto_at")
             edit.apply()
         }
+        val manual = manualPlace()
+        if (manual != null && cache?.optString("city") != manual.city) return null
         return if (wasManual || cache == null) null else runCatching { parse(cache) }.getOrNull()
+    }
+
+    private fun manualPlace(): Coordinates? {
+        val name = prefs.getString("manual_city", null)?.takeIf { it.isNotBlank() } ?: return null
+        val lat = prefs.getString("manual_lat", null)?.toDoubleOrNull() ?: return null
+        val lon = prefs.getString("manual_lon", null)?.toDoubleOrNull() ?: return null
+        return coordinates(lat, lon, name)
+    }
+
+    fun reload() {
+        selectionGeneration++
+        reading = loadCachedWeather()
+        nextAttempt = 0
+        update()
     }
 
     fun update() {
@@ -45,6 +63,37 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         val now = System.currentTimeMillis()
         val elapsed = SystemClock.elapsedRealtime()
         if (elapsed < nextAttempt) return
+        val manual = manualPlace()
+        val generation = selectionGeneration
+        if (manual != null) {
+            if (current()?.high != null && fresh(prefs.getLong("fetched", 0), now, REFRESH)) return
+            nextAttempt = elapsed + REFRESH
+            busy = true
+            AppThreads.onIo(onRejected = { busy = false; nextAttempt = 0 }) {
+                val result = runCatching { fetchForecast(manual) }
+                activity.runOnUiThread {
+                    busy = false
+                    if (!alive()) return@runOnUiThread
+                    if (generation != selectionGeneration) { update(); return@runOnUiThread }
+                    val error = result.exceptionOrNull()
+                    if (error != null) {
+                        nextAttempt = SystemClock.elapsedRealtime() + RETRY
+                        val failed = generateSequence(error) { it.cause }.last()
+                        CrashReporter.signal(activity, CrashReporter.Signal.WEATHER_FETCH_ERROR,
+                            detail = "stage=forecast exception=${failed.javaClass.simpleName}")
+                        return@runOnUiThread
+                    }
+                    val pair = result.getOrNull() ?: return@runOnUiThread
+                    reading = pair.first
+                    prefs.edit().putString("cache", pair.second.toString())
+                        .putLong("fetched", System.currentTimeMillis()).apply()
+                    nextAttempt = SystemClock.elapsedRealtime() +
+                        (pair.first.dayEnd - System.currentTimeMillis()).coerceIn(0L, REFRESH)
+                    changed(current())
+                }
+            }
+            return
+        }
         val fetched = prefs.getLong("fetched", 0)
         val city = prefs.getString("auto_city", null)
         val localize = !prefs.getBoolean("auto_city_localized", false)
@@ -56,10 +105,11 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         nextAttempt = elapsed + REFRESH
         busy = true
         AppThreads.onIo(onRejected = { busy = false; nextAttempt = 0 }) {
-            val result = runCatching { fetch(locate, autoLat, autoLon, city.orEmpty(), localize) }
+            val result = runCatching { fetch(locate, autoLat, autoLon, city.orEmpty(), localize, generation) }
             activity.runOnUiThread {
                 busy = false
                 if (!alive()) return@runOnUiThread
+                if (generation != selectionGeneration) { update(); return@runOnUiThread }
                 val error = result.exceptionOrNull()
                 if (error != null) {
                     nextAttempt = SystemClock.elapsedRealtime() + RETRY
@@ -86,17 +136,17 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         return if (cached.high != null && now >= cached.dayEnd) cached.copy(high = null, low = null) else cached
     }
 
-    private fun fetch(locate: Boolean, autoLat: Double?, autoLon: Double?, city: String, localize: Boolean): Pair<Reading, JSONObject> {
+    private fun fetch(locate: Boolean, autoLat: Double?, autoLon: Double?, city: String, localize: Boolean, generation: Long): Pair<Reading, JSONObject> {
         val cached = if (autoLat != null && autoLon != null) coordinates(autoLat, autoLon, city) else null
         val detected = if (locate) locate() else null
         val source = detected ?: cached ?: error("IP lookup failed")
         val localizedCity = if (detected != null || localize) cityInChinese(source) else source.city
         val place = source.copy(city = localizedCity ?: source.city)
-        if (detected != null || localize) {
+        if ((detected != null || localize) && generation == selectionGeneration) {
             val edit = prefs.edit().putString("auto_city", place.city).putBoolean("auto_city_localized", localizedCity != null)
             if (detected != null) edit.putString("auto_lat", place.lat.toString())
                 .putString("auto_lon", place.lon.toString()).putLong("auto_at", System.currentTimeMillis())
-            edit.apply()
+            activity.runOnUiThread { if (alive() && generation == selectionGeneration) edit.apply() }
         }
         return fetchForecast(place)
     }
@@ -182,18 +232,27 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         return result to cache
     }
 
-    private fun locate(): Coordinates? = runCatching {
-        val ip = get("https://free.freeipapi.com/api/v1/json")
+    private fun locate(): Coordinates? {
+        val first = runCatching { get("https://free.freeipapi.com/api/v1/json") }.getOrNull()
+        val initial = first?.let { runCatching { freeIpCoordinates(it) }.getOrNull() }
+        if (initial != null && validIpv4(first?.optString("ipAddress").orEmpty())) return initial
+        val ipv4 = lookupIpv4() ?: run { Thread.sleep(1500); lookupIpv4() }
+        return ipv4?.let { address ->
+            runCatching { freeIpCoordinates(get("https://free.freeipapi.com/api/v1/json/$address")) }.getOrNull()
+        } ?: initial
+    }
+
+    private fun freeIpCoordinates(ip: JSONObject) =
         coordinates(ip.getDouble("latitude"), ip.getDouble("longitude"), ip.optString("cityName"))
-    }.getOrNull() ?: runCatching {
-        val ip = get("https://ipwho.is/")
-        if (!ip.optBoolean("success", true)) error("ipwho failed")
-        coordinates(ip.getDouble("latitude"), ip.getDouble("longitude"), ip.optString("city"))
-    }.getOrNull() ?: runCatching {
-        val ip = get("https://ipinfo.io/json")
-        val loc = ip.getString("loc").split(',')
-        coordinates(loc[0].toDouble(), loc[1].toDouble(), ip.optString("city"))
+
+    private fun lookupIpv4(): String? = runCatching {
+        getOnce(activity, "https://ipv4.icanhazip.com").trim().takeIf(::validIpv4)
     }.getOrNull()
+
+    private fun validIpv4(value: String): Boolean {
+        val parts = value.split('.')
+        return parts.size == 4 && parts.all { it.length in 1..3 && it.all { c -> c in '0'..'9' } && (it.toIntOrNull() ?: -1) in 0..255 }
+    }
 
     private fun coordinates(lat: Double, lon: Double, city: String) =
         Coordinates(lat, lon, city.trim().take(36)).takeIf { lat in -90.0..90.0 && lon in -180.0..180.0 }
@@ -239,6 +298,177 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
     private data class Coordinates(val lat: Double, val lon: Double, val city: String)
 
     companion object {
+        fun manualLabel(context: android.content.Context): String =
+            context.getSharedPreferences("home_weather", 0).getString("manual_city", null)
+                ?.takeIf { it.isNotBlank() } ?: "自动"
+
+        fun setManual(context: android.content.Context, choice: CityChoice?) {
+            val edit = context.getSharedPreferences("home_weather", 0).edit()
+                .remove("cache").remove("fetched")
+            if (choice == null) edit.remove("manual_city").remove("manual_lat").remove("manual_lon").remove("auto_at")
+            else edit.putString("manual_city", choice.name)
+                .putString("manual_lat", choice.lat.toString())
+                .putString("manual_lon", choice.lon.toString())
+            edit.apply()
+        }
+
+        private data class ScoredCity(
+            val choice: CityChoice,
+            val tier: Int,
+            val population: Long,
+        ) {
+            val isMajor: Boolean get() = tier >= 3 || population >= 50_000L
+        }
+
+        private fun adminTier(featureCode: String): Int = when (featureCode) {
+            "PPLC" -> 6
+            "PPLA" -> 5
+            "PPLA2" -> 4
+            "PPLA3" -> 3
+            "PPLA4" -> 2
+            "PPL", "PPLL", "PPLS" -> 1
+            else -> 0
+        }
+
+        fun searchCities(context: android.content.Context, query: String): List<CityChoice> {
+            val raw = query.trim()
+            if (raw.isEmpty()) return emptyList()
+            val local = runCatching {
+                context.assets.open("weather-cities.dat").use { searchLocalCities(it, raw) }
+            }.getOrDefault(emptyList())
+            if (local.isNotEmpty()) return local
+            return queryOpenMeteoCities(context, raw)
+                .sortedWith(compareByDescending<ScoredCity> { it.isMajor }.thenByDescending { it.tier }.thenByDescending { it.population })
+                .distinctBy { Math.round(it.choice.lat * 50.0) to Math.round(it.choice.lon * 50.0) }
+                .take(10)
+                .map { it.choice }
+        }
+
+        private fun stripCnSuffix(name: String): String {
+            for (suffix in listOf("特别行政区", "维吾尔自治区", "壮族自治区", "回族自治区", "自治区", "自治县", "自治州", "地区", "省", "市", "区", "县", "旗")) {
+                if (name.endsWith(suffix) && name.length - suffix.length >= 2) {
+                    return name.dropLast(suffix.length)
+                }
+            }
+            return name
+        }
+
+        internal fun searchLocalCities(data: ByteArray, query: String) = searchLocalCities(data.inputStream(), query)
+
+        private fun searchLocalCities(data: java.io.InputStream, query: String): List<CityChoice> = runCatching {
+            val q = query.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), "")
+            if (q.isEmpty()) return emptyList()
+            val hasCjk = q.any { it in '\u3400'..'\u9fff' }
+            val isAscii = !hasCjk && q.all { it in 'a'..'z' }
+            if (!hasCjk && !isAscii) return emptyList()
+
+            java.io.DataInputStream(java.io.BufferedInputStream(java.util.zip.GZIPInputStream(data))).use { input ->
+            val count = input.readUnsignedShort()
+            val parents = IntArray(count) { input.readShort().toInt() }
+            val deeps = IntArray(count) { input.readUnsignedByte() }
+            val lats = DoubleArray(count) { input.readShort() / 100.0 }
+            val lons = DoubleArray(count) { input.readShort() / 100.0 }
+            val blocks = input.readBytes().toString(Charsets.UTF_8).split('\u0000')
+            if (blocks.size != 3) return emptyList()
+            val shortNames = blocks[0].split('\n')
+            val suffixes = blocks[1].split('\n')
+            val pinyins = blocks[2].split('\n')
+            if (shortNames.size != count || suffixes.size != count || pinyins.size != count) return emptyList()
+
+            fun fullNameOf(index: Int): String {
+                val suf = suffixes[index]
+                return if (suf.startsWith("=")) suf.substring(1) else shortNames[index] + suf
+            }
+
+            val qStripped = if (hasCjk) stripCnSuffix(q) else q
+            data class Match(val index: Int, val score: Int, val levelRank: Int)
+            val matches = ArrayList<Match>()
+
+            for (i in 0 until count) {
+                val shortName = shortNames[i]
+                val fullName = fullNameOf(i)
+                val score = if (hasCjk) {
+                    val p1 = parents[i]
+                    val p0 = if (p1 in 0 until count) parents[p1] else -1
+                    val a0Full = if (p0 in 0 until count) fullNameOf(p0) else if (p1 in 0 until count) fullNameOf(p1) else ""
+                    val a0Short = if (p0 in 0 until count) shortNames[p0] else if (p1 in 0 until count) shortNames[p1] else ""
+                    val a1Full = if (p0 in 0 until count && p1 in 0 until count) fullNameOf(p1) else ""
+                    val a1Short = if (p0 in 0 until count && p1 in 0 until count) shortNames[p1] else ""
+                    when {
+                        fullName == q -> 100
+                        q == a0Full + a1Full + fullName || q == a0Short + a1Short + shortName ||
+                            (a0Full.isNotEmpty() && (q == a0Full + fullName || q == a0Short + shortName || q == a0Short + fullName || q == a0Full + shortName)) ||
+                            (a1Full.isNotEmpty() && (q == a1Full + fullName || q == a1Short + shortName || q == a1Short + fullName || q == a1Full + shortName)) -> 98
+                        shortName == q -> 95
+                        qStripped != q && (shortName == qStripped || fullName == qStripped) -> 90
+                        q.length >= 2 && (fullName.startsWith(q) || shortName.startsWith(q)) -> 75
+                        q.length >= 3 && ((a0Full + a1Full + fullName).contains(q) || (a0Short + a1Short + shortName).contains(q) || (a0Short + fullName).contains(q)) -> 70
+                        else -> 0
+                    }
+                } else if (q.length >= 2) {
+                    val syls = pinyins[i].split(' ')
+                    val pyShort = syls.joinToString("")
+                    val sufPy = when (suffixes[i]) {
+                        "市" -> "shi"; "县" -> "xian"; "区" -> "qu"; "省" -> "sheng"; "旗" -> "qi"; else -> ""
+                    }
+                    val pyFull = if (sufPy.isNotEmpty()) pyShort + sufPy else pyShort
+                    val pyInit = buildString(syls.size) { for (s in syls) if (s.isNotEmpty()) append(s[0]) }
+                    when {
+                        sufPy.isNotEmpty() && pyFull == q -> 96
+                        pyShort == q -> 95
+                        pyInit.length >= 2 && pyInit == q -> 80
+                        q.length >= 3 && (pyShort.startsWith(q) || pyFull.startsWith(q)) -> 65
+                        else -> 0
+                    }
+                } else 0
+
+                if (score > 0) {
+                    val levelRank = when (deeps[i]) { 1 -> 3; 2 -> 2; else -> 1 }
+                    matches.add(Match(i, score, levelRank))
+                }
+            }
+
+            matches.sortWith(compareByDescending<Match> { it.score }.thenByDescending { it.levelRank }.thenBy { it.index })
+            matches.take(10).map { m ->
+                val i = m.index
+                val fullName = fullNameOf(i)
+                val p1 = parents[i]
+                val p0 = if (p1 in 0 until count) parents[p1] else -1
+                val detail = buildList {
+                    if (p0 in 0 until count) add(fullNameOf(p0))
+                    if (p1 in 0 until count) add(fullNameOf(p1))
+                    add("中国")
+                }.filter { it.isNotBlank() && it != fullName }.distinct().joinToString(" · ")
+                CityChoice(fullName, detail, lats[i], lons[i])
+            }
+            }
+        }.getOrDefault(emptyList())
+
+        private fun queryOpenMeteoCities(
+            context: android.content.Context,
+            term: String,
+        ): List<ScoredCity> {
+            val encoded = URLEncoder.encode(term, "UTF-8")
+            val results = JSONObject(getOnce(context,
+                "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=15&language=zh"))
+                .optJSONArray("results") ?: return emptyList()
+            val choices = mutableListOf<ScoredCity>()
+            for (i in 0 until results.length()) {
+                val item = results.getJSONObject(i)
+                val lat = item.optDouble("latitude", Double.NaN)
+                val lon = item.optDouble("longitude", Double.NaN)
+                if (lat !in -90.0..90.0 || lon !in -180.0..180.0) continue
+                val displayName = item.optString("name").trim()
+                if (displayName.isEmpty()) continue
+                val detail = listOf(item.optString("admin1"), item.optString("admin2"), item.optString("country"))
+                    .filter { it.isNotBlank() && it != displayName }.distinct().joinToString(" · ")
+                val tier = adminTier(item.optString("feature_code"))
+                val pop = item.optLong("population", 0L)
+                choices.add(ScoredCity(CityChoice(displayName, detail, lat, lon), tier, pop))
+            }
+            return choices
+        }
+
         private fun getOnce(context: android.content.Context, url: String): String {
             LegacyTls.install(context.applicationContext)
             val request = URL(url).openConnection() as HttpURLConnection

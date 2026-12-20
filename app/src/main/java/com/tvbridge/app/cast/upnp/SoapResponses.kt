@@ -78,6 +78,7 @@ object SoapResponses {
         durationMs: Long,
         currentUri: String?,
         currentUriMetaData: String? = null,
+        next: com.tvbridge.app.cast.CastSession.QueuedMedia? = null,
     ): String = envelope(
         """
         <u:GetMediaInfoResponse xmlns:u="${UpnpService.AVT.serviceType}">
@@ -85,8 +86,8 @@ object SoapResponses {
           <MediaDuration>${UpnpTime.renderMsToHms(durationMs)}</MediaDuration>
           <CurrentURI>${XmlUtil.escape(currentUri)}</CurrentURI>
           <CurrentURIMetaData>${XmlUtil.escape(currentUriMetaData)}</CurrentURIMetaData>
-          <NextURI></NextURI>
-          <NextURIMetaData></NextURIMetaData>
+          <NextURI>${XmlUtil.escape(next?.uri)}</NextURI>
+          <NextURIMetaData>${XmlUtil.escape(next?.metadata)}</NextURIMetaData>
           <PlayMedium>NETWORK</PlayMedium>
           <RecordMedium>NOT_IMPLEMENTED</RecordMedium>
           <WriteStatus>NOT_IMPLEMENTED</WriteStatus>
