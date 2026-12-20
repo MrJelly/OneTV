@@ -1,4 +1,4 @@
-package io.github.airplayreceiver.android
+package com.tvbridge.app.cast.airplay.receiver
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -6,14 +6,20 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Looper
 import android.view.Surface
-import io.github.airplayreceiver.protocol.ReceiverLog
-import io.github.airplayreceiver.protocol.SequenceParameterSetRewriter
+import com.tvbridge.app.cast.airplay.protocol.ReceiverLog
+import com.tvbridge.app.cast.airplay.protocol.SequenceParameterSetRewriter
 import java.nio.ByteBuffer
 import java.util.ArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
+
+internal fun visibleExtent(size: Int?, start: Int?, end: Int?): Int? {
+    if (size == null || size !in 1..8192) return null
+    if (start == null || end == null || start < 0 || end < start || end >= size) return size
+    return end - start + 1
+}
 
 internal class VideoRenderer {
 
@@ -43,6 +49,7 @@ internal class VideoRenderer {
     private var sizeListener: SizeListener? = null
     @Volatile
     private var videoWidth = 0
+    private var pendingSize: Pair<Int, Int>? = null
     @Volatile
     private var videoHeight = 0
     @Volatile
@@ -122,11 +129,13 @@ internal class VideoRenderer {
         }
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun onParameters(sps: ByteArray, pps: ByteArray, width: Int, height: Int) {
-        videoWidth = width
-        videoHeight = height
-        sizeListener?.onVideoSize(width, height)
-        queue.offer(Parameters(sps, pps, width, height))
+        val size = runCatching {
+            androidx.media3.container.NalUnitUtil.parseSpsNalUnit(sps, 0, sps.size)
+        }.getOrNull()
+        val valid = size != null && size.width in 1..8192 && size.height in 1..8192
+        queue.offer(Parameters(sps, pps, if (valid) size!!.width else width, if (valid) size!!.height else height))
     }
 
     fun onFrame(data: ByteArray, timestampNanoseconds: Long, keyFrame: Boolean) {
@@ -169,6 +178,9 @@ internal class VideoRenderer {
                     } else if (item === RESET) {
                         releaseCodec()
                         parameters = null
+                        pendingSize = null
+                        videoWidth = 0
+                        videoHeight = 0
                         clearCache()
                         awaitingKeyFrame = false
                     }
@@ -194,7 +206,8 @@ internal class VideoRenderer {
 
     private fun handleParameters(next: Parameters) {
         val current = parameters
-        val changed = current == null || !current.sps.contentEquals(next.sps) || !current.pps.contentEquals(next.pps)
+        val changed = current == null || current.width != next.width || current.height != next.height ||
+            !current.sps.contentEquals(next.sps) || !current.pps.contentEquals(next.pps)
         parameters = next
         if (changed) {
             clearCache()
@@ -256,6 +269,7 @@ internal class VideoRenderer {
         }
         val width = if (current.width > 0) current.width else 1920
         val height = if (current.height > 0) current.height else 1080
+        pendingSize = width to height
         try {
             val format = MediaFormat.createVideoFormat(MIME_TYPE, width, height)
             val sps = SequenceParameterSetRewriter.rewrite(current.sps)
@@ -276,6 +290,7 @@ internal class VideoRenderer {
                 format.setInteger(MediaFormat.KEY_PRIORITY, 0)
             }
             decoder.configure(format, activeSurface, null, 0)
+            decoder.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
             decoder.start()
             lastPresentation = 0
         } catch (error: Exception) {
@@ -285,6 +300,7 @@ internal class VideoRenderer {
     }
 
     private fun releaseCodec() {
+        pendingSize = null
         val activeCodec = codec
         if (activeCodec != null) {
             try {
@@ -345,6 +361,13 @@ internal class VideoRenderer {
         }
     }
 
+    private fun publishSize(width: Int, height: Int) {
+        if (width !in 1..8192 || height !in 1..8192 || (width == videoWidth && height == videoHeight)) return
+        videoWidth = width
+        videoHeight = height
+        sizeListener?.onVideoSize(width, height)
+    }
+
     private fun drainOutput(timeoutMicroseconds: Long) {
         while (true) {
             val activeCodec = codec ?: break
@@ -356,8 +379,22 @@ internal class VideoRenderer {
             }
             if (index >= 0) {
                 activeCodec.releaseOutputBuffer(index, true)
+                if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                    pendingSize?.let {
+                        pendingSize = null
+                        publishSize(it.first, it.second)
+                    }
+                }
                 framesDecoded++
             } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                runCatching {
+                    activeCodec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+                }
+                val format = runCatching { activeCodec.outputFormat }.getOrNull() ?: continue
+                fun value(key: String) = runCatching { format.getInteger(key) }.getOrNull()
+                val width = visibleExtent(value("width"), value("crop-left"), value("crop-right"))
+                val height = visibleExtent(value("height"), value("crop-top"), value("crop-bottom"))
+                if (width != null && height != null) pendingSize = width to height
             } else if (index == MediaCodec.INFO_TRY_AGAIN_LATER) {
                 return
             }

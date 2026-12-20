@@ -143,6 +143,10 @@ object CastReceiver {
         boundPort = http.boundPort
         val identity = SsdpIdentity(uuid, "", serverToken())
         val ssdp = SsdpAgent(identity, locationProvider = { LanEndpointPolicy.locationUrl(Net.lanIpv4(), boundPort) })
+        ssdp.onHandoff = castSession::acceptHandoff
+        castSession.addListener { state ->
+            if (state == TransportState.PLAYING) castSession.claimHandoff()?.let(ssdp::announceHandoff)
+        }
         acquireLock(app)
         agent = ssdp
         ssdp.start()

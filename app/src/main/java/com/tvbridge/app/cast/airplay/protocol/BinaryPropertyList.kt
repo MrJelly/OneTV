@@ -1,4 +1,4 @@
-package io.github.airplayreceiver.protocol
+package com.tvbridge.app.cast.airplay.protocol
 
 import java.io.ByteArrayOutputStream
 import java.nio.charset.Charset

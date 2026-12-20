@@ -1,4 +1,4 @@
-package io.github.airplayreceiver.protocol.fairplay
+package com.tvbridge.app.cast.airplay.protocol.fairplay
 
 class FairPlay {
 

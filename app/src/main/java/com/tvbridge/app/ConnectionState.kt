@@ -59,7 +59,7 @@ object ConnectionState {
                     manager.activeNetwork?.let(manager::getLinkProperties)
                 }.getOrNull()
             } else null
-            val preferred = linkProps?.interfaceName
+            val preferred = if (Build.VERSION.SDK_INT >= 23) linkProps?.interfaceName else null
             val interfaces = runCatching {
                 NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
                     .filter { it.isUp && !it.isLoopback }
@@ -70,10 +70,11 @@ object ConnectionState {
                 .filter { it.isSiteLocalAddress }.map { "http://${it.hostAddress}:$port" }
             if (lan.isNotEmpty()) return lan
 
-            val fromLink = linkProps?.linkAddresses.orEmpty()
-                .map { it.address }.filterIsInstance<Inet4Address>()
-                .filter { it.isSiteLocalAddress }.map { "http://${it.hostAddress}:$port" }
-            if (fromLink.isNotEmpty()) return fromLink
+            if (Build.VERSION.SDK_INT >= 23 && linkProps != null) {
+                val fromLink = linkProps.linkAddresses.map { it.address }.filterIsInstance<Inet4Address>()
+                    .filter { it.isSiteLocalAddress }.map { "http://${it.hostAddress}:$port" }
+                if (fromLink.isNotEmpty()) return fromLink
+            }
 
             val p2p = interfaces.filter { it.isPointToPoint }
                 .flatMap { it.inetAddresses.toList() }.filterIsInstance<Inet4Address>()

@@ -1,4 +1,4 @@
-package io.github.airplayreceiver.protocol
+package com.tvbridge.app.cast.airplay.protocol
 
 import java.io.BufferedInputStream
 import java.io.DataInputStream
@@ -14,6 +14,7 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
     private val decryptor: MediaKeys.MirrorDecryptor,
     private val listener: ReceiverListener,
     private val peer: InetAddress,
+    private val onEnded: (MirrorStreamReceiver) -> Unit,
 ) {
 
     private val serverSocket: ServerSocket = ServerSocket().apply {
@@ -46,6 +47,7 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
                 }
             } finally {
                 closeQuietly()
+                if (running) onEnded(this@MirrorStreamReceiver)
             }
         }, "MirrorStreamReceiver").apply {
             priority = Thread.MAX_PRIORITY - 1
@@ -98,6 +100,7 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
         socket.receiveBufferSize = 1024 * 1024
         val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 256 * 1024))
         val header = ByteArray(HEADER_SIZE)
+        var stopping = false
 
         while (running) {
             try {
@@ -119,10 +122,21 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
 
             when (payloadType) {
                 0x00 -> {
+                    if (stopping) {
+                        stopping = false
+                        socket.soTimeout = 0
+                    }
                     decryptor.decrypt(payload, 0, payloadSize)
                     handleVideo(payload, readLongLittleEndian(header, 8))
                 }
-                0x01 -> handleParameterSets(header, payload, payloadOption)
+                0x01 -> {
+                    val stop = payloadOption == 0x56 || payloadOption == 0x5E
+                    if (stop != stopping) {
+                        stopping = stop
+                        socket.soTimeout = if (stop) 3000 else 0
+                    }
+                    if (!stop) handleParameterSets(header, payload, payloadOption)
+                }
             }
         }
     }
@@ -180,6 +194,7 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
         val height = Float.fromBits(readIntLittleEndian(header, 60)).toInt()
         val sourceWidth = Float.fromBits(readIntLittleEndian(header, 40)).toInt()
         val sourceHeight = Float.fromBits(readIntLittleEndian(header, 44)).toInt()
+        ReceiverLog.i(TAG, "Video parameters option=$payloadOption size=${width}x$height source=${sourceWidth}x$sourceHeight")
         listener.onVideoParameters(sps, pps, width, height)
     }
 

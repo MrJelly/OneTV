@@ -1,4 +1,4 @@
-package io.github.airplayreceiver.protocol
+package com.tvbridge.app.cast.airplay.protocol
 
 class AlacDecoder(
     private val frameLength: Int,

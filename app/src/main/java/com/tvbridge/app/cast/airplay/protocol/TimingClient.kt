@@ -1,4 +1,4 @@
-package io.github.airplayreceiver.protocol
+package com.tvbridge.app.cast.airplay.protocol
 
 import java.io.IOException
 import java.net.DatagramPacket

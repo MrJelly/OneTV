@@ -20,6 +20,18 @@ class SsdpAgent(
     ),
 ) {
     @Volatile private var running = false
+    internal var onHandoff: ((String) -> Unit)? = null
+
+    internal fun announceHandoff(key: String) {
+        if (!running) return
+        runCatching {
+            scheduler.execute {
+                if (!running) return@execute
+                val message = responder.handoff(key) ?: return@execute
+                multicast(listOf(message, message), InetAddress.getByAddress(GROUP_BYTES))
+            }
+        }
+    }
     @Volatile private var socket: MulticastSocket? = null
     @Volatile private var joinedIp: String? = null
     @Volatile private var retryDelayMs = INITIAL_RETRY_DELAY_MS
@@ -73,6 +85,15 @@ class SsdpAgent(
                     sock.receive(packet)
                     if (packet.address.isLoopbackAddress) continue
                     val copy = packet.data.copyOf(packet.length)
+                    if (copy.firstOrNull() == 'N'.code.toByte() && packet.port == PORT && joinedIp != null &&
+                        packet.address.hostAddress != joinedIp) {
+                        val text = String(copy, Charsets.US_ASCII)
+                        if (text.startsWith(HANDOFF_PREFIX)) {
+                            val key = text.substringAfter(HANDOFF_PREFIX).substringBefore("\r\n")
+                            if (key.length == 36) onHandoff?.invoke(key)
+                            continue
+                        }
+                    }
                     when (val msg = SsdpMessageParser.parse(copy, packet.address, packet.port)) {
                         is SsdpInbound.MSearch -> scheduleResponses(msg)
                         is SsdpInbound.Ignored -> Unit
@@ -233,6 +254,7 @@ class SsdpAgent(
 
     companion object {
         private const val TAG = "OneSsdp"
+        private const val HANDOFF_PREFIX = "NOTIFY * HTTP/1.1\r\nX-One-Handoff: "
         const val GROUP = "239.255.255.250"
         private val GROUP_BYTES = byteArrayOf(239.toByte(), 255.toByte(), 255.toByte(), 250.toByte())
         const val PORT = 1900

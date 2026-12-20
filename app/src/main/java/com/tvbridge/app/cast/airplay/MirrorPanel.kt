@@ -12,7 +12,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.tvbridge.app.NativeUi
 import com.tvbridge.app.PlaybackChrome
-import io.github.airplayreceiver.android.MirrorReceiver
+import com.tvbridge.app.cast.airplay.receiver.MirrorReceiver
 import kotlin.math.roundToInt
 
 internal class MirrorPanel(
@@ -21,6 +21,9 @@ internal class MirrorPanel(
     private val exit: () -> Unit,
 ) : FrameLayout(context), SurfaceHolder.Callback {
     private val video = SurfaceView(context)
+    private val cover = View(context).apply { setBackgroundColor(Color.BLACK) }
+    private val reveal = Runnable { cover.visibility = View.GONE }
+    private val revealDeadline = Runnable { reveal.run() }
     private val title = TextView(context).apply {
         text = "iPhone 屏幕镜像"
         setTextColor(Color.WHITE)
@@ -34,8 +37,8 @@ internal class MirrorPanel(
         addView(PlaybackChrome.button(context, "退出镜像", exit), LinearLayout.LayoutParams(-2, dp(40)))
     }
     private val hideControls = Runnable { hideBar() }
-    private var videoWidth = 0
-    private var videoHeight = 0
+    private val aspect = MirrorAspect()
+    private val resize = Runnable { aspect.commit(); fitVideo() }
 
     init {
         setBackgroundColor(Color.BLACK)
@@ -43,6 +46,7 @@ internal class MirrorPanel(
         isFocusableInTouchMode = true
         video.holder.addCallback(this)
         addView(video, LayoutParams(-1, -1, Gravity.CENTER))
+        addView(cover, LayoutParams(-1, -1))
         addView(controls, LayoutParams(-1, -2, Gravity.TOP))
         controls.visibility = View.GONE
         setOnClickListener { showBar() }
@@ -50,9 +54,13 @@ internal class MirrorPanel(
     }
 
     fun videoSize(width: Int, height: Int) {
-        videoWidth = width
-        videoHeight = height
-        fitVideo()
+        if (!aspect.offer(width, height)) return
+        removeCallbacks(resize)
+        if (cover.visibility == View.VISIBLE) {
+            removeCallbacks(reveal)
+            resize.run()
+            postDelayed(reveal, aspect.startupDelayMs())
+        } else if (aspect.pending != null) postDelayed(resize, 160)
     }
 
     fun handleKey(code: Int): Boolean = when (code) {
@@ -85,24 +93,59 @@ internal class MirrorPanel(
         requestFocus()
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) { receiver.attach(holder.surface) }
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        receiver.attach(holder.surface)
+        if (cover.visibility == View.VISIBLE) {
+            removeCallbacks(revealDeadline)
+            postDelayed(revealDeadline, 1500L)
+        }
+    }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-    override fun surfaceDestroyed(holder: SurfaceHolder) { receiver.attach(null) }
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        receiver.attach(null)
+    }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(revealDeadline)
+        removeCallbacks(reveal)
+        removeCallbacks(resize)
         removeCallbacks(hideControls)
         receiver.attach(null)
         super.onDetachedFromWindow()
     }
 
     private fun fitVideo() {
-        if (videoWidth <= 0 || videoHeight <= 0 || width == 0 || height == 0) return
-        val scale = minOf(width.toFloat() / videoWidth, height.toFloat() / videoHeight)
-        val fittedWidth = (videoWidth * scale).roundToInt()
-        val fittedHeight = (videoHeight * scale).roundToInt()
+        val ratio = aspect.current
+        if (ratio <= 0 || width == 0 || height == 0) return
+        val fittedWidth = minOf(width, (height * ratio).roundToInt())
+        val fittedHeight = minOf(height, (width / ratio).roundToInt())
         if (video.layoutParams.width == fittedWidth && video.layoutParams.height == fittedHeight) return
         video.layoutParams = LayoutParams(fittedWidth, fittedHeight, Gravity.CENTER)
     }
 
     private fun dp(value: Int) = (value * 2 * NativeUi.scale(context)).roundToInt()
+}
+
+internal class MirrorAspect {
+    fun startupDelayMs(): Long = if (current < 1.0) 500L else 48L
+
+    var current = 0.0
+        private set
+    var pending: Double? = null
+        private set
+
+    fun offer(width: Int, height: Int): Boolean {
+        if (width <= 0 || height <= 0) return false
+        val ratio = width.toDouble() / height
+        fun close(other: Double) = kotlin.math.abs(ratio - other) <= other * 0.01
+        val next = ratio.takeUnless { close(current) }
+        if (next == pending || (next != null && pending?.let(::close) == true)) return false
+        pending = next
+        return true
+    }
+
+    fun commit() {
+        current = pending ?: return
+        pending = null
+    }
 }

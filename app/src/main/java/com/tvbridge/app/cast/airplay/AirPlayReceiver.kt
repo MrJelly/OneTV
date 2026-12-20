@@ -7,7 +7,7 @@ import com.tvbridge.app.Hub
 import com.tvbridge.app.MainActivity
 import com.tvbridge.app.cast.CastPrefs
 import com.tvbridge.app.cast.CastReceiver
-import io.github.airplayreceiver.android.MirrorReceiver
+import com.tvbridge.app.cast.airplay.receiver.MirrorReceiver
 
 internal object AirPlayReceiver {
     private const val NOTIFICATION_ID = 3

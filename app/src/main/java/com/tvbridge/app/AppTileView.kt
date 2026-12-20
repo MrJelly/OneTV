@@ -109,7 +109,11 @@ class AppTileView(context:Context):View(context) {
             }
             focusAnimator = created
         }
-        animator.interpolator = if (focused) android.view.animation.OvershootInterpolator(1.15f) else android.view.animation.DecelerateInterpolator()
+        if (focused) {
+            animator.interpolator = android.view.animation.OvershootInterpolator(1.15f)
+        } else {
+            animator.interpolator = android.view.animation.DecelerateInterpolator()
+        }
         animator.duration = if (focused) 190L else 140L
         animator.setFloatValues(focusFrac, target)
         animator.start()

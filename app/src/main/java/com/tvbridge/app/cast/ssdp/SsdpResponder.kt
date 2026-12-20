@@ -90,8 +90,13 @@ class SsdpResponder(
         append("\r\n")
     }.toByteArray(Charsets.US_ASCII)
 
-    private fun renderAlive(nt: String, usn: String, location: String): ByteArray = buildString {
+    internal fun handoff(key: String): ByteArray? = activeLocation()?.let {
+        renderAlive(identity.uuid, identity.uuid, it, key)
+    }
+
+    private fun renderAlive(nt: String, usn: String, location: String, handoff: String? = null): ByteArray = buildString {
         append("NOTIFY * HTTP/1.1\r\n")
+        if (handoff != null) append("X-One-Handoff: $handoff\r\n")
         append("HOST: $SSDP_HOST\r\n")
         append("CACHE-CONTROL: max-age=${identity.maxAgeSeconds}\r\n")
         append("LOCATION: $location\r\n")

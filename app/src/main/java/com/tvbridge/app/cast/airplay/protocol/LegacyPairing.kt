@@ -1,4 +1,4 @@
-package io.github.airplayreceiver.protocol
+package com.tvbridge.app.cast.airplay.protocol
 
 import net.i2p.crypto.eddsa.EdDSAEngine
 import net.i2p.crypto.eddsa.EdDSAPrivateKey

@@ -207,8 +207,37 @@ class CastSession(
         next?.let(::notifyListeners)
     }
 
-    fun stop() {
+    private var announcedGeneration = -1L
+
+    private fun handoffKey(): String? {
+        val sender = currentSenderHost ?: return null
+        val uri = runCatching { java.net.URI(currentUri ?: return null) }.getOrNull() ?: return null
+        val path = uri.rawPath.orEmpty()
+        val media = if (path.startsWith("/upgcxcode/") && path.substringAfterLast('/').substringBefore('-').toLongOrNull() != null) {
+            "ugc/" + path.substringAfterLast('/').substringBefore('-')
+        } else uri.toString().substringBefore('#')
+        return java.util.UUID.nameUUIDFromBytes("$sender\n$media".toByteArray(Charsets.UTF_8)).toString()
+    }
+
+    internal fun claimHandoff(): String? = synchronized(lock) {
+        if (state != TransportState.PLAYING || generation == announcedGeneration) return null
+        announcedGeneration = generation
+        handoffKey()
+    }
+
+    internal fun acceptHandoff(key: String) = stopIfMatching(key)
+
+    fun stop() = stopIfMatching(null)
+
+    private fun stopIfMatching(key: String?) {
         val next = synchronized(lock) {
+            if (key != null) {
+                when (state) {
+                    TransportState.PLAYING, TransportState.PAUSED_PLAYBACK, TransportState.TRANSITIONING ->
+                        if (key != handoffKey()) return
+                    else -> return
+                }
+            }
             nextMedia = null
             port.stop()
             resetElapsedLocked()

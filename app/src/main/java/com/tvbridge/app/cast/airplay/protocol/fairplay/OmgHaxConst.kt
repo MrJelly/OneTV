@@ -1,4 +1,4 @@
-package io.github.airplayreceiver.protocol.fairplay
+package com.tvbridge.app.cast.airplay.protocol.fairplay
 
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream

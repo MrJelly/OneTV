@@ -1,4 +1,4 @@
-package io.github.airplayreceiver.android
+package com.tvbridge.app.cast.airplay.receiver
 
 import android.content.Context
 import android.net.wifi.WifiManager
@@ -9,10 +9,10 @@ import android.util.Base64
 import android.util.Log
 import android.view.Surface
 import com.tvbridge.app.cast.Net
-import io.github.airplayreceiver.protocol.AirPlayServer
-import io.github.airplayreceiver.protocol.MulticastDnsResponder
-import io.github.airplayreceiver.protocol.ReceiverConfiguration
-import io.github.airplayreceiver.protocol.ReceiverListener
+import com.tvbridge.app.cast.airplay.protocol.AirPlayServer
+import com.tvbridge.app.cast.airplay.protocol.MulticastDnsResponder
+import com.tvbridge.app.cast.airplay.protocol.ReceiverConfiguration
+import com.tvbridge.app.cast.airplay.protocol.ReceiverListener
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.security.SecureRandom
@@ -93,7 +93,7 @@ internal class MirrorReceiver(
         }
         try {
             val config = ReceiverConfiguration(name, identity("device", 6), identity("seed", 32), 1280, 720, 30, PORT)
-            val listener = MirrorListener()
+            val listener = MirrorListener(config.name)
             activeListener = listener
             val receiver = AirPlayServer(config, listener).also { server = it }
             receiver.start()
@@ -103,13 +103,13 @@ internal class MirrorReceiver(
                 acquire()
             }
             val services = listOf(
-                MulticastDnsResponder.Service(name, "_airplay._tcp.local", PORT, receiver.airPlayTxtRecord()),
+                MulticastDnsResponder.Service(config.name, "_airplay._tcp.local", PORT, receiver.airPlayTxtRecord()),
                 MulticastDnsResponder.Service(config.raopInstanceName(), "_raop._tcp.local", PORT, receiver.raopTxtRecord()),
             )
             MulticastDnsResponder(network.second, network.first, config.hostName(), services)
                 .also { discovery = it }.start()
             endpoint = network
-            status("在 iPhone 控制中心选择「$name」")
+            status("在 iPhone 控制中心选择「${config.name}」")
         } catch (error: Exception) {
             Log.w(TAG, "AirPlay receiver unavailable", error)
             replaceEndpoint(null)
@@ -133,7 +133,7 @@ internal class MirrorReceiver(
 
     private fun findNetwork(): Pair<NetworkInterface, InetAddress>? = Net.lanInterfaceAndAddress()
 
-    private inner class MirrorListener : ReceiverListener {
+    private inner class MirrorListener(private val displayName: String) : ReceiverListener {
         @Volatile var active = true
         private val valid get() = active && !closed
         override fun onClientConnected(clientName: String?, clientModel: String?) = Unit
@@ -150,7 +150,7 @@ internal class MirrorReceiver(
         override fun onMirroringStopped() {
             if (!valid) return
             video.reset()
-            status("在 iPhone 控制中心选择「$name」")
+            status("在 iPhone 控制中心选择「$displayName」")
         }
         override fun onVideoParameters(sps: ByteArray, pps: ByteArray, width: Int, height: Int) {
             if (valid) video.onParameters(sps, pps, width, height)

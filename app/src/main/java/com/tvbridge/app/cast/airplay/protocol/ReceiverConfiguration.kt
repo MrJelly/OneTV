@@ -1,11 +1,11 @@
-package io.github.airplayreceiver.protocol
+package com.tvbridge.app.cast.airplay.protocol
 
 import java.nio.charset.Charset
 import java.util.LinkedHashMap
 import java.util.UUID
 
 class ReceiverConfiguration(
-    val name: String,
+    name: String,
     val deviceIdentifier: ByteArray,
     val identitySeed: ByteArray,
     val displayWidth: Int,
@@ -13,6 +13,13 @@ class ReceiverConfiguration(
     val maximumFramesPerSecond: Int,
     val controlPort: Int,
 ) {
+    val name: String = run {
+        var base = name.trim().ifEmpty { "OneTV" }
+        while (base.toByteArray(Charsets.UTF_8).size > 50) {
+            base = base.substring(0, base.offsetByCodePoints(base.length, -1))
+        }
+        base.trimEnd()
+    }
 
     fun deviceIdentifierText(withSeparators: Boolean): String {
         val builder = StringBuilder()

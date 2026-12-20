@@ -643,6 +643,7 @@ class BrowserActivity : Activity() {
                 }
             }
 
+            @androidx.annotation.RequiresApi(26)
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (view !== webInstance) return true
                 CrashReporter.signal(this@BrowserActivity, CrashReporter.Signal.WEBVIEW_RENDERER_EXIT,

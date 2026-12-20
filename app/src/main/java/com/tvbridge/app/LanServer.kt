@@ -330,7 +330,9 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                     }
                     val now = System.currentTimeMillis()
                     if (downloadTickets.size >= 64) {
-                        downloadTickets.entries.removeIf { it.value.second < now }
+                        for ((key, entry) in downloadTickets) {
+                            if (entry.second < now) downloadTickets.remove(key, entry)
+                        }
                         if (downloadTickets.size >= 64) downloadTickets.clear()
                     }
                     val bytes = ByteArray(16).also { random.nextBytes(it) }

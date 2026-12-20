@@ -1,6 +1,6 @@
-package io.github.airplayreceiver.protocol
+package com.tvbridge.app.cast.airplay.protocol
 
-import io.github.airplayreceiver.protocol.fairplay.FairPlay
+import com.tvbridge.app.cast.airplay.protocol.fairplay.FairPlay
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.IOException
@@ -449,14 +449,24 @@ class AirPlayServer(
                         val connectionIdentifier = longValue(stream["streamConnectionID"])
                         val decryptor = MediaKeys.MirrorDecryptor(key, connectionIdentifier)
                         synchronized(this) {
+                            check(!closed) { "Connection already closed" }
+                            val mirror = MirrorStreamReceiver(decryptor, listener, socket.inetAddress) { ended ->
+                                synchronized(this) {
+                                    if (mirrorReceiver === ended) stopStreams()
+                                }
+                            }
+                            try {
+                                mirror.start()
+                            } catch (error: Throwable) {
+                                mirror.stop()
+                                throw error
+                            }
                             mirrorReceiver?.stop()
-                            val mirror = MirrorStreamReceiver(decryptor, listener, socket.inetAddress)
-                            mirror.start()
                             mirrorReceiver = mirror
                             replyStream["dataPort"] = mirror.localPort().toLong()
                         }
-                        replyStream["type"] = 110L
                         listener.onMirroringStarted()
+                        replyStream["type"] = 110L
                     } else if (type == 96L) {
                         val compressionType = longValue(stream["ct"]).toInt()
                         val samples = longValue(stream["spf"])
@@ -514,7 +524,7 @@ class AirPlayServer(
             val streams = body["streams"]
             var teardownAudio = false
             var teardownVideo = false
-            if (streams is List<*>) {
+            if (streams is List<*> && streams.isNotEmpty()) {
                 for (item in streams) {
                     if (item is Map<*, *>) {
                         val type = longValue(item["type"])

@@ -14,7 +14,7 @@ import java.io.File
 import com.tvbridge.app.cast.CastReceiver
 import com.tvbridge.app.cast.airplay.AirPlayReceiver
 import com.tvbridge.app.cast.airplay.MirrorPanel
-import io.github.airplayreceiver.android.MirrorReceiver
+import com.tvbridge.app.cast.airplay.receiver.MirrorReceiver
 import com.tvbridge.app.cast.TransportState
 
 class MainActivity:Activity() {

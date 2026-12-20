@@ -1,4 +1,4 @@
-package io.github.airplayreceiver.android
+package com.tvbridge.app.cast.airplay.receiver
 
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -7,8 +7,8 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.os.Build
-import io.github.airplayreceiver.protocol.AlacDecoder
-import io.github.airplayreceiver.protocol.ReceiverLog
+import com.tvbridge.app.cast.airplay.protocol.AlacDecoder
+import com.tvbridge.app.cast.airplay.protocol.ReceiverLog
 import java.nio.ByteBuffer
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.TimeUnit
