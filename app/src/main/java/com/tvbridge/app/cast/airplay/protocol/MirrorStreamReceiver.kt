@@ -27,9 +27,6 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
     @Volatile
     private var connection: Socket? = null
 
-    private var framesReceived = 0L
-    private var bytesReceived = 0L
-
     fun localPort(): Int = serverSocket.localPort
 
     fun start() {
@@ -118,7 +115,6 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
             }
             val payload = ByteArray(payloadSize)
             input.readFully(payload)
-            bytesReceived += HEADER_SIZE + payloadSize
 
             when (payloadType) {
                 0x00 -> {
@@ -166,7 +162,6 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
             }
             position += 4 + nalLength
         }
-        framesReceived++
         listener.onVideoFrame(payload, TimingClient.ntpToNanoseconds(timestamp), keyFrame)
     }
 

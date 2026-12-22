@@ -141,7 +141,6 @@ class ControlServer(
         val contentType: String?,
         val body: ByteArray,
         val extra: Map<String, String> = emptyMap(),
-        val logDetail: String? = null,
         val afterSend: (() -> Unit)? = null,
     )
 
@@ -171,7 +170,6 @@ class ControlServer(
     private fun serveControl(headers: Map<String, String>, body: String, senderHost: String?): Response {
         val soapAction = headers["soapaction"]
         val result = router.route(SoapParser.parse(soapAction, body), senderHost)
-        val action = soapAction?.substringAfterLast('#')?.trim('"')
 
         val status = when (result.httpStatus) {
             200 -> Status.OK
@@ -183,11 +181,6 @@ class ControlServer(
             status,
             XML,
             result.body.toByteArray(Charsets.UTF_8),
-            logDetail = buildString {
-                append("action=")
-                append(action ?: "-")
-                if (result.httpStatus != 200) append(" FAILED")
-            },
         )
     }
 
@@ -205,7 +198,6 @@ class ControlServer(
                 if (removed) Status.OK else Status.PRECONDITION_FAILED,
                 TEXT,
                 ByteArray(0),
-                logDetail = "unsubscribe sid=${sid ?: "-"} ok=$removed",
             )
         }
 
@@ -216,12 +208,11 @@ class ControlServer(
                 TEXT,
                 ByteArray(0),
                 extra = if (renewed) genaHeaders(sid, timeout) else emptyMap(),
-                logDetail = "renew sid=$sid ok=$renewed",
             )
         }
 
         if (callbacks.isEmpty()) {
-            return Response(Status.PRECONDITION_FAILED, TEXT, ByteArray(0), logDetail = "subscribe no callback")
+            return Response(Status.PRECONDITION_FAILED, TEXT, ByteArray(0))
         }
 
         val service = path.substringAfterLast('/')
@@ -232,7 +223,6 @@ class ControlServer(
             TEXT,
             ByteArray(0),
             extra = genaHeaders(newSid, timeout),
-            logDetail = "subscribe service=$service callback=${callbacks.first()}",
             afterSend = { events.publishInitial(newSid, initialBody) },
         )
     }

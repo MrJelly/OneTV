@@ -13,8 +13,6 @@ import java.lang.ref.WeakReference
 
 object GlassUi {
     const val PANEL_RADIUS = 28f
-    const val BUTTON_RADIUS = 24f
-    const val TILE_RADIUS = 20f
     const val CHIP_RADIUS = 18f
     const val CIRCLE_RADIUS = 100f
 
@@ -140,7 +138,7 @@ object GlassUi {
                         synchronized(this){wallpaperPending.remove(key)}
                         if(result!=null&&HomeAppearance.key(app)==appearance){
                             synchronized(this){wallpaperFrost=result;frostKey=key;cachedWallpaperFrost=CachedWallpaperFrost(key,result)}
-                            synchronized(sceneMaterials){sceneMaterials.toList()}.forEach{it.invalidateSelf()}
+                            invalidateMaterials{it.usesWallpaperFrost(sceneFrostCache!=null)}
                             host.get()?.invalidate()
                         }
                     }
@@ -198,13 +196,24 @@ object GlassUi {
         synchronized(sceneMaterials) { sceneMaterials.add(material) }
     }
 
+    private fun liveMaterials(): List<Material> {
+        val all = synchronized(sceneMaterials) { sceneMaterials.toList() }
+        val dead = all.filter { !it.targetAlive() }
+        if (dead.isNotEmpty()) synchronized(sceneMaterials) { sceneMaterials.removeAll(dead.toSet()) }
+        return all.filter { it.attached() }
+    }
+
+    private fun invalidateMaterials(match: (Material) -> Boolean) {
+        liveMaterials().filter(match).forEach { it.invalidateSelf() }
+    }
+
     fun invalidateScene() {
         synchronized(this) { sceneFrostCache = null; sceneCaptureGen++ }
         clearMaterialSamples()
     }
 
     private fun clearMaterialSamples(){
-        val clear={synchronized(sceneMaterials){sceneMaterials.toList()}.forEach{it.clearSample()}}
+        val clear={liveMaterials().filter{it.usesFrost()}.forEach{it.clearSample()}}
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())clear() else AppThreads.main.post{clear()}
     }
 
@@ -212,8 +221,6 @@ object GlassUi {
     fun trimMemory() {
         sceneCaptureGen++
         sceneFrostCache = null
-        detailFrostCache = null
-        detailFrostKey = ""
         cachedWallpaperFrost = null
         wallpaperFrost = null
         frostKey = ""
@@ -288,63 +295,12 @@ object GlassUi {
                     synchronized(this@GlassUi) { sceneCaptureRunning = false }
                     if (frost != null && gen == sceneCaptureGen) {
                         synchronized(this@GlassUi) { sceneFrostCache = frost }
-                        val targets = synchronized(sceneMaterials) { sceneMaterials.toList() }
-                        targets.forEach { it.invalidateSelf() }
+                        invalidateMaterials { it.usesSceneFrost() }
                     }
                 }
             }
         } catch (_: Throwable) {
             synchronized(this) { sceneCaptureRunning = false }
-        }
-    }
-
-    private var detailFrostCache: Frost? = null
-    private var detailFrostKey = ""
-
-    private fun detailKey(detail: View): String {
-        val loc = IntArray(2); detail.getLocationOnScreen(loc)
-        return "${HomeAppearance.key(detail.context)}:${loc[0]},${loc[1]}:${detail.width}x${detail.height}"
-    }
-
-    fun detailFrost(detail: View): Frost? {
-        if (detail.width <= 0 || detail.height <= 0) return null
-        val key = detailKey(detail)
-        return synchronized(this) { detailFrostCache?.takeIf { detailFrostKey == key } }
-    }
-
-    @Suppress("UNUSED_PARAMETER")
-    fun prepareDetailRegion(detail: View, qrBox: View?) {
-        if (!detail.isAttachedToWindow) return
-        val decor = activity(detail.context)?.window?.decorView ?: return
-        val w = detail.width; val h = detail.height
-        if (w <= 0 || h <= 0) return
-        val loc = IntArray(2); detail.getLocationOnScreen(loc)
-        val key = detailKey(detail)
-        val bw = (w / 10).coerceAtLeast(1); val bh = (h / 10).coerceAtLeast(1)
-        val rootW=decor.width.coerceAtLeast(1);val rootH=decor.height.coerceAtLeast(1)
-        val origin=IntArray(2);decor.getLocationOnScreen(origin)
-        val app=detail.context.applicationContext
-        AppThreads.onIo {
-            val frost=runCatching{
-            val wallpaper=HomeAppearance.backdrop(app,320,(rootH*320f/rootW).toInt().coerceAtLeast(1),HomeAppearance.dark(app))
-            val bitmap=Bitmap.createBitmap(bw,bh,Bitmap.Config.ARGB_8888)
-            val canvas=Canvas(bitmap)
-            canvas.scale(bw.toFloat()/w,bh.toFloat()/h)
-            canvas.translate(-(loc[0]-origin[0]).toFloat(),-(loc[1]-origin[1]).toFloat())
-            canvas.drawBitmap(wallpaper,null,Rect(0,0,rootW,rootH),Paint(Paint.FILTER_BITMAP_FLAG))
-            val px=IntArray(bw*bh);bitmap.getPixels(px,0,bw,0,0,bw,bh)
-            val tmp = IntArray(px.size)
-            blurPasses(px, tmp, bw, bh)
-            val out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-            out.setPixels(px, 0, bw, 0, 0, bw, bh)
-            Frost(out, w, h, loc[0], loc[1])
-            }.getOrNull()?:return@onIo
-            AppThreads.main.post {
-                if(detail.isAttachedToWindow&&detailKey(detail)==key){
-                    synchronized(this@GlassUi) { detailFrostCache = frost; detailFrostKey = key }
-                    synchronized(sceneMaterials){sceneMaterials.toList()}.forEach{it.invalidateSelf()}
-                }
-            }
         }
     }
 
@@ -381,10 +337,11 @@ object GlassUi {
 
     fun backdrop(view: View): Drawable = object : Drawable() {
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val ready: () -> Unit = { view.invalidate() }
         override fun draw(canvas: Canvas) {
             val saved = canvas.save()
             canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
-            HomeAppearance.drawBackdrop(view.context, canvas, bounds.width(), bounds.height(), HomeAppearance.dark(view.context), paint){view.invalidate()}
+            HomeAppearance.drawBackdrop(view.context, canvas, bounds.width(), bounds.height(), HomeAppearance.dark(view.context), paint, ready)
             canvas.restoreToCount(saved)
         }
         override fun setAlpha(alpha: Int) { paint.alpha = alpha }
@@ -395,38 +352,26 @@ object GlassUi {
     fun surface(
         view: View,
         radius: Float = 24f,
-        frost: Frost? = null,
         video: Boolean = video(view.context),
         dark: Boolean? = null,
         dense: Boolean = false,
         border: Boolean = true,
-        faint: Boolean = false,
-        alphaBoost: Int = 0,
-        bottomCorners: Boolean = true,
         scene: Boolean = false,
         plain: Boolean = false,
-        marked: Boolean = false,
-        detail: View? = null,
         nested: Boolean = false
-    ): Drawable = Material(view, radius, frost, video, dark, dense, border, faint, alphaBoost, bottomCorners, false, null, null, scene, plain, marked,detail?.let{WeakReference(it)},nested)
+    ): Drawable = Material(view, radius, video, dark, dense, border = border, scene = scene, plain = plain, nested = nested)
 
-    fun homeGlass(view:View,radius:Float,screenLeft:Int?=null,screenTop:Int?=null):Drawable =
-        Material(view,radius,null,false,true,false,true,false,0,true,true,screenLeft,screenTop)
+    fun homeGlass(view: View, radius: Float, screenLeft: Int? = null, screenTop: Int? = null): Drawable =
+        Material(view, radius, false, true, false, homeGlass = true, screenLeft = screenLeft, screenTop = screenTop)
 
     fun dockGlass(view: View, radius: Float): Drawable =
-        Material(view, radius, null, false, true, false, homeGlass = true, dock = true)
+        Material(view, radius, false, true, false, homeGlass = true, dock = true)
 
-    fun sceneGlass(view:View,radius:Float,screenLeft:Int?=null,screenTop:Int?=null):Drawable =
-        Material(view,radius,null,false,true,false,true,false,0,true,true,screenLeft,screenTop,true)
+    fun sceneGlass(view: View, radius: Float, screenLeft: Int? = null, screenTop: Int? = null): Drawable =
+        Material(view, radius, false, true, false, homeGlass = true, screenLeft = screenLeft, screenTop = screenTop, scene = true)
 
-    fun settingsRow(view:View,video:Boolean=video(view.context),dark:Boolean?=null,heightPx:Int=NativeUi.settingsRowHeight(view.context)):Drawable =
-        surface(view,24f*heightPx/NativeUi.settingsRowHeight(view.context),video=video,dark=dark,faint=true,plain=true,nested=!video)
-
-    fun settingsPageRow(view: View): Drawable {
-        val video = video(view.context)
-        return Material(view, 24f, null, video, null, false, faint = true,
-            plain = true, nested = !video)
-    }
+    fun settingsRow(view: View, video: Boolean = video(view.context), dark: Boolean? = null, heightPx: Int = NativeUi.settingsRowHeight(view.context)): Drawable =
+        surface(view, 24f * heightPx / NativeUi.settingsRowHeight(view.context), video = video, dark = dark, plain = true, nested = !video)
 
     fun selectedBorder(view: View, radius: Float = 18f): Drawable {
         val scale = NativeUi.scale(view.context)
@@ -446,103 +391,107 @@ object GlassUi {
     object SmoothCorners {
         private const val SMOOTHING = 0.6f
 
-        fun smoothRect(rect: RectF, radius: Float, bottomRadius: Float = radius): Path = Path().apply {
+        fun smoothRect(rect: RectF, radius: Float, bottomRadius: Float = radius, out: Path = Path()): Path {
+            out.reset()
             if (radius <= 0f && bottomRadius <= 0f) {
-                addRect(rect, Path.Direction.CW)
-                return@apply
+                out.addRect(rect, Path.Direction.CW)
+                return out
             }
             val budget = Math.min(rect.width(), rect.height()) / 2f
             if (budget <= 0f) {
-                addRect(rect, Path.Direction.CW)
-                return@apply
+                out.addRect(rect, Path.Direction.CW)
+                return out
             }
-            val top = Corner(radius, SMOOTHING, budget)
-            val bot = Corner(bottomRadius, SMOOTHING, budget)
-            moveTo(rect.left + top.p, rect.top)
-            top.addTo(this, rect.right, rect.top, 1f, 0f, 0f, 1f)
-            bot.addTo(this, rect.right, rect.bottom, 0f, 1f, -1f, 0f)
-            bot.addTo(this, rect.left, rect.bottom, -1f, 0f, 0f, -1f)
-            top.addTo(this, rect.left, rect.top, 0f, -1f, 1f, 0f)
-            close()
+            out.moveTo(rect.left + cornerP(radius, budget), rect.top)
+            addCorner(out, radius, budget, rect.right, rect.top, 1f, 0f, 0f, 1f)
+            addCorner(out, bottomRadius, budget, rect.right, rect.bottom, 0f, 1f, -1f, 0f)
+            addCorner(out, bottomRadius, budget, rect.left, rect.bottom, -1f, 0f, 0f, -1f)
+            addCorner(out, radius, budget, rect.left, rect.top, 0f, -1f, 1f, 0f)
+            out.close()
+            return out
         }
 
-        private class Corner(radius: Float, smoothing: Float, budget: Float) {
-            val p: Float
-            private val r: Float
-            private val a: Float
-            private val b: Float
-            private val c: Float
-            private val d: Float
-            private val arc: Float
+        private fun smoothing(radius: Float, budget: Float): Float {
+            var s = SMOOTHING
+            if (radius > 0f && (1f + s) * radius > budget) s = (budget / radius - 1f).coerceIn(0f, s)
+            return s
+        }
 
-            init {
-                var s = smoothing
-                if (radius > 0f && (1f + s) * radius > budget) s = (budget / radius - 1f).coerceIn(0f, s)
-                r = Math.min(radius, budget).coerceAtLeast(0f)
-                p = Math.min((1f + s) * r, budget)
-                arc = (Math.PI / 2.0 * (1.0 - s)).toFloat()
-                val arcLen = Math.sin(arc / 2.0).toFloat() * r * Math.sqrt(2.0).toFloat()
-                val alpha = (Math.PI.toFloat() / 2f - arc) / 2f
-                val p3p4 = r * Math.tan(alpha / 2.0).toFloat()
-                val beta = Math.PI.toFloat() / 4f * s
-                c = p3p4 * Math.cos(beta.toDouble()).toFloat()
-                d = c * Math.tan(beta.toDouble()).toFloat()
-                b = (p - arcLen - c - d) / 3f
-                a = 2f * b
-            }
+        private fun cornerP(radius: Float, budget: Float): Float {
+            val r = Math.min(radius, budget).coerceAtLeast(0f)
+            return Math.min((1f + smoothing(radius, budget)) * r, budget)
+        }
 
-            fun addTo(path: Path, vx: Float, vy: Float, ux: Float, uy: Float, wx: Float, wy: Float) {
-                fun x(i: Float, j: Float) = vx + ux * i + wx * j
-                fun y(i: Float, j: Float) = vy + uy * i + wy * j
-                if (r <= 0f) { path.lineTo(vx, vy); return }
-                path.lineTo(x(-p, 0f), y(-p, 0f))
-                path.cubicTo(x(-p + a, 0f), y(-p + a, 0f), x(-p + a + b, 0f), y(-p + a + b, 0f), x(-p + a + b + c, d), y(-p + a + b + c, d))
-                val f0 = -Math.PI.toFloat() / 4f - arc / 2f
-                val f1 = -Math.PI.toFloat() / 4f + arc / 2f
-                val k = 4f / 3f * Math.tan(arc / 4.0).toFloat() * r
-                val e0x = -r + r * Math.cos(f0.toDouble()).toFloat(); val e0y = r + r * Math.sin(f0.toDouble()).toFloat()
-                val e1x = -r + r * Math.cos(f1.toDouble()).toFloat(); val e1y = r + r * Math.sin(f1.toDouble()).toFloat()
-                path.cubicTo(
-                    x(e0x - k * Math.sin(f0.toDouble()).toFloat(), e0y + k * Math.cos(f0.toDouble()).toFloat()), y(e0x - k * Math.sin(f0.toDouble()).toFloat(), e0y + k * Math.cos(f0.toDouble()).toFloat()),
-                    x(e1x + k * Math.sin(f1.toDouble()).toFloat(), e1y - k * Math.cos(f1.toDouble()).toFloat()), y(e1x + k * Math.sin(f1.toDouble()).toFloat(), e1y - k * Math.cos(f1.toDouble()).toFloat()),
-                    x(e1x, e1y), y(e1x, e1y),
-                )
-                path.cubicTo(x(0f, p - a - b), y(0f, p - a - b), x(0f, p - a), y(0f, p - a), x(0f, p), y(0f, p))
+        private fun addCorner(path: Path, radius: Float, budget: Float, vx: Float, vy: Float, ux: Float, uy: Float, wx: Float, wy: Float) {
+            fun x(i: Float, j: Float) = vx + ux * i + wx * j
+            fun y(i: Float, j: Float) = vy + uy * i + wy * j
+            val s = smoothing(radius, budget)
+            val r = Math.min(radius, budget).coerceAtLeast(0f)
+            if (r <= 0f) {
+                path.lineTo(vx, vy)
+                return
             }
+            val p = Math.min((1f + s) * r, budget)
+            val arc = (Math.PI / 2.0 * (1.0 - s)).toFloat()
+            val arcLen = Math.sin(arc / 2.0).toFloat() * r * Math.sqrt(2.0).toFloat()
+            val alpha = (Math.PI.toFloat() / 2f - arc) / 2f
+            val p3p4 = r * Math.tan(alpha / 2.0).toFloat()
+            val beta = Math.PI.toFloat() / 4f * s
+            val c = p3p4 * Math.cos(beta.toDouble()).toFloat()
+            val d = c * Math.tan(beta.toDouble()).toFloat()
+            val b = (p - arcLen - c - d) / 3f
+            val a = 2f * b
+            path.lineTo(x(-p, 0f), y(-p, 0f))
+            path.cubicTo(x(-p + a, 0f), y(-p + a, 0f), x(-p + a + b, 0f), y(-p + a + b, 0f), x(-p + a + b + c, d), y(-p + a + b + c, d))
+            val f0 = -Math.PI.toFloat() / 4f - arc / 2f
+            val f1 = -Math.PI.toFloat() / 4f + arc / 2f
+            val k = 4f / 3f * Math.tan(arc / 4.0).toFloat() * r
+            val e0x = -r + r * Math.cos(f0.toDouble()).toFloat()
+            val e0y = r + r * Math.sin(f0.toDouble()).toFloat()
+            val e1x = -r + r * Math.cos(f1.toDouble()).toFloat()
+            val e1y = r + r * Math.sin(f1.toDouble()).toFloat()
+            path.cubicTo(
+                x(e0x - k * Math.sin(f0.toDouble()).toFloat(), e0y + k * Math.cos(f0.toDouble()).toFloat()),
+                y(e0x - k * Math.sin(f0.toDouble()).toFloat(), e0y + k * Math.cos(f0.toDouble()).toFloat()),
+                x(e1x + k * Math.sin(f1.toDouble()).toFloat(), e1y - k * Math.cos(f1.toDouble()).toFloat()),
+                y(e1x + k * Math.sin(f1.toDouble()).toFloat(), e1y - k * Math.cos(f1.toDouble()).toFloat()),
+                x(e1x, e1y),
+                y(e1x, e1y)
+            )
+            path.cubicTo(x(0f, p - a - b), y(0f, p - a - b), x(0f, p - a), y(0f, p - a), x(0f, p), y(0f, p))
         }
     }
 
     private class Material(
         view: View,
         private val radius: Float,
-        private val captured: Frost?,
         private val video: Boolean,
         private val forceDark: Boolean?,
         private val dense: Boolean,
         private val border: Boolean = true,
-        private val faint: Boolean = false,
-        private val alphaBoost: Int = 0,
-        private val bottomCorners: Boolean = true,
         private val homeGlass: Boolean = false,
         private val screenLeft: Int? = null,
         private val screenTop: Int? = null,
         private val scene: Boolean = false,
         private val plain: Boolean = false,
-        private val marked: Boolean = false,
-        private val detail: WeakReference<View>? = null,
         private val nested: Boolean = false,
         private val dock: Boolean = false
     ) : Drawable() {
         private var sampled: Bitmap? = null
         private var sampledShader: BitmapShader? = null
         fun clearSample(){sampled=null;sampledShader=null;paint.shader=null;invalidateSelf()}
+        fun targetAlive() = target.get() != null
+        fun attached() = target.get()?.isAttachedToWindow == true
+        fun usesFrost() = !video && !nested
+        fun usesSceneFrost() = usesFrost() && scene
+        fun usesWallpaperFrost(sceneCached: Boolean) = usesFrost() && !(scene && sceneCached)
         private val placement = Matrix()
         private val target = WeakReference(view)
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val rect = RectF()
         private val point = IntArray(2)
         private var isSelected = false
-        private fun selected() = marked || isSelected
+        private fun selected() = isSelected
         private val path = Path()
         private val edgePath = Path()
         private val edgeRect = RectF()
@@ -564,7 +513,7 @@ object GlassUi {
             geometryDirty = false; geometryScale = scale; geometryDark = dark
             rect.set(bounds)
             val corner = radius * scale
-            path.set(SmoothCorners.smoothRect(rect, corner, if (bottomCorners) corner else 0f))
+            SmoothCorners.smoothRect(rect, corner, corner, path)
             dockTint = if (dock && rect.height() > 0f) LinearGradient(
                 0f, rect.top, 0f, rect.bottom, intArrayOf(0x18ffffff, 0x04ffffff, 0x00ffffff),
                 floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP
@@ -608,7 +557,7 @@ object GlassUi {
             }
             edgeRect.set(rect); edgeRect.inset(rimWidth / 2f, rimWidth / 2f)
             val edgeCorner = (corner - rimWidth / 2f).coerceAtLeast(0f)
-            edgePath.set(SmoothCorners.smoothRect(edgeRect, edgeCorner, if (bottomCorners) edgeCorner else 0f))
+            SmoothCorners.smoothRect(edgeRect, edgeCorner, edgeCorner, edgePath)
         }
 
         override fun isStateful() = true
@@ -628,8 +577,6 @@ object GlassUi {
         }
 
         private fun frostSource(context:Context):Frost{
-            detail?.get()?.let{detailFrost(it)}?.let{return it}
-            if(captured!=null)return captured
             if(scene)return sceneFrost(context)
             return try{wallpaper(context)}catch(_:Exception){staticFrost(context)}
         }
@@ -684,7 +631,7 @@ object GlassUi {
                 paint.style = Paint.Style.FILL
                 paint.shader = null
                 paint.colorFilter = null
-                val alpha = ((if (dark) 212 else 205) + (if (dense) 16 else 0) + alphaBoost).coerceIn(0, 244)
+                val alpha = ((if (dark) 212 else 205) + (if (dense) 16 else 0)).coerceIn(0, 244)
                 paint.color = when {
                     dark -> Color.argb(alpha, 16, 18, 22)
                     else -> Color.argb(alpha, 233, 237, 240)
@@ -707,9 +654,9 @@ object GlassUi {
                 paint.shader = null
                 paint.colorFilter = null
 
-                if (dense || alphaBoost != 0) {
+                if (dense) {
                     paint.style = Paint.Style.FILL
-                    paint.color = Color.argb(((if (dense) 18 else 0) + alphaBoost).coerceIn(0, 100), if (dark) 0 else 255, if (dark) 0 else 255, if (dark) 0 else 255)
+                    paint.color = Color.argb(18, if (dark) 0 else 255, if (dark) 0 else 255, if (dark) 0 else 255)
                     canvas.drawRect(rect, paint)
                 }
             }

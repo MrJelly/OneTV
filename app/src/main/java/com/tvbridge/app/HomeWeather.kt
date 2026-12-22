@@ -1,7 +1,14 @@
 package com.tvbridge.app
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.os.Build
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -14,6 +21,50 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.cos
 import kotlin.math.hypot
+
+internal object HomeWeatherPolicy {
+    const val RETRY_MS = 5 * 60_000L
+    const val REFRESH_MS = 30 * 60_000L
+    const val MAX_AGE_MS = 2 * 60 * 60_000L
+    const val OBSERVATION_SKEW_MS = 15 * 60_000L
+    fun shouldRefreshMissing(busy: Boolean, hasReading: Boolean, elapsed: Long, retryAfter: Long) =
+        !busy && !hasReading && elapsed >= retryAfter
+    fun freshObservation(observed: Long, now: Long) =
+        observed > 0 && now - observed in -OBSERVATION_SKEW_MS until MAX_AGE_MS
+    fun freshReading(observed: Long, dayEnd: Long, now: Long) =
+        freshObservation(observed, now) && (dayEnd == 0L || now < dayEnd)
+    fun displayable(observed: Long, dayEnd: Long, now: Long) =
+        observed > 0 && observed <= now + OBSERVATION_SKEW_MS &&
+            (freshObservation(observed, now) || (dayEnd > 0 && now < dayEnd))
+    fun nextDelay(now: Long, observed: Long, dayEnd: Long): Long {
+        var delay = REFRESH_MS
+        if (dayEnd > 0) delay = minOf(delay, dayEnd - now)
+        delay = minOf(delay, observed + MAX_AGE_MS - now)
+        return delay.coerceAtLeast(0L)
+    }
+    fun failureReason(error: Throwable): String {
+        val chain = generateSequence(error) { it.cause }.take(8).toList()
+        val names = chain.map { it.javaClass.simpleName }
+        val messages = chain.mapNotNull { it.message }
+        val text = messages.joinToString(" ")
+        val http = Regex("HTTP (\\d{3})").find(text)?.groupValues?.get(1)
+        return when {
+            "Stale weather" in text -> "stale"
+            http != null -> "http_$http"
+            names.any { it == "SocketTimeoutException" || it == "InterruptedIOException" } -> "timeout"
+            names.any { it.contains("SSL") || it.contains("Certificate") || it.contains("CertPath") } -> "tls"
+            names.any { it == "UnknownHostException" } -> "dns"
+            names.any { it == "ConnectException" || it == "SocketException" } -> "connect"
+            text.contains("IP lookup failed") -> "location"
+            names.any { it == "JSONException" || it == "NumberFormatException" || it == "ParseException" } -> "parse"
+            messages.any {
+                it.contains("Invalid") || it.contains("Unexpected") || it.contains("Missing") ||
+                    it.contains("No forecast") || it.contains("Unknown wttr")
+            } -> "parse"
+            else -> "other"
+        }
+    }
+}
 
 class HomeWeather(private val activity: Activity, private val changed: (Reading?) -> Unit) {
     data class Reading(
@@ -28,6 +79,50 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
     private var busy = false
     @Volatile private var selectionGeneration = 0L
     private var nextAttempt = 0L
+    private var retryAfter = 0L
+    private var networkCallback: Any? = null
+    private val recoveryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            refreshIfMissing()
+        }
+    }
+
+    init {
+        val filter = IntentFilter(Intent.ACTION_TIME_CHANGED)
+        if (Build.VERSION.SDK_INT < 21) filter.addAction(ConnectivityManager.CONNECTIVITY_ACTION)
+        runCatching { Receivers.register(activity, recoveryReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED) }
+        if (Build.VERSION.SDK_INT >= 21) {
+            val manager = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    activity.runOnUiThread { if (alive()) refreshIfMissing() }
+                }
+            }
+            networkCallback = callback
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 24) manager?.registerDefaultNetworkCallback(callback)
+                else manager?.registerNetworkCallback(
+                    android.net.NetworkRequest.Builder()
+                        .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), callback)
+            }
+        }
+    }
+
+    fun close() {
+        runCatching { activity.unregisterReceiver(recoveryReceiver) }
+        if (Build.VERSION.SDK_INT >= 21) {
+            val manager = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val callback = networkCallback as? ConnectivityManager.NetworkCallback
+            if (callback != null) runCatching { manager?.unregisterNetworkCallback(callback) }
+        }
+        networkCallback = null
+    }
+
+    fun refreshIfMissing() {
+        if (!HomeWeatherPolicy.shouldRefreshMissing(busy, hasFreshReading(), SystemClock.elapsedRealtime(), retryAfter)) return
+        nextAttempt = 0
+        update()
+    }
 
     private fun loadCachedWeather(): Reading? {
         val cache = prefs.getString("cache", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -54,6 +149,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         selectionGeneration++
         reading = loadCachedWeather()
         nextAttempt = 0
+        retryAfter = 0
         update()
     }
 
@@ -66,7 +162,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         val manual = manualPlace()
         val generation = selectionGeneration
         if (manual != null) {
-            if (current()?.high != null && fresh(prefs.getLong("fetched", 0), now, REFRESH)) return
+            if (hasFreshReading() && current()?.high != null && fresh(prefs.getLong("fetched", 0), now, REFRESH)) return
             nextAttempt = elapsed + REFRESH
             busy = true
             AppThreads.onIo(onRejected = { busy = false; nextAttempt = 0 }) {
@@ -75,21 +171,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
                     busy = false
                     if (!alive()) return@runOnUiThread
                     if (generation != selectionGeneration) { update(); return@runOnUiThread }
-                    val error = result.exceptionOrNull()
-                    if (error != null) {
-                        nextAttempt = SystemClock.elapsedRealtime() + RETRY
-                        val failed = generateSequence(error) { it.cause }.last()
-                        CrashReporter.signal(activity, CrashReporter.Signal.WEATHER_FETCH_ERROR,
-                            detail = "stage=forecast exception=${failed.javaClass.simpleName}")
-                        return@runOnUiThread
-                    }
-                    val pair = result.getOrNull() ?: return@runOnUiThread
-                    reading = pair.first
-                    prefs.edit().putString("cache", pair.second.toString())
-                        .putLong("fetched", System.currentTimeMillis()).apply()
-                    nextAttempt = SystemClock.elapsedRealtime() +
-                        (pair.first.dayEnd - System.currentTimeMillis()).coerceIn(0L, REFRESH)
-                    changed(current())
+                    applyResult(result, "forecast")
                 }
             }
             return
@@ -97,7 +179,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         val fetched = prefs.getLong("fetched", 0)
         val city = prefs.getString("auto_city", null)
         val localize = !prefs.getBoolean("auto_city_localized", false)
-        if (!localize && city != null && current()?.high != null && fresh(fetched, now, REFRESH)) return
+        if (!localize && city != null && hasFreshReading() && current()?.high != null && fresh(fetched, now, REFRESH)) return
         val autoLat = prefs.getString("auto_lat", null)?.toDoubleOrNull()
         val autoLon = prefs.getString("auto_lon", null)?.toDoubleOrNull()
         val locate = city == null || autoLat == null || autoLon == null ||
@@ -110,30 +192,47 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
                 busy = false
                 if (!alive()) return@runOnUiThread
                 if (generation != selectionGeneration) { update(); return@runOnUiThread }
-                val error = result.exceptionOrNull()
-                if (error != null) {
-                    nextAttempt = SystemClock.elapsedRealtime() + RETRY
-                    val failed = generateSequence(error) { it.cause }.last()
-                    val stage = if (error.message == "IP lookup failed") "location" else "forecast"
-                    CrashReporter.signal(activity, CrashReporter.Signal.WEATHER_FETCH_ERROR,
-                        detail = "stage=$stage exception=${failed.javaClass.simpleName}")
-                    return@runOnUiThread
-                }
-                val pair = result.getOrNull() ?: return@runOnUiThread
-                reading = pair.first
-                prefs.edit().putString("cache", pair.second.toString()).putLong("fetched", System.currentTimeMillis()).apply()
-                nextAttempt = SystemClock.elapsedRealtime() +
-                    (pair.first.dayEnd - System.currentTimeMillis()).coerceIn(0L, REFRESH)
-                changed(current())
+                val stage = if (result.exceptionOrNull()?.message == "IP lookup failed") "location" else "forecast"
+                applyResult(result, stage)
             }
         }
     }
 
+    private fun applyResult(result: Result<Pair<Reading, JSONObject>>, stage: String) {
+        val error = result.exceptionOrNull()
+        if (error != null) {
+            retryAfter = SystemClock.elapsedRealtime() + RETRY
+            nextAttempt = retryAfter
+            val failed = generateSequence(error) { it.cause }.last()
+            CrashReporter.signal(activity, CrashReporter.Signal.WEATHER_FETCH_ERROR,
+                detail = "stage=$stage reason=${HomeWeatherPolicy.failureReason(error)} " +
+                    "exception=${failed.javaClass.simpleName}")
+            changed(current())
+            return
+        }
+        val pair = result.getOrNull() ?: return
+        retryAfter = 0
+        reading = pair.first
+        val now = System.currentTimeMillis()
+        prefs.edit().putString("cache", pair.second.toString()).putLong("fetched", now).apply()
+        nextAttempt = SystemClock.elapsedRealtime() +
+            HomeWeatherPolicy.nextDelay(now, pair.first.observed, pair.first.dayEnd)
+        changed(current())
+    }
+
     private fun alive() = !activity.isFinishing && !activity.isDestroyed
+    private fun hasFreshReading(): Boolean {
+        val cached = reading ?: return false
+        return HomeWeatherPolicy.freshReading(cached.observed, cached.dayEnd, System.currentTimeMillis())
+    }
     private fun current(): Reading? {
         val now = System.currentTimeMillis()
-        val cached = reading?.takeIf { freshObservation(it.observed, now) } ?: return null
-        return if (cached.high != null && now >= cached.dayEnd) cached.copy(high = null, low = null) else cached
+        val cached = reading?.takeIf {
+            HomeWeatherPolicy.displayable(it.observed, it.dayEnd, now)
+        } ?: return null
+        return if (cached.high != null && cached.dayEnd > 0 && now >= cached.dayEnd) {
+            cached.copy(high = null, low = null)
+        } else cached
     }
 
     private fun fetch(locate: Boolean, autoLat: Double?, autoLon: Double?, city: String, localize: Boolean, generation: Long): Pair<Reading, JSONObject> {
@@ -496,13 +595,12 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             }
         }
 
-        private const val REFRESH = 30 * 60_000L
-        private const val RETRY = 5 * 60_000L
-        private const val MAX_AGE = 2 * 60 * 60_000L
+        private const val REFRESH = HomeWeatherPolicy.REFRESH_MS
+        private const val RETRY = HomeWeatherPolicy.RETRY_MS
         private const val LOCATION_AGE = 24 * 60 * 60_000L
 
-        private const val OBSERVATION_SKEW = 15 * 60_000L
-        private fun freshObservation(at: Long, now: Long) = at > 0 && now - at in -OBSERVATION_SKEW until MAX_AGE
+        private const val OBSERVATION_SKEW = HomeWeatherPolicy.OBSERVATION_SKEW_MS
+        private fun freshObservation(at: Long, now: Long) = HomeWeatherPolicy.freshObservation(at, now)
         private fun fresh(at: Long, now: Long, age: Long) = at > 0 && now >= at && now - at < age
         private fun valid(temperature: Double, code: Int) =
             temperature.isFinite() && temperature in -100.0..70.0 && description(code).isNotEmpty()

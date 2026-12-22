@@ -2,20 +2,14 @@ package com.tvbridge.app
 
 import android.app.Activity
 import android.graphics.Color
-import android.graphics.Typeface
 import android.os.SystemClock
-import android.view.FocusFinder
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.LinearLayout
-import android.widget.ImageView
 import android.widget.PopupWindow
-import android.widget.ScrollView
-import android.widget.TextView
 import com.tvbridge.browserui.PlaybackButtonStyle
+import com.tvbridge.browserui.UnifiedList
 
 internal object BrowserChromeStyle {
     const val RADIUS_DP = 18f
@@ -29,7 +23,6 @@ internal object BrowserDropdown {
         val checked: Boolean = false,
         val indent: Boolean = false,
         val footer: Boolean = false,
-        val keepOpen: Boolean = false,
         val actionLabel: String? = null,
         val onAction: (() -> Unit)? = null,
         val onClick: () -> Unit
@@ -37,8 +30,7 @@ internal object BrowserDropdown {
 
     private var window: PopupWindow? = null
     private var owner: View? = null
-    private var panelView: View? = null
-    private var contentScroll: ScrollView? = null
+    private var panelView: UnifiedList? = null
     private var frameView: android.widget.FrameLayout? = null
     private var dotView: View? = null
     private var dotSizePx = 0
@@ -49,36 +41,40 @@ internal object BrowserDropdown {
     var visibilityListener: ((Boolean) -> Unit)? = null
 
     fun isShowing(): Boolean = window?.isShowing == true
+    fun isShowingFor(anchor: View): Boolean = isShowing() && owner === anchor
+
     fun handleKey(event: KeyEvent): Boolean {
-        val frame = frameView?.takeIf { isShowing() } ?: return false
-        val direction = when (event.keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
-            KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
-            KeyEvent.KEYCODE_DPAD_LEFT -> View.FOCUS_LEFT
-            KeyEvent.KEYCODE_DPAD_RIGHT -> View.FOCUS_RIGHT
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU -> 0
+        if (!isShowing()) return false
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) dismiss()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                if (event.action == KeyEvent.ACTION_DOWN) hideDot()
+                return panelView?.handleKey(event) ?: false
+            }
             else -> return false
         }
-        if (event.action != KeyEvent.ACTION_DOWN) return true
-        hideDot()
-        when (event.keyCode) {
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU -> if (event.repeatCount == 0) dismiss()
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER ->
-                if (event.repeatCount == 0) frame.findFocus()?.performClick()
-            else -> FocusFinder.getInstance().findNextFocus(frame, frame.findFocus(), direction)?.requestFocus(direction)
-        }
-        return true
     }
 
-    fun isShowingFor(anchor: View): Boolean = isShowing() && owner === anchor
+    private fun restoreAnchorFocus(anchor: View?) {
+        if (anchor == null || anchor is android.widget.EditText) return
+        val focused = anchor.rootView?.findFocus()
+        if (focused is android.widget.EditText) focused.clearFocus()
+        (anchor.context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+            ?.hideSoftInputFromWindow(anchor.windowToken, 0)
+        if (anchor.isShown) { anchor.isFocusable = true; anchor.isFocusableInTouchMode = true; anchor.requestFocusFromTouch() }
+    }
 
     fun dismiss() {
         val current = window
+        val anchor = owner
         window = null
         owner = null
         panelView = null
-        contentScroll = null
         frameView = null
         dotView = null
         dotPos = null
@@ -86,6 +82,7 @@ internal object BrowserDropdown {
             selfDismissing = true
             current.dismiss()
             selfDismissing = false
+            restoreAnchorFocus(anchor)
             visibilityListener?.invoke(false)
         }
     }
@@ -111,9 +108,9 @@ internal object BrowserDropdown {
     }
 
     fun scrollList(dy: Float): Boolean {
-        val scroll = contentScroll ?: return false
+        val list = panelView?.listView ?: return false
         if (!isShowing()) return false
-        scroll.smoothScrollBy(0, dy.toInt())
+        list.smoothScrollBy(dy.toInt(), 250)
         return true
     }
 
@@ -171,62 +168,41 @@ internal object BrowserDropdown {
         }
     }
 
-    private fun buildPanel(activity: Activity, anchor: View, rows: List<Row>, availableHeight: Int): LinearLayout {
-        fun dp(v: Int) = (v * 2 * NativeUi.scale(activity)).toInt()
-        val items = rows.filterNot { it.footer }
-        val actions = rows.filter { it.footer }
-        val actionGap = if (items.isNotEmpty() && actions.isNotEmpty()) dp(8) else 0
-        val actionHeight = actions.size * dp(40) + actionGap
-        val maxH = minOf((activity.resources.displayMetrics.heightPixels * 0.6f).toInt(), availableHeight) - dp(16)
-        val rowHeight = dp(40).coerceAtLeast(1)
-        val visibleRows = ((maxH - actionHeight) / rowHeight).coerceIn(if (items.isEmpty()) 0 else 1, items.size)
-        val contentH = visibleRows * rowHeight
-        val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        items.forEach { row ->
-            column.addView(buildRow(activity, row, ::dp), LinearLayout.LayoutParams(-1, dp(40)))
-        }
-        val scroll = ScrollView(activity).apply {
-            addView(column)
-            isVerticalScrollBarEnabled = false
-            isScrollbarFadingEnabled = true
-        }
-        return LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = BrowserChromeStyle.background(anchor)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            if (items.isNotEmpty()) addView(scroll, LinearLayout.LayoutParams(-1, contentH))
-            actions.forEachIndexed { index, row ->
-                addView(android.widget.Button(activity).apply {
-                    text = row.label
-                    NativeUi.styleDialogAction(this, video = true, dark = true)
-                    background = PlaybackButtonStyle.listRowStateList(NativeUi.scale(activity), 16f)
-                    NativeUi.textSize(this, 28f)
-                    includeFontPadding = false
-                    minWidth = dp(120)
-                    gravity = Gravity.CENTER
-                    NativeUi.touchClicks(this)
-                    setOnClickListener { if (!row.keepOpen) dismiss(); row.onClick() }
-                }, LinearLayout.LayoutParams(-1, dp(40)).apply {
-                    if (index == 0) topMargin = actionGap
-                })
-            }
-            tag = contentH + actionHeight + dp(16)
-        }
-    }
-
     fun show(activity: Activity, anchor: View, widthDp: Int, rows: List<Row>, outsideTouchable: Boolean = true, showAbove: Boolean = false): Boolean {
         if (isShowingFor(anchor)) {
             dismiss()
             return false
         }
         dismiss()
+        val editing = activity.currentFocus ?: anchor.rootView?.findFocus()
+        if (editing is android.widget.EditText && editing !== anchor) {
+            editing.clearFocus()
+            (activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.hideSoftInputFromWindow(editing.windowToken, 0)
+        }
         fun dp(v: Int) = (v * 2 * NativeUi.scale(activity)).toInt()
         val frame = android.graphics.Rect()
         anchor.getWindowVisibleDisplayFrame(frame)
         val location = IntArray(2)
         anchor.getLocationOnScreen(location)
         val available = if (showAbove) location[1] - frame.top - dp(8) else frame.bottom - location[1] - anchor.height - dp(8)
-        val panel = buildPanel(activity, anchor, rows, available)
+        val items = rows.filterNot { it.footer }
+        val actions = rows.filter { it.footer }
+        val actionHeight = actions.size * dp(40) + if (items.isNotEmpty() && actions.isNotEmpty()) dp(6) else 0
+        val maxH = minOf((activity.resources.displayMetrics.heightPixels * 0.6f).toInt(), available) - dp(16)
+        val rowHeight = dp(40).coerceAtLeast(1)
+        val visibleRows = ((maxH - actionHeight + dp(6)) / (rowHeight + dp(6))).coerceIn(if (items.isEmpty()) 0 else 1, items.size.coerceAtLeast(1))
+        val panel = UnifiedList(
+            activity,
+            NativeUi.scale(activity),
+            UnifiedList.Style(
+                checkDrawable = { AppIcons.Vector("check") { Color.WHITE } },
+                styleFooterButton = { button -> NativeUi.styleDialogAction(button, video = true, dark = true) }
+            )
+        )
+        panel.onBeforeActivate = { dismiss() }
+        panel.setRows(rows.map { UnifiedList.Row(it.label, it.value, it.checked, it.indent, it.footer, icon = null, actionLabel = it.actionLabel, onAction = it.onAction, onClick = it.onClick) }, visibleRows)
+        val totalH = panel.contentHeight(visibleRows)
         val shell = object : android.widget.FrameLayout(activity) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean =
                 handleKey(event) || super.dispatchKeyEvent(event)
@@ -260,14 +236,15 @@ internal object BrowserDropdown {
         popup.isOutsideTouchable = outsideTouchable
         popup.setOnDismissListener {
             if (window === popup) {
+                val anchor = owner
                 if (!selfDismissing) {
                     outsideAnchor = java.lang.ref.WeakReference(owner)
                     outsideAt = SystemClock.uptimeMillis()
+                    restoreAnchorFocus(anchor)
                 }
                 window = null
                 owner = null
                 panelView = null
-                contentScroll = null
                 frameView = null
                 dotView = null
                 dotPos = null
@@ -277,67 +254,18 @@ internal object BrowserDropdown {
         window = popup
         owner = anchor
         panelView = panel
-        contentScroll = panel.getChildAt(0) as? ScrollView
         frameView = shell
         dotView = dot
         outsideAnchor.clear()
         outsideAt = 0L
         if (showAbove) {
-            val totalH = panel.tag as Int
             popup.showAsDropDown(anchor, anchor.width - popupWidth, -(totalH + anchor.height + dp(4)))
         } else {
             popup.showAsDropDown(anchor, anchor.width - popupWidth, dp(4))
         }
         visibilityListener?.invoke(true)
         shell.post { applyDot() }
-        shell.post {
-            val first = (contentScroll?.getChildAt(0) as? LinearLayout)?.getChildAt(0) ?: panel.getChildAt(0)
-            if (window === popup) first?.requestFocusFromTouch()
-        }
+        shell.post { if (window === popup) panel.focusInitial() }
         return true
-    }
-
-    private fun buildRow(activity: Activity, row: Row, dp: (Int) -> Int): View {
-        val line = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(if (row.indent) 26 else 10), 0, dp(10), 0)
-            isFocusable = true
-            isFocusableInTouchMode = true
-            background = PlaybackButtonStyle.listRowStateList(NativeUi.scale(activity), 16f)
-        }
-        val label = TextView(activity).apply {
-            text = row.label
-            setTextColor(if (row.footer) 0xccffffff.toInt() else Color.WHITE)
-            NativeUi.textSize(this, 28f)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            if (row.footer) gravity = Gravity.CENTER
-        }
-        line.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
-        if (row.value != null) line.addView(TextView(activity).apply {
-            text = row.value
-            setTextColor(0xccffffff.toInt())
-            NativeUi.textSize(this, 28f)
-        }, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(8), 0, 0, 0) })
-        if (row.checked) line.addView(ImageView(activity).apply {
-            setImageDrawable(AppIcons.Vector("check") { Color.WHITE })
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { setMargins(dp(8), 0, 0, 0) })
-        if (row.actionLabel != null && row.onAction != null) {
-            line.addView(TextView(activity).apply {
-                text = row.actionLabel
-                setTextColor(0xccffffff.toInt())
-                NativeUi.textSize(this, 28f)
-                gravity = Gravity.CENTER
-                isFocusable = true
-                setPadding(dp(12), 0, dp(8), 0)
-                setOnClickListener { row.onAction.invoke() }
-            }, LinearLayout.LayoutParams(-2, -1))
-        }
-        line.setOnFocusChangeListener { _, focused -> label.setTypeface(null, if (focused) Typeface.BOLD else Typeface.NORMAL) }
-        line.setOnClickListener { if (!row.keepOpen) dismiss(); row.onClick() }
-        return line
     }
 }

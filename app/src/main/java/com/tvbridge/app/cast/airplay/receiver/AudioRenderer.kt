@@ -37,8 +37,6 @@ internal class AudioRenderer {
     private var pcmBuffer = ByteArray(16384)
     private val bufferInfo = MediaCodec.BufferInfo()
     private var appliedVolume = -1f
-    private var framesPlayed = 0L
-    private var framesDropped = 0L
     private var decodeErrors = 0L
     private var framesWritten = 0L
     private var trackBufferFrames = 0
@@ -81,9 +79,7 @@ internal class AudioRenderer {
             return
         }
         while (queue.size >= queueLimit) {
-            if (queue.pollFirst() != null) {
-                framesDropped++
-            }
+            queue.pollFirst()
         }
         queue.offerLast(frame)
     }
@@ -198,7 +194,6 @@ internal class AudioRenderer {
             if (activeCodec != null) {
                 val index = activeCodec.dequeueInputBuffer(20000)
                 if (index < 0) {
-                    framesDropped++
                     return
                 }
                 val input = if (Build.VERSION.SDK_INT >= 21) {
@@ -209,7 +204,6 @@ internal class AudioRenderer {
                 input.clear()
                 if (frame.size > input.remaining()) {
                     activeCodec.queueInputBuffer(index, 0, 0, 0, 0)
-                    framesDropped++
                     return
                 }
                 input.put(frame)
@@ -292,7 +286,6 @@ internal class AudioRenderer {
             written += result
         }
         framesWritten += (written / (2 * CHANNELS)).toLong()
-        framesPlayed++
     }
 
     private fun writeShorts(data: ShortArray, length: Int) {
@@ -309,7 +302,6 @@ internal class AudioRenderer {
             written += result
         }
         framesWritten += (written / CHANNELS).toLong()
-        framesPlayed++
     }
 
     @Suppress("DEPRECATION")

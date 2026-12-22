@@ -8,6 +8,7 @@ import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import android.view.Surface
+import com.tvbridge.app.cast.CastArbitration
 import com.tvbridge.app.cast.Net
 import com.tvbridge.app.cast.airplay.protocol.AirPlayServer
 import com.tvbridge.app.cast.airplay.protocol.MulticastDnsResponder
@@ -29,6 +30,7 @@ internal class MirrorReceiver(
     private val video = VideoRenderer()
     private val audio = AudioRenderer()
     @Volatile private var closed = false
+    @Volatile private var panelVisible = false
     @Volatile private var endpoint: Pair<NetworkInterface, InetAddress>? = null
     val ready get() = endpoint != null
     private var server: AirPlayServer? = null
@@ -56,6 +58,16 @@ internal class MirrorReceiver(
         if (!closed) video.setSurface(surface)
     }
 
+    fun onPanelShown() {
+        panelVisible = true
+        activeListener?.startAudioOutput()
+    }
+
+    fun onPanelHidden() {
+        panelVisible = false
+        activeListener?.stopAudioOutput()
+    }
+
     fun disconnect() {
         if (!closed) worker.post { server?.disconnectStreamingClient() }
     }
@@ -63,6 +75,7 @@ internal class MirrorReceiver(
     fun close() {
         if (closed) return
         closed = true
+        panelVisible = false
         worker.removeCallbacks(networkCheck)
         worker.post {
             try {
@@ -84,6 +97,7 @@ internal class MirrorReceiver(
         multicast?.let { if (it.isHeld) it.release() }
         multicast = null
         audio.stop()
+        panelVisible = false
         video.reset()
         endpoint = null
         if (closed) return
@@ -95,7 +109,7 @@ internal class MirrorReceiver(
             val config = ReceiverConfiguration(name, identity("device", 6), identity("seed", 32), 1280, 720, 30, PORT)
             val listener = MirrorListener(config.name)
             activeListener = listener
-            val receiver = AirPlayServer(config, listener).also { server = it }
+            val receiver = AirPlayServer(config, listener, CastArbitration.arbiter).also { server = it }
             receiver.start()
             val wifi = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             multicast = wifi?.createMulticastLock("One:AirPlay")?.apply {
@@ -139,6 +153,8 @@ internal class MirrorReceiver(
         override fun onClientConnected(clientName: String?, clientModel: String?) = Unit
         override fun onClientDisconnected() {
             if (!valid) return
+            screenAudio = false
+            stopAudioOutput()
             audio.stop()
             onMirroringStopped()
         }
@@ -149,6 +165,8 @@ internal class MirrorReceiver(
         }
         override fun onMirroringStopped() {
             if (!valid) return
+            panelVisible = false
+            stopAudioOutput()
             video.reset()
             status("在 iPhone 控制中心选择「$displayName」")
         }
@@ -159,17 +177,47 @@ internal class MirrorReceiver(
             if (valid) video.onFrame(accessUnit, timestampNanoseconds, keyFrame)
         }
         @Volatile private var screenAudio = false
+        private val audioLock = Any()
+        private var audioCompressionType = 0
+        private var audioSamplesPerFrame = 0
+        @Volatile private var audioOutputStarted = false
+
+        fun startAudioOutput() {
+            synchronized(audioLock) {
+                if (!valid || !screenAudio || !panelVisible || audioOutputStarted) return
+                audioOutputStarted = true
+                audio.start(audioCompressionType, audioSamplesPerFrame, true)
+            }
+        }
+
+        fun stopAudioOutput() {
+            synchronized(audioLock) {
+                if (!audioOutputStarted) return
+                audioOutputStarted = false
+                audio.stop()
+            }
+        }
+
         override fun onAudioStarted(compressionType: Int, samplesPerFrame: Int, screenAudio: Boolean) {
             if (!valid) return
-            this.screenAudio = screenAudio
-            if (screenAudio) audio.start(compressionType, samplesPerFrame, true)
+            synchronized(audioLock) {
+                this.screenAudio = screenAudio
+                audioCompressionType = compressionType
+                audioSamplesPerFrame = samplesPerFrame
+                if (audioOutputStarted) {
+                    audioOutputStarted = false
+                    audio.stop()
+                }
+            }
+            if (screenAudio) startAudioOutput()
         }
         override fun onAudioFrame(frame: ByteArray, rtpTimestamp: Long) {
-            if (valid && screenAudio) audio.onFrame(frame)
+            if (valid && screenAudio && audioOutputStarted) audio.onFrame(frame)
         }
-        override fun onAudioFlush() { if (valid && screenAudio) audio.flush() }
+        override fun onAudioFlush() { if (valid && screenAudio && audioOutputStarted) audio.flush() }
         override fun onAudioStopped() {
             screenAudio = false
+            stopAudioOutput()
             if (valid) audio.stop()
         }
         override fun onVolume(decibels: Float) { if (valid && screenAudio) audio.setVolume(decibels) }

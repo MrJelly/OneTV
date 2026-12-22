@@ -6,15 +6,32 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.common.C
+import androidx.media3.common.ParserException
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.datasource.ResolvingDataSource
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object NativePlayback {
+    val loadPolicy: LoadErrorHandlingPolicy = object : DefaultLoadErrorHandlingPolicy() {
+        override fun getMinimumLoadableRetryCount(dataType: Int): Int = 3
+        override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val http = generateSequence<Throwable>(info.exception) { it.cause }
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+            return if (info.exception is ParserException || http?.responseCode in listOf(401, 403, 404, 410)) {
+                C.TIME_UNSET
+            } else {
+                super.getRetryDelayMsFor(info)
+            }
+        }
+    }
+
     fun softwareAvailable():Boolean=NativeDecoders.available()
     internal fun lowRam(context: Context): Boolean = android.os.Build.VERSION.SDK_INT <= 21 ||
         (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
@@ -37,7 +54,7 @@ object NativePlayback {
             .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
             .build()
     }
-    fun source(context:Context,url:String,attempt:PlaybackAttempts,policy:LoadErrorHandlingPolicy):MediaSource {
+    fun source(context:Context,url:String,attempt:PlaybackAttempts):MediaSource {
         val request=StreamRequest.parse(url)
         val item=MediaItem.Builder()
             .setUri(request.url)
@@ -52,7 +69,7 @@ object NativePlayback {
             .setUserAgent(request.headers["User-Agent"]?:"One/0.16 AndroidTV").setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(8000).setReadTimeoutMs(30000)
         val data=DefaultDataSource.Factory(context,http)
-        return DefaultMediaSourceFactory(data).setLoadErrorHandlingPolicy(policy).createMediaSource(item)
+        return DefaultMediaSourceFactory(data).setLoadErrorHandlingPolicy(loadPolicy).createMediaSource(item)
     }
     fun browserSource(
         context: Context,
@@ -86,6 +103,7 @@ object NativePlayback {
             }
         }.build()
         return DefaultMediaSourceFactory(DefaultDataSource.Factory(context, data))
+            .setLoadErrorHandlingPolicy(loadPolicy)
             .createMediaSource(item)
     }
 }

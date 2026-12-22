@@ -18,6 +18,12 @@ internal object PlaybackButtonStyle {
     const val ROW_REST_COLOR = 0x8c1c2028.toInt()
     const val ROW_FOCUS_COLOR = 0xd83a4250.toInt()
     const val PANEL_COLOR = 0xb222262d.toInt()
+    const val FOCUS_STROKE_COLOR = 0xd8ffffff.toInt()
+    const val CURRENT_STROKE_COLOR = 0xff81c4d6.toInt()
+    const val REST_STROKE_COLOR = 0x2effffff
+
+    fun listRowStrokeColor(highlighted: Boolean, selected: Boolean) =
+        if (highlighted) FOCUS_STROKE_COLOR else if (selected) CURRENT_STROKE_COLOR else REST_STROKE_COLOR
 
     fun resting(scale: Float, radius: Float, overPage: Boolean = false) = GradientDrawable().apply {
         cornerRadius = radius * scale
@@ -28,13 +34,13 @@ internal object PlaybackButtonStyle {
     fun focused(scale: Float, radius: Float) = GradientDrawable().apply {
         cornerRadius = radius * scale
         setColor(PANEL_COLOR)
-        setStroke((1.8f * scale).roundToInt().coerceAtLeast(1), 0xd8ffffff.toInt())
+        setStroke((1.8f * scale).roundToInt().coerceAtLeast(1), FOCUS_STROKE_COLOR)
     }
 
     fun selected(scale: Float, radius: Float) = GradientDrawable().apply {
         cornerRadius = radius * scale
         setColor(PANEL_COLOR)
-        setStroke((2f * scale).roundToInt().coerceAtLeast(1), 0xff81c4d6.toInt())
+        setStroke((2f * scale).roundToInt().coerceAtLeast(1), CURRENT_STROKE_COLOR)
     }
 
     fun buttonBackground(scale: Float, radius: Float, overPage: Boolean = false, activateAsFocused: Boolean = false) = StateListDrawable().apply {
@@ -107,7 +113,7 @@ internal object PlaybackButtonStyle {
         setColor(PANEL_COLOR)
         setStroke(
             ((if (highlighted) 1.8f else if (selected) 2f else 1.2f) * scale).roundToInt().coerceAtLeast(1),
-            if (highlighted) 0xd8ffffff.toInt() else if (selected) 0xff81c4d6.toInt() else 0x2effffff
+            listRowStrokeColor(highlighted, selected)
         )
     }
 
@@ -116,41 +122,56 @@ internal object PlaybackButtonStyle {
         setColor(if (highlighted) ROW_FOCUS_COLOR else ROW_REST_COLOR)
         setStroke(
             ((if (highlighted) 1.8f else if (selected) 2f else 1.2f) * scale).roundToInt().coerceAtLeast(1),
-            if (highlighted) 0xd8ffffff.toInt() else if (selected) 0xff81c4d6.toInt() else 0x2effffff
+            listRowStrokeColor(highlighted, selected)
         )
     }
 
-    fun listRowStateList(scale: Float, radius: Float = 16f) = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_pressed), listRow(scale, radius, highlighted = true))
-        addState(intArrayOf(android.R.attr.state_focused), listRow(scale, radius, highlighted = true))
-        addState(intArrayOf(android.R.attr.state_selected), listRow(scale, radius, highlighted = true))
-        addState(intArrayOf(), listRow(scale, radius, highlighted = false))
+    fun listRowStateList(scale: Float, radius: Float = 16f, current: Boolean = false, selectedHighlights: Boolean = true) = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), listRow(scale, radius, highlighted = true, selected = current))
+        addState(intArrayOf(android.R.attr.state_focused), listRow(scale, radius, highlighted = true, selected = current))
+        if (selectedHighlights) addState(intArrayOf(android.R.attr.state_selected), listRow(scale, radius, highlighted = true, selected = current))
+        addState(intArrayOf(), listRow(scale, radius, selected = current))
     }
 
-    fun listRowStateListLegacy(scale: Float, radius: Float = 16f) = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_pressed), listRowLegacy(scale, radius, highlighted = true))
-        addState(intArrayOf(android.R.attr.state_focused), listRowLegacy(scale, radius, highlighted = true))
-        addState(intArrayOf(android.R.attr.state_selected), listRowLegacy(scale, radius, highlighted = true))
-        addState(intArrayOf(), listRowLegacy(scale, radius, highlighted = false))
+    fun listRowStateListLegacy(scale: Float, radius: Float = 16f, current: Boolean = false) = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), listRowLegacy(scale, radius, highlighted = true, selected = current))
+        addState(intArrayOf(android.R.attr.state_focused), listRowLegacy(scale, radius, highlighted = true, selected = current))
+        addState(intArrayOf(android.R.attr.state_selected), listRowLegacy(scale, radius, highlighted = true, selected = current))
+        addState(intArrayOf(), listRowLegacy(scale, radius, selected = current))
     }
 
     fun enableSingleTap(view: android.view.View) {
         view.isFocusableInTouchMode = true
+        var longClicked = false
+        val longPress = Runnable { if (view.isPressed && view.isLongClickable) longClicked = view.performLongClick() }
         view.setOnTouchListener { target, event ->
             if (!target.isEnabled) return@setOnTouchListener false
             when (event.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> { target.isPressed = true; true }
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    longClicked = false
+                    target.isPressed = true
+                    target.postDelayed(longPress, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                    true
+                }
                 android.view.MotionEvent.ACTION_MOVE -> {
-                    if (event.x < 0 || event.y < 0 || event.x >= target.width || event.y >= target.height) target.isPressed = false
+                    if (event.x < 0 || event.y < 0 || event.x >= target.width || event.y >= target.height) {
+                        target.isPressed = false
+                        target.removeCallbacks(longPress)
+                    }
                     true
                 }
                 android.view.MotionEvent.ACTION_UP -> {
-                    val click = target.isPressed
+                    val click = target.isPressed && !longClicked
                     target.isPressed = false
+                    target.removeCallbacks(longPress)
                     if (click) target.performClick()
                     true
                 }
-                android.view.MotionEvent.ACTION_CANCEL -> { target.isPressed = false; true }
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    target.isPressed = false
+                    target.removeCallbacks(longPress)
+                    true
+                }
                 else -> false
             }
         }

@@ -13,7 +13,6 @@ import android.widget.*
 import java.io.File
 
 class AppearanceController(private val activity:Activity,private val changed:(keepDialog:Boolean)->Unit){
-    companion object{const val IMAGE=61}
     private var importing=false
     private var wallpaperDialog:AlertDialog?=null
     private var wallpaperRefresh:(()->Unit)?=null
@@ -60,7 +59,14 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
             if(!draft.available(mode))return
             draft.selection=mode;draft.busy=true
             AppThreads.onIo(onRejected={draft.busy=false;message("任务繁忙，请稍后重试")}){val error=try{draft.commit();null}catch(e:Throwable){e.message?:"壁纸切换失败"}
-                activity.runOnUiThread{draft.busy=false;if(error==null){if(draft.dismissed)draft.dispose()else dialog?.dismiss();if(!activity.isFinishing)changed(false)}else if(draft.dismissed)draft.dispose()else message(error)}
+                activity.runOnUiThread{
+                    draft.busy=false
+                    if(error==null){
+                        val wasDismissed=draft.dismissed
+                        if(wasDismissed)draft.dispose()else dialog?.dismiss()
+                        if(!activity.isFinishing)changed(wasDismissed)
+                    }else if(draft.dismissed)draft.dispose()else message(error)
+                }
             }
         }
         fun refreshTiles(){
@@ -69,7 +75,7 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
                 val preview=previews.getValue(mode);preview.removeAllViews()
                 val bitmap=draft.thumbnail(mode)
                 if(bitmap!=null)preview.addView(ImageView(activity).apply{scaleType=ImageView.ScaleType.CENTER_CROP;setImageBitmap(bitmap)},FrameLayout.LayoutParams(-1,-1))
-                else preview.addView(TextView(activity).apply{text="暂无";gravity=Gravity.CENTER;NativeUi.textSize(this,28f);setTextColor(GlassUi.muted(activity))},FrameLayout.LayoutParams(-1,-1))
+                else preview.addView(TextView(activity).apply{text="暂无";gravity=Gravity.CENTER;NativeUi.textSize(this,30f);setTextColor(GlassUi.muted(activity))},FrameLayout.LayoutParams(-1,-1))
                 tile.isEnabled=draft.available(mode);tile.isFocusable=tile.isEnabled
                 preview.invalidate()
             }
@@ -99,7 +105,7 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
         val buttons=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER}
         val wallpaperButtonWidth=listOf("确认","刷新壁纸","上传图片").maxOf{Button(activity).apply{NativeUi.textSize(this,30f)}.paint.measureText(it)+dp(16)}.toInt().coerceIn(dp(80),dp(200))
         fun makeButton(text:String,action:()->Unit){
-            val button=Button(activity).apply{setText(text);NativeUi.textSize(this,30f);setTextColor(GlassUi.colors(activity));isAllCaps=false;maxLines=1;minWidth=0;minimumWidth=0;minHeight=0;minimumHeight=0;if(android.os.Build.VERSION.SDK_INT>=21){backgroundTintList=null;stateListAnimator=null;elevation=0f};setPadding(dp(8),0,dp(8),0);background=GlassUi.surface(this,18f,faint=true);setOnClickListener{if(draft.busy)message("正在处理图片，请稍候")else action()};NativeUi.touchClicks(this)}
+            val button=Button(activity).apply{setText(text);NativeUi.textSize(this,30f);setTextColor(GlassUi.colors(activity));isAllCaps=false;maxLines=1;minWidth=0;minimumWidth=0;minHeight=0;minimumHeight=0;if(android.os.Build.VERSION.SDK_INT>=21){backgroundTintList=null;stateListAnimator=null;elevation=0f};setPadding(dp(8),0,dp(8),0);background=GlassUi.surface(this,18f);setOnClickListener{if(draft.busy)message("正在处理图片，请稍候")else action()};NativeUi.touchClicks(this)}
             buttons.addView(button,LinearLayout.LayoutParams(wallpaperButtonWidth,dp(40)).apply{if(buttons.childCount>0)leftMargin=dp(10)})
         }
         makeButton("确认"){confirm()}
@@ -110,7 +116,7 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
         makeButton("上传图片"){received()}
         val body=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;addView(row);addView(buttons,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(10)})}
         dialog=NativeUi.show(AlertDialog.Builder(activity).setTitle("桌面背景").setView(body))
-        wallpaperDialog=dialog;wallpaperRefresh={refreshTiles()}
+        wallpaperDialog=dialog;wallpaperRefresh={refreshTiles()};NativeUi.registerBackgroundDialog(dialog)
         val shownDialog=dialog
         dialog.setOnDismissListener{
             NativeUi.handleExternalDismiss(shownDialog);draft.dismissed=true
@@ -127,13 +133,7 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
             message("暂无可上传的图片，请在设置页手机连接扫码上传");return}
         uploadDialog=NativeUi.show(AlertDialog.Builder(activity).setTitle("选择背景")
             .setNegativeButton("取消",null),listIcons=List(files.size){"folder"},listItems=files.map{it.name},onListItem={which->importWallpaper(Uri.fromFile(files[which]))})
-    }
-    fun onResult(request:Int,result:Int,data:Intent?):Boolean {
-        if(request!=IMAGE)return false
-        if(result!=Activity.RESULT_OK)return true
-        val uri=data?.data?:return true
-        importWallpaper(uri)
-        return true
+        uploadDialog?.let{NativeUi.registerBackgroundDialog(it)}
     }
     private fun importWallpaper(uri:Uri){
         val draft=wallpaperDraft?:return
@@ -153,6 +153,10 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
 }
 
 private class HomeColumnWheel(context: Context, current: Int) : SeekBar(context) {
+    private companion object {
+        val BALL_COLORS = intArrayOf(0xffffffff.toInt(),0xffeee7f1.toInt(),0xffd8d8e6.toInt())
+        val BALL_STOPS = floatArrayOf(0f,.33f,1f)
+    }
     private val values = HomeAppearance.columnRange
     private val centerValue = (values.first + values.last) / 2
     private val offset = if (Build.VERSION.SDK_INT >= 26) 0 else values.first
@@ -163,6 +167,13 @@ private class HomeColumnWheel(context: Context, current: Int) : SeekBar(context)
     private val highlightFill = if (dark) 0x2effffff else 0x33000000
     private val highlightPath = android.graphics.Path()
     private val highlightArc = android.graphics.RectF()
+    private val valueLabels = values.map { it.toString() }
+    private var ballShader: android.graphics.RadialGradient? = null
+    private var gleamShader: android.graphics.RadialGradient? = null
+    private var badgeShader: android.graphics.LinearGradient? = null
+    private var shaderX = Float.NaN
+    private var shaderY = Float.NaN
+    private var shaderLabelY = Float.NaN
     private var downX = 0f
     private var dragAnchorX = 0f
     private var dragging = false
@@ -221,16 +232,27 @@ private class HomeColumnWheel(context: Context, current: Int) : SeekBar(context)
         pen.color = 0x66f5f1e8.toInt()
         canvas.drawPath(roundedRectPath(start-r,y-r,x+r,y+r,r,highlightPath,highlightArc),pen)
         val ball = 22f * scale
-        pen.color = 0xffffffff.toInt()
-        pen.shader = android.graphics.RadialGradient(x-ball*.28f,y-ball*.44f,ball*1.55f,
-            intArrayOf(0xffffffff.toInt(),0xffeee7f1.toInt(),0xffd8d8e6.toInt()),
-            floatArrayOf(0f,.33f,1f),android.graphics.Shader.TileMode.CLAMP)
-        canvas.drawCircle(x,y,ball,pen)
         val gleamX = x - ball * .25f
         val gleamY = y - ball * .38f
         val gleamRadius = ball * .38f
-        pen.shader = android.graphics.RadialGradient(gleamX, gleamY, gleamRadius,
-            0xffffffff.toInt(), 0x00ffffff, android.graphics.Shader.TileMode.CLAMP)
+        val labelY = height * .76f
+        val badge = 21f * scale
+        if (shaderX != x || shaderY != y || shaderLabelY != labelY) {
+            shaderX = x
+            shaderY = y
+            shaderLabelY = labelY
+            ballShader = android.graphics.RadialGradient(x-ball*.28f,y-ball*.44f,ball*1.55f,
+                BALL_COLORS,
+                BALL_STOPS,android.graphics.Shader.TileMode.CLAMP)
+            gleamShader = android.graphics.RadialGradient(gleamX, gleamY, gleamRadius,
+                0xffffffff.toInt(), 0x00ffffff, android.graphics.Shader.TileMode.CLAMP)
+            badgeShader = android.graphics.LinearGradient(x,labelY-badge,x,labelY+badge,
+                0x66ffffff,highlightFill,android.graphics.Shader.TileMode.CLAMP)
+        }
+        pen.color = 0xffffffff.toInt()
+        pen.shader = ballShader
+        canvas.drawCircle(x,y,ball,pen)
+        pen.shader = gleamShader
         canvas.drawCircle(gleamX, gleamY, gleamRadius, pen)
         pen.shader = null
         pen.style = Paint.Style.STROKE
@@ -239,11 +261,8 @@ private class HomeColumnWheel(context: Context, current: Int) : SeekBar(context)
         canvas.drawCircle(x,y,ball-scale,pen)
         pen.style = Paint.Style.FILL
 
-        val labelY = height * .76f
-        val badge = 21f * scale
         pen.alpha = 255
-        pen.shader = android.graphics.LinearGradient(x,labelY-badge,x,labelY+badge,
-            0x66ffffff,highlightFill,android.graphics.Shader.TileMode.CLAMP)
+        pen.shader = badgeShader
         canvas.drawPath(roundedRectPath(x-badge,labelY-badge,x+badge,labelY+badge,r,highlightPath,highlightArc),pen)
         pen.shader = null
         pen.style = Paint.Style.STROKE
@@ -251,12 +270,13 @@ private class HomeColumnWheel(context: Context, current: Int) : SeekBar(context)
         pen.color = 0x55ffffff
         canvas.drawPath(roundedRectPath(x-badge,labelY-badge,x+badge,labelY+badge,r,highlightPath,highlightArc),pen)
         pen.style = Paint.Style.FILL
+        var labelIndex = 0
         for (value in values) {
             val selected = value == columns
             pen.color = if (selected) activeColor else labelColor
             pen.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             val baseline = labelY - (pen.ascent() + pen.descent()) / 2f
-            canvas.drawText(value.toString(),start+(value-values.first)*step,baseline,pen)
+            canvas.drawText(valueLabels[labelIndex++],start+(value-values.first)*step,baseline,pen)
         }
     }
 

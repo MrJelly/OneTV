@@ -35,11 +35,6 @@ internal class AudioStreamReceiver @Throws(IOException::class) constructor(
     private var resendSequence: Int = 0
     private var controlSequence: Int = 0
 
-    private var packetsDelivered: Long = 0
-    private var packetsSkipped: Long = 0
-    private var resendsRequested: Long = 0
-    private var packetsReceived: Long = 0
-
     fun dataPort(): Int {
         return dataSocket.localPort
     }
@@ -105,7 +100,6 @@ internal class AudioStreamReceiver @Throws(IOException::class) constructor(
                 continue
             }
             if (type == 0x60) {
-                packetsReceived++
                 enqueue(buffer, 0, length)
             }
         }
@@ -195,7 +189,6 @@ internal class AudioStreamReceiver @Throws(IOException::class) constructor(
         request[6] = (count shr 8).toByte()
         request[7] = count.toByte()
         controlSequence = (controlSequence + 1) and 0xFFFF
-        resendsRequested++
         try {
             controlSocket.send(DatagramPacket(request, request.size, clientAddress, clientControlPort))
         } catch (error: IOException) {
@@ -214,7 +207,6 @@ internal class AudioStreamReceiver @Throws(IOException::class) constructor(
             }
             val waiting = (highestSequence - nextSequence).toShort().toInt()
             if (waiting > reorderWindow) {
-                packetsSkipped++
                 nextSequence = (nextSequence + 1) and 0xFFFF
                 continue
             }
@@ -232,7 +224,6 @@ internal class AudioStreamReceiver @Throws(IOException::class) constructor(
             ReceiverLog.e(TAG, "Audio decryption failed", error)
             return
         }
-        packetsDelivered++
         listener.onAudioFrame(payload, timestamp)
     }
 

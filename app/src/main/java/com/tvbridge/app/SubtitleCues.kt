@@ -1,6 +1,7 @@
 package com.tvbridge.app
 
 object SubtitleCues {
+    private val markupTag = Regex("<[^>]*>")
     data class Cue(val startMs: Long, val endMs: Long, val text: String)
 
     fun parse(input: String): List<Cue> {
@@ -65,7 +66,7 @@ object SubtitleCues {
     }
 
     private fun cleanText(raw: String): String {
-        return raw.replace(Regex("<[^>]*>"), "")
+        return raw.replace(markupTag, "")
             .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")

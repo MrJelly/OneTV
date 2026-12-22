@@ -62,8 +62,8 @@ android {
         applicationId 'com.tvbridge.app'
         minSdk (modernArmv7Apk ? 21 : 19)
         targetSdk 35
-        versionCode 97
-        versionName '1.24'
+        versionCode 98
+        versionName '1.25'
 
         resConfigs "zh", "en"
         buildConfigField 'boolean', 'KITKAT_APK', kitkatApk.toString()
@@ -83,7 +83,7 @@ android {
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = '17' }
-    testOptions { unitTests.returnDefaultValues = true }
+    testOptions { unitTests.returnDefaultValues = true; unitTests.includeAndroidResources = true; unitTests.all { testLogging { exceptionFormat 'full' } } }
     signingConfigs {
         if (signRelease) {
             release {
@@ -107,7 +107,7 @@ android {
     }
     packagingOptions {
         resources {
-            excludes += ['kotlin/**', 'META-INF/*.kotlin_module', 'META-INF/versions/**', 'DebugProbesKt.bin']
+            excludes += ['kotlin/**', 'META-INF/*.kotlin_module', 'META-INF/versions/**', 'DebugProbesKt.bin', 'kotlin-tooling-metadata.json', 'androidsupportmultidexversion.txt', 'META-INF/*.version']
         }
         jniLibs {
             excludes += ['**/arm64-v8a/libconscrypt_jni.so', '**/x86/**', '**/x86_64/**']

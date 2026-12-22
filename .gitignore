@@ -9,7 +9,6 @@ design/
 *.jks
 *.keystore
 *.pem
-!app/src/main/assets/legacy-ca.pem
 *.p12
 *.apk
 *.aab

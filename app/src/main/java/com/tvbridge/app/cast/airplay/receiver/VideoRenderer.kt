@@ -65,8 +65,6 @@ internal class VideoRenderer {
     private var cachedBytes = 0
     private var cacheValid = false
     private val bufferInfo = MediaCodec.BufferInfo()
-    private var framesDecoded = 0L
-    private var framesDropped = 0L
     private var lastPresentation = 0L
 
     @Synchronized
@@ -336,7 +334,6 @@ internal class VideoRenderer {
                 if (buffer == null || buffer.capacity() < frame.data.size) {
                     ReceiverLog.w(TAG, "Frame of ${frame.data.size} bytes does not fit the input buffer")
                     activeCodec.queueInputBuffer(index, 0, 0, frame.presentationMicroseconds, 0)
-                    framesDropped++
                     return
                 }
                 buffer.clear()
@@ -354,7 +351,6 @@ internal class VideoRenderer {
             }
             drainOutput(0)
             if (System.currentTimeMillis() > deadline) {
-                framesDropped++
                 ReceiverLog.w(TAG, "No decoder input buffer for 500 ms, dropping a frame")
                 return
             }
@@ -385,7 +381,6 @@ internal class VideoRenderer {
                         publishSize(it.first, it.second)
                     }
                 }
-                framesDecoded++
             } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 runCatching {
                     activeCodec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)

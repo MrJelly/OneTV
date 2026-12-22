@@ -61,10 +61,6 @@ object CastReceiver {
     fun playerPort(): CastPlayerPort? = port
     fun castSession(): CastSession? = session
     fun stopSession() { session?.stop() }
-    internal fun hasActivePlayback(): Boolean = when (session?.state) {
-        TransportState.TRANSITIONING, TransportState.PLAYING, TransportState.PAUSED_PLAYBACK -> true
-        else -> false
-    }
     internal fun isCurrent(request: SurfaceRequest): Boolean =
         session === request.session && request.session.mediaGeneration() == request.generation &&
             SystemClock.elapsedRealtime() < request.expiresAt
@@ -96,7 +92,7 @@ object CastReceiver {
         val registry = SubscriptionRegistry()
         events = registry
         val playerPort = CastPlayerPort(app)
-        val castSession = CastSession(playerPort)
+        val castSession = CastSession(playerPort, arbiter = CastArbitration.arbiter)
         playerPort.session = castSession
         playerPort.onSurfaceRequested = { uri, title, generation, prepare ->
             surfaceCast(SurfaceRequest(castSession, generation, uri, title, SystemClock.elapsedRealtime() + SURFACE_TIMEOUT_MS, prepare))
@@ -164,6 +160,7 @@ object CastReceiver {
     }
 
     private fun stopDlna() {
+        session?.takeIf { it.state != TransportState.STOPPED }?.stop()
         watcher?.shutdownNow()
         watcher = null
         agent?.stop()
@@ -194,7 +191,7 @@ object CastReceiver {
 
     private fun surfaceCast(request: SurfaceRequest) {
         if (!isCurrent(request)) return
-        if (AirPlayReceiver.inUse) {
+        if (CastArbitration.arbiter.ownerKind() == CastKind.AIRPLAY) {
             request.session.stop()
             return
         }

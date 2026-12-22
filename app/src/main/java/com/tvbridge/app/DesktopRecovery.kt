@@ -98,7 +98,7 @@ object DesktopRecovery {
         return SystemClock.elapsedRealtime()-at<ms
     }
     fun startAfterStopOverStock(context:Context):Boolean{
-        if(Build.VERSION.SDK_INT<24||DesktopGuardService.connected||InstallHandoff.active(context))return false
+        if(Build.VERSION.SDK_INT<24||DesktopGuardService.connected||InstallHandoff.active(context)||!DesktopTakeover.wanted(context))return false
         if(SystemClock.elapsedRealtime()<180000)return false
         if(!DesktopTakeover.screenReady(context))return false
         if(!stockHomeSinceHomeLeft(context)||!stockHomeSeenWithin(context,5000))return false

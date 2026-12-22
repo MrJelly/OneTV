@@ -5,7 +5,7 @@ import android.os.Build
 import android.view.Gravity
 import android.widget.*
 
-class UpdateController(private val activity:Activity,private val installer:ApkInstaller){
+class UpdateController(private val activity:Activity){
     private var request:GithubUpdates.Request?=null
     private var dialog:AlertDialog?=null
     private var destroyed=false
@@ -55,7 +55,7 @@ class UpdateController(private val activity:Activity,private val installer:ApkIn
                 val cancelled=work.cancelled();request=null;waiting.dismiss()
                 if(!available()||cancelled)return@runOnUiThread
                 val downloaded=file
-                if(error==null&&downloaded!=null)installer.request(downloaded)
+                if(error==null&&downloaded!=null)ApkInstaller.of(activity).request(downloaded)
                 else NativeUi.show(AlertDialog.Builder(activity).setTitle("更新未完成").setMessage(error?:"更新下载失败").setPositiveButton("重试"){_,_->download(release)}.setNegativeButton("关闭",null))
             }
         }

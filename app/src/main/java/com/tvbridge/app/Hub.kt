@@ -85,6 +85,7 @@ object Hub {
         if(server!=null)return
         val app=context.applicationContext
         val bundleVersion=runCatching{app.packageManager.getPackageInfo(app.packageName,0).lastUpdateTime}.getOrDefault(0L)
+        val versionName=runCatching{app.packageManager.getPackageInfo(app.packageName,0).versionName}.getOrNull()
         fun webp(drawable:android.graphics.drawable.Drawable):ByteArray{
             val bitmap=android.graphics.Bitmap.createBitmap(192,192,android.graphics.Bitmap.Config.ARGB_8888)
             drawable.setBounds(0,0,192,192);drawable.draw(android.graphics.Canvas(bitmap))
@@ -223,11 +224,25 @@ object Hub {
                     return@LanServer ok
                 }
                 if(cmd in setOf("liveImport","liveSubscribe","liveSource","liveFavorite","liveRemove","liveDirect")){
-                    val ok=when(cmd){"liveImport"->live.importText(value);"liveSubscribe"->live.subscribe(value);"liveSource"->{live.selectSource(value);true};"liveFavorite"->{live.toggleFavorite(value);true};"liveRemove"->{live.removeSource(value);true};else->{val item=JSONObject(value);live.addDirect(item.optString("name"),item.optString("url"))}}
-                    main.post{activity?.liveUpdated(cmd=="liveSource")};return@LanServer ok
+                    val ok=when(cmd){
+                        "liveImport"->live.importText(value)
+                        "liveSubscribe"->live.subscribe(value,activate=true)
+                        "liveSource"->live.selectSource(value).also{done->
+                            if(!done)textMessage.set("切换失败：直播源不存在")
+                        }
+                        "liveFavorite"->live.toggleFavorite(value).also{done->
+                            if(!done)textMessage.set("收藏失败：频道不存在，或收藏已达上限 ${LiveRepository.MAX_FAVORITES} 个")
+                        }
+                        "liveRemove"->live.removeSource(value).also{done->
+                            if(!done)textMessage.set("删除失败：直播源不存在")
+                        }
+                        else->{val item=JSONObject(value);live.addDirect(item.optString("name"),item.optString("url"))}
+                    }
+                    if(ok)main.post{activity?.liveUpdated(cmd=="liveSource")}
+                    return@LanServer ok
                 }
                 if(activity?.visible!=true&&BrowserActivity.active==null&&GeckoPluginBridge.remoteState==null&&cmd in setOf("up","down","left","right","ok","back","menu","home","recents")){
-                    if(adb.tryAutoConnect()||ShizukuBridge.isReady()){
+                    if(adb.tryAutoConnect()){
                         if(adb.command(cmd))return@LanServer true
                     }
                     if(DesktopGuardService.performSystemAction(cmd)||PointerGestures.performSystemAction(cmd))return@LanServer true
@@ -291,7 +306,7 @@ object Hub {
                 }
                 if(result){return@LanServer true}
                 if(cmd.startsWith("browser")){return@LanServer false}
-                if(adb.tryAutoConnect()||ShizukuBridge.isReady()){
+                if(adb.tryAutoConnect()){
                     if(adb.command(cmd))return@LanServer true
                 }
                 if(DesktopGuardService.performSystemAction(cmd)||PointerGestures.performSystemAction(cmd))return@LanServer true
@@ -301,7 +316,32 @@ object Hub {
                 s.weatherSearch{query->org.json.JSONArray().apply{HomeWeather.searchCities(app,query).forEach{choice->
                     put(JSONObject().put("name",choice.name).put("detail",choice.detail).put("lat",choice.lat).put("lon",choice.lon))
                 }}.toString()}
-                s.capabilities{JSONObject().put("browserSettings",BrowserStores(app).settings.snapshot()).put("browser",JSONObject(BrowserActivity.active?.remotePlaybackState()?:GeckoPluginBridge.remoteState?:"{}").apply{if(!has("history"))put("history",BrowserStores(app).history.toJson())}).put("weatherCity",HomeWeather.manualLabel(app)).put("appearance",if(HomeAppearance.dark(app))"dark"else "light").put("systemRemote",adb.ready).put("adbEnabled",adb.enabled()).put("adbReady",adb.ready).put("adbMessage",adb.message).put("engineNeeded",false).put("engineInstalled",true).put("pointerInputReady",pointerInputReady).put("pointerReady",GlobalPointer.enabled&&pointerInputReady).put("overlayAllowed",GlobalPointer.canShow(app)).put("foreground",activity?.visible==true||BrowserActivity.active!=null||GeckoPluginBridge.remoteState!=null).put("version",app.packageManager.getPackageInfo(app.packageName,0).versionName).put("bootEnabled",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getBoolean("boot",false)).put("bootState",app.getSharedPreferences("startup",Context.MODE_PRIVATE).getString("boot_status","unknown")).toString()}
+                s.capabilities{
+                    val stores=BrowserStores(app)
+                    val startup=app.getSharedPreferences("startup",Context.MODE_PRIVATE)
+                    val browserState=JSONObject(BrowserActivity.active?.remotePlaybackState()?:GeckoPluginBridge.remoteState?:"{}")
+                    if(!browserState.has("history"))browserState.put("history",stores.history.toJson())
+                    val pointerReady=pointerInputReady
+                    JSONObject()
+                        .put("browserSettings",stores.settings.snapshot())
+                        .put("browser",browserState)
+                        .put("weatherCity",HomeWeather.manualLabel(app))
+                        .put("appearance",if(HomeAppearance.dark(app))"dark"else "light")
+                        .put("systemRemote",adb.ready)
+                        .put("adbEnabled",adb.enabled())
+                        .put("adbReady",adb.ready)
+                        .put("adbMessage",adb.message)
+                        .put("engineNeeded",false)
+                        .put("engineInstalled",true)
+                        .put("pointerInputReady",pointerReady)
+                        .put("pointerReady",GlobalPointer.enabled&&pointerReady)
+                        .put("overlayAllowed",GlobalPointer.canShow(app))
+                        .put("foreground",activity?.visible==true||BrowserActivity.active!=null||GeckoPluginBridge.remoteState!=null)
+                        .put("version",versionName)
+                        .put("bootEnabled",startup.getBoolean("boot",false))
+                        .put("bootState",startup.getString("boot_status","unknown"))
+                        .toString()
+                }
                 s.liveImport{live.importReader(it)};s.liveData{live.snapshot(it)};s.appsData{appsSnapshot(it)};s.appArtwork{appArtwork(it)};s.liveMessage{live.lastMessage};s.playbackData{PlaybackDiagnostics.snapshot()};s.textMessage{textMessage.get().orEmpty().also{textMessage.remove()}};s.start()
             };error=""
         }catch(e:Exception){error=e.message.orEmpty();server=null}

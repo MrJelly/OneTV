@@ -87,14 +87,20 @@
       return JSON.stringify({count: count, playing: playing});
     },
     clear: function () { refs = []; if (window.__oneSelectedVideo && !connected(window.__oneSelectedVideo)) delete window.__oneSelectedVideo; },
+    blurEditable: function () {
+      documents().forEach(function (d) {
+        var e = d.activeElement;
+        if (e && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' || e.isContentEditable) && e.blur) e.blur();
+      });
+    },
     selectVideo: function (id) {
       var v = refs[id]; if (!connected(v) || v.tagName !== 'VIDEO') return false;
       documents().forEach(function (d) { var all = d.querySelectorAll('video'); for (var i = 0; i < all.length; i++) if (all[i] !== v) all[i].pause(); });
-      window.__oneSelectedVideo = v; refs = []; return true;
+      window.__onePageTools.blurEditable(); window.__oneSelectedVideo = v; refs = []; return true;
     },
     activate: function (id, label) {
       var e = refs[id]; if (!connected(e) || text(e) !== label || !visible(e)) return false;
-      refs = []; delete window.__oneSelectedVideo; e.click(); return true;
+      refs = []; delete window.__oneSelectedVideo; window.__onePageTools.blurEditable(); e.click(); return true;
     }
   };
 })();

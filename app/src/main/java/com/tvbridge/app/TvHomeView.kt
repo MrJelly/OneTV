@@ -22,7 +22,12 @@ import android.widget.Button
 import kotlin.math.roundToInt
 
 class TvHomeView(context:Context,private val liveAction:Runnable,private val filesAction:Runnable,settings:Runnable,refresh:Runnable,private val browseAction:Runnable=Runnable{}):ViewGroup(context){
+    private companion object {
+        val RING_COLORS = intArrayOf(0xfaffffff.toInt(), 0xccffffff.toInt(), 0xebffffff.toInt())
+        val RING_STOPS = floatArrayOf(0f, 0.55f, 1f)
+    }
     private val paint=android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val backdropReady: () -> Unit = { invalidate() }
     private val regular=Typeface.create("sans-serif",Typeface.NORMAL)
     private val bold=Typeface.create("sans-serif",Typeface.BOLD)
     private val medium=if(android.os.Build.VERSION.SDK_INT>=28)Typeface.create(Typeface.SANS_SERIF,500,false) else Typeface.create("sans-serif-medium",Typeface.NORMAL)
@@ -39,7 +44,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             val loaded = runCatching { HomeCalendar.load(app) }.getOrNull()
             AppThreads.main.post {
                 calendar = loaded
-                cachedClockKey = ""
+                cachedClockMinute = Long.MIN_VALUE
                 invalidate()
             }
         }
@@ -96,6 +101,8 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     private var catalogRefreshPending=false
     private val artInFlight=mutableSetOf<String>()
     private var currentFolders: Map<String, List<String>> = emptyMap()
+    private class FolderArtCache(val membersKey: String, val squareIds: Set<String>, val artwork: HomeFolderArtwork)
+    private val folderArtCache = mutableMapOf<String, FolderArtCache>()
     private var currentEntries: Map<String, LauncherApps.Entry> = emptyMap()
     private val stockHomeId get() = LauncherApps.STOCK_HOME_ID
     private var stockHomeEntry: LauncherApps.Entry? = null
@@ -253,12 +260,14 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val entries=launcherApps.installed().associateBy{it.component.flattenToString()}
         currentFolders=folders
         currentEntries=entries
+        folderArtCache.keys.retainAll(folders.keys)
         val stockEntry=launcherApps.stockHomeEntry()
         stockHomeEntry=stockEntry
         val order=baseOrder
-        val cold=entries.values.filter{!launcherApps.squareCached(it)}
-        if(cold.isNotEmpty()||(stockEntry!=null&&!launcherApps.squareCached(stockEntry))){
-            val queue=(order.mapNotNull{entries[it]}+cold+listOfNotNull(stockEntry)).distinct()
+        val queue=HomeArtPolicy.queueIds(order,folders)
+            .mapNotNull{id->entries[id]?:if(id==stockHomeId)stockEntry else null}
+            .filter{!launcherApps.squareCached(it)}
+        if(queue.isNotEmpty()){
             val fresh=queue.filter{artInFlight.add(it.component.flattenToString())}
             if(fresh.isNotEmpty()){
                 AppThreads.onIo{
@@ -312,7 +321,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 val tile=baseTile(name)
                 tile.tag=id
                 tile.role="module"
-                tile.banner=folderArtwork(folders.getValue(id))
+                tile.banner=folderArtwork(id,folders.getValue(id))
                 tile.setOnClickListener{if(!placeMovingTile(tile))showFolder(name)}
                 tile.setOnLongClickListener{appMenu.openerDownTime=appMenu.heldConfirmDownTime;appMenu.show(tile);true}
                 NativeUi.touchClicks(tile);tile.isFocusableInTouchMode=true
@@ -456,13 +465,19 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
 
     private fun moduleArtwork(id:String):android.graphics.drawable.Drawable?=AppModules.square(context,id)
 
-    private fun folderArtwork(members:List<String>):HomeFolderArtwork{
-        val previews=members.take(9).mapNotNull{key->
-            val entry=currentEntries[key]?:if(key==stockHomeId)stockHomeEntry else null
+    private fun folderArtwork(folderId:String,members:List<String>):HomeFolderArtwork{
+        val preview=members.take(9).map{key->key to (currentEntries[key]?:if(key==stockHomeId)stockHomeEntry else null)}
+        val membersKey=preview.joinToString("|"){(key,entry)->"$key:${entry?.updated?:0}"}
+        val squareIds=preview.filter{(_,entry)->entry!=null&&launcherApps.squareCached(entry)}.map{it.first}.toSet()
+        val cached=folderArtCache[folderId]
+        if(cached!=null&&HomeArtPolicy.folderArtReusable(cached.membersKey,cached.squareIds,membersKey,squareIds))return cached.artwork
+        val previews=preview.mapNotNull{(key,entry)->
             if(entry!=null)runCatching{(if(launcherApps.squareCached(entry))launcherApps.squareIcon(entry) else launcherApps.icon(entry)).let{it to true}}.getOrNull()
             else moduleArtwork(key)?.let{it to true}
         }
-        return HomeFolderArtwork(previews)
+        val artwork=HomeFolderArtwork(previews)
+        folderArtCache[folderId]=FolderArtCache(membersKey,squareIds,artwork)
+        return artwork
     }
 
     private fun applyTileArt(entry:LauncherApps.Entry){
@@ -479,8 +494,8 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 tile.invalidate()
             }else if(tag is String&&tag.startsWith("folder:")){
                 val members=currentFolders[tag].orEmpty()
-                if(key in members){
-                    tile.banner=folderArtwork(members)
+                if(key in members.take(9)){
+                    tile.banner=folderArtwork(tag,members)
                     tile.invalidate()
                 }
             }
@@ -520,9 +535,10 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val dialog=android.app.Dialog(context)
         val backdrop=object:android.widget.FrameLayout(context){
             private val backdropPaint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            private val ready: () -> Unit = { invalidate() }
             init{setWillNotDraw(false);setOnClickListener{dialog.dismiss()}}
             override fun onDraw(canvas:Canvas){
-                HomeAppearance.drawBackdrop(context,canvas,width,height,darkHome,backdropPaint){invalidate()}
+                HomeAppearance.drawBackdrop(context,canvas,width,height,darkHome,backdropPaint,ready)
                 canvas.drawColor(0x99000000.toInt())
             }
         }
@@ -762,16 +778,20 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         }
     }
     private fun tileLabel(tile: AppTileView): String {
-        val key = "${tile.title}|${tile.width}|${(28f * scale).toInt()}"
-        labelCache[tile]?.let { if (it[0] == key) return it[1] as String }
+        val textSize = (28f * scale).toInt()
+        labelCache[tile]?.let {
+            if (it[0] == tile.title && it[1] == tile.width && it[2] == textSize) return it[3] as String
+        }
         paint.typeface = regular
         paint.textSize = 28f * scale
         val label = android.text.TextUtils.ellipsize(tile.title, paint, tile.width.toFloat(), android.text.TextUtils.TruncateAt.END).toString()
-        labelCache[tile] = arrayOf(key, label)
+        labelCache[tile] = arrayOf(tile.title, tile.width, textSize, label)
         return label
     }
     private val selectedTitlePaint=android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
-    private var selectedTitleKey=""
+    private var selectedTitleText=""
+    private var selectedTitleWidth=-1
+    private var selectedTitleScale=0f
     private var selectedTitleLayout:android.text.StaticLayout?=null
     private val selectedTitleBounds=RectF()
     @Suppress("DEPRECATION")
@@ -779,13 +799,14 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         selectedTitlePaint.textSize=28f*scale;selectedTitlePaint.typeface=bold
         val desired=kotlin.math.ceil(selectedTitlePaint.measureText(tile.title)).toInt().coerceAtLeast(tile.width)
         val labelWidth=minOf(desired,(tile.width*2.4f).toInt(),(width-48*scale).toInt()).coerceAtLeast(1)
-        val key="${tile.title}|$labelWidth|$scale"
-        if(key!=selectedTitleKey||selectedTitleLayout==null){
+        if(tile.title!=selectedTitleText||labelWidth!=selectedTitleWidth||scale!=selectedTitleScale||selectedTitleLayout==null){
             val first=selectedTitlePaint.breakText(tile.title,true,labelWidth.toFloat(),null)
             val text=if(first>=tile.title.length)tile.title else tile.title.take(first)+"\n"+
                 android.text.TextUtils.ellipsize(tile.title.substring(first),selectedTitlePaint,labelWidth.toFloat(),android.text.TextUtils.TruncateAt.END)
             selectedTitleLayout=android.text.StaticLayout(text,selectedTitlePaint,labelWidth,android.text.Layout.Alignment.ALIGN_CENTER,1f,0f,false)
-            selectedTitleKey=key
+            selectedTitleText=tile.title
+            selectedTitleWidth=labelWidth
+            selectedTitleScale=scale
         }
         return selectedTitleLayout!!
     }
@@ -797,9 +818,14 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         strokeJoin = Paint.Join.ROUND
     }
     private val arrowPath = Path()
-    private var cachedClockKey = ""
+    private var cachedClockMinute = Long.MIN_VALUE
+    private var cachedClockZone = ""
     private var cachedTimeText = ""
+    private var cachedHourText = ""
+    private var cachedMinuteText = ""
     private var cachedDateText = ""
+    private var cachedSubtitleText = ""
+    private val weatherMetrics = Paint.FontMetrics()
     private class BakedShadow(val bitmap: Bitmap, val ext: Int)
     private var bakedShadow: BakedShadow? = null
     private var bakedShadowW = 0
@@ -811,6 +837,12 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     private var lastGlowColor = 0
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val ringRect = RectF()
+    private val ringPath = Path()
+    private val bakedRect = RectF()
+    private val bakedPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var ringShader: android.graphics.LinearGradient? = null
+    private var ringShaderTop = 0f
+    private var ringShaderBottom = 0f
     private val ringHsv = FloatArray(3)
     private fun focusGlow(w: Int, h: Int): BakedShadow? {
         if (w <= 0 || h <= 0) return null
@@ -820,11 +852,11 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val bitmap = Bitmap.createBitmap(w + 2 * ext, h + 2 * ext, Bitmap.Config.ARGB_8888)
         val bc = Canvas(bitmap)
         bc.translate(ext.toFloat(), ext.toFloat())
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.color = Color.WHITE
-        p.maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        bakedPaint.color = Color.WHITE
+        bakedPaint.maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
         val radius = h * APP_TILE_CORNER_FRACTION
-        bc.drawPath(GlassUi.SmoothCorners.smoothRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), radius, radius), p)
+        bakedRect.set(0f, 0f, w.toFloat(), h.toFloat())
+        bc.drawPath(GlassUi.SmoothCorners.smoothRect(bakedRect, radius, radius, ringPath), bakedPaint)
         return BakedShadow(bitmap, ext).also { bakedGlow?.bitmap?.takeIf { !it.isRecycled }?.recycle(); bakedGlow = it; bakedGlowW = w; bakedGlowH = h }
     }
     private fun tileGlowColor(tile: AppTileView): Int {
@@ -891,7 +923,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val expand = gap + stroke / 2f
         ringRect.set(cx - halfW - expand, cy - halfH - expand, cx + halfW + expand, cy + halfH + expand)
         val radius = ft.height * grow * APP_TILE_CORNER_FRACTION + expand
-        val path = GlassUi.SmoothCorners.smoothRect(ringRect, radius, radius)
+        val path = GlassUi.SmoothCorners.smoothRect(ringRect, radius, radius, ringPath)
         if (!darkHome) {
             ringPaint.shader = null
             ringPaint.strokeWidth = stroke + (2f * scale)
@@ -899,12 +931,17 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             c.drawPath(path, ringPaint)
         }
         ringPaint.strokeWidth = stroke
-        ringPaint.shader = android.graphics.LinearGradient(
-            ringRect.left, ringRect.top, ringRect.left, ringRect.bottom,
-            intArrayOf(0xfaffffff.toInt(), 0xccffffff.toInt(), 0xebffffff.toInt()),
-            floatArrayOf(0f, 0.55f, 1f),
-            android.graphics.Shader.TileMode.CLAMP
-        )
+        if (ringShader == null || ringShaderTop != ringRect.top || ringShaderBottom != ringRect.bottom) {
+            ringShaderTop = ringRect.top
+            ringShaderBottom = ringRect.bottom
+            ringShader = android.graphics.LinearGradient(
+                ringRect.left, ringRect.top, ringRect.left, ringRect.bottom,
+                RING_COLORS,
+                RING_STOPS,
+                android.graphics.Shader.TileMode.CLAMP
+            )
+        }
+        ringPaint.shader = ringShader
         ringPaint.alpha = (clamped * 255).toInt().coerceIn(0, 255)
         c.drawPath(path, ringPaint)
         ringPaint.shader = null
@@ -922,11 +959,11 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val bitmap = Bitmap.createBitmap(w + 2 * ext, h + 2 * ext, Bitmap.Config.ARGB_8888)
         val bc = Canvas(bitmap)
         bc.translate(ext.toFloat(), ext.toFloat())
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.color = 0xb3000000.toInt()
-        p.maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        bakedPaint.color = 0xb3000000.toInt()
+        bakedPaint.maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
         val radius = h * APP_TILE_CORNER_FRACTION
-        bc.drawPath(GlassUi.SmoothCorners.smoothRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), radius, radius), p)
+        bakedRect.set(0f, 0f, w.toFloat(), h.toFloat())
+        bc.drawPath(GlassUi.SmoothCorners.smoothRect(bakedRect, radius, radius, ringPath), bakedPaint)
         return BakedShadow(bitmap, ext).also { bakedShadow?.bitmap?.takeIf{!it.isRecycled}?.recycle(); bakedShadow = it; bakedShadowW = w; bakedShadowH = h }
     }
     override fun dispatchDraw(canvas: Canvas) {
@@ -1039,16 +1076,19 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         animateScrollTo(0f)
         tiles.firstOrNull()?.requestFocus()
     }
-    private fun text(c:Canvas,value:String,x:Float,y:Float,size:Float,color:Int=ink,strong:Boolean=false){paint.shader=null;paint.color=color;paint.textSize=size;paint.typeface=if(strong)bold else regular;c.drawText(value,x,y,paint)}
     private fun ensureClockStrings() {
         val nowMs = System.currentTimeMillis()
         val zone = java.util.TimeZone.getDefault()
-        val key = "${nowMs / 60000}:${zone.id}"
-        if (cachedClockKey == key) return
-        cachedClockKey = key
+        val minute = nowMs / 60000
+        if (cachedClockMinute == minute && cachedClockZone == zone.id) return
+        cachedClockMinute = minute
+        cachedClockZone = zone.id
         if (nowMs < 1_577_836_800_000L) {
             cachedTimeText = ""
+            cachedHourText = ""
+            cachedMinuteText = ""
             cachedDateText = ""
+            cachedSubtitleText = ""
             cachedLunarDate = ""
             calendarDay = Long.MIN_VALUE
             return
@@ -1057,6 +1097,14 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         dateFormat.timeZone = zone
         val date = java.util.Date(nowMs)
         cachedTimeText = timeFormat.format(date)
+        val colon = cachedTimeText.indexOf(':')
+        if (colon > 0 && colon < cachedTimeText.lastIndex) {
+            cachedHourText = cachedTimeText.substring(0, colon)
+            cachedMinuteText = cachedTimeText.substring(colon + 1)
+        } else {
+            cachedHourText = ""
+            cachedMinuteText = ""
+        }
         cachedDateText = dateFormat.format(date)
         val localMillis = nowMs + zone.getOffset(nowMs)
         val day = localMillis / 86_400_000L
@@ -1064,12 +1112,13 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             calendarDay = day
             cachedLunarDate = calendar?.labelAt(day).orEmpty()
         }
+        cachedSubtitleText = if (cachedLunarDate.isNotEmpty()) "$cachedDateText $cachedLunarDate" else cachedDateText
     }
     override fun onDraw(c: Canvas) {
         super.onDraw(c)
         paint.shader = null
         paint.isFilterBitmap = true
-        if (drawsBackdrop) HomeAppearance.drawBackdrop(context, c, width, height, darkHome, paint){invalidate()}
+        if (drawsBackdrop) HomeAppearance.drawBackdrop(context, c, width, height, darkHome, paint, backdropReady)
         val lift = liftFrac
         if (lift > 0.01f) {
             GlassUi.snapshot(context)?.let { frost ->
@@ -1102,20 +1151,17 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 paint.letterSpacing = -0.025f
                 paint.fontFeatureSettings = "tnum"
             }
-            val colon = cachedTimeText.indexOf(':')
-            if (colon > 0 && colon < cachedTimeText.lastIndex) {
-                val hh = cachedTimeText.substring(0, colon)
-                val mm = cachedTimeText.substring(colon + 1)
+            if (cachedHourText.isNotEmpty()) {
                 val colonPad = 3f
                 var x = 120f
-                c.drawText(hh, x, 272f, paint)
-                x += paint.measureText(hh) + colonPad
+                c.drawText(cachedHourText, x, 272f, paint)
+                x += paint.measureText(cachedHourText) + colonPad
                 val prevAlpha = paint.alpha
                 paint.alpha = (prevAlpha * 0.90f).toInt().coerceIn(0, 255)
                 c.drawText(":", x, 258f, paint)
                 paint.alpha = prevAlpha
                 x += paint.measureText(":") + colonPad
-                c.drawText(mm, x, 272f, paint)
+                c.drawText(cachedMinuteText, x, 272f, paint)
             } else {
                 c.drawText(cachedTimeText, 120f, 272f, paint)
             }
@@ -1127,16 +1173,15 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             paint.textSize = 38f
             paint.color = subColor
             paint.setShadowLayer(10f, 0f, 3f, faded(if (darkHome) 0x66000000 else 0x50ffffff))
-            val subtitle = if (cachedLunarDate.isNotEmpty()) "$cachedDateText $cachedLunarDate" else cachedDateText
-            c.drawText(subtitle, 124f, 344f, paint)
+            c.drawText(cachedSubtitleText, 124f, 344f, paint)
             weatherIcon?.let { icon ->
                 icon.color = subColor
                 paint.textSize = 34f
                 val centerY = 401f
                 icon.setBounds(124, (centerY - 20f).toInt(), 164, (centerY + 20f).toInt())
                 icon.draw(c)
-                val metrics = paint.fontMetrics
-                c.drawText(homeWeather, 176f, centerY - (metrics.ascent + metrics.descent) / 2f, paint)
+                paint.getFontMetrics(weatherMetrics)
+                c.drawText(homeWeather, 176f, centerY - (weatherMetrics.ascent + weatherMetrics.descent) / 2f, paint)
             }
             paint.clearShadowLayer()
             c.restore()

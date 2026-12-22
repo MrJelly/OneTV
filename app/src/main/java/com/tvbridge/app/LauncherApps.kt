@@ -358,15 +358,6 @@ class LauncherApps(context:Context){
         val order=if(chosen.none{it in modules})modules+chosen else chosen
         writeIds(Defaults.ORDER_KEY,(order+current).distinct())
     }
-    fun move(id:String,offset:Int,known:List<String>?=null):Boolean=synchronized(orderLock){
-        val ids=(known?:orderedIds()).toMutableList()
-        val from=ids.indexOf(id)
-        if(from<0)return@synchronized false
-        ids.removeAt(from)
-        ids.add((from+offset).coerceIn(0,ids.size),id)
-        writeIds(Defaults.ORDER_KEY,ids)
-        true
-    }
     fun hiddenIds()=readIds("home_hidden").orEmpty()
     fun setHidden(id:String,hidden:Boolean)=synchronized(orderLock){
         val ids=hiddenIds()

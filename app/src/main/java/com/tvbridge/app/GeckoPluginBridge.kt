@@ -17,11 +17,11 @@ object GeckoPluginBridge {
     const val PLUGIN_ACTIVITY = "com.tvbridge.app.gecko.GeckoBrowserActivity"
     const val ACTION_OPEN = "com.tvbridge.app.action.OPEN_GECKO_BROWSER"
     const val ACTION_PLAY_SNIFFED = "com.tvbridge.app.action.PLAY_SNIFFED_VIDEO"
-    const val EXTRA_URL = "extra_url"
-    const val EXTRA_DESKTOP = "extra_desktop"
-    private const val EXTRA_POINTER = "extra_pointer"
-    const val EXTRA_HOST_PACKAGE = "extra_host_package"
-    const val EXTRA_AUTO_TAKEOVER = "extra_auto_takeover"
+    const val EXTRA_URL = GeckoLaunch.EXTRA_URL
+    const val EXTRA_DESKTOP = GeckoLaunch.EXTRA_DESKTOP
+    private const val EXTRA_POINTER = GeckoLaunch.EXTRA_POINTER
+    const val EXTRA_HOST_PACKAGE = GeckoLaunch.EXTRA_HOST_PACKAGE
+    const val EXTRA_AUTO_TAKEOVER = GeckoLaunch.EXTRA_AUTO_TAKEOVER
     const val EXTRA_STREAM_URL = "extra_stream_url"
     const val EXTRA_REFERER = "extra_referer"
     const val EXTRA_ORIGIN = "extra_origin"
@@ -124,12 +124,14 @@ object GeckoPluginBridge {
     }
 
     fun launch(context: Context, url: String, desktop: Boolean, autoTakeover: Boolean = true): Boolean {
+        val uri = android.net.Uri.parse(url.trim())
+        if ((uri.scheme != "http" && uri.scheme != "https") || uri.host.isNullOrEmpty()) return false
         if (!isInstalled(context)) return false
         val app = context.applicationContext
         val intent = Intent(ACTION_OPEN).apply {
             component = ComponentName(PLUGIN_PACKAGE, PLUGIN_ACTIVITY)
-            putExtra(EXTRA_URL, url)
-            putExtra("extra_search_engine", BrowserStores(app).settings.engine())
+            putExtra(EXTRA_URL, url.trim())
+            putExtra(GeckoLaunch.EXTRA_SEARCH_ENGINE, BrowserStores(app).settings.engine())
             putExtra(EXTRA_DESKTOP, desktop)
             putExtra(EXTRA_AUTO_TAKEOVER, autoTakeover)
             putExtra(EXTRA_HOST_PACKAGE, context.packageName)
@@ -179,6 +181,7 @@ object GeckoPluginBridge {
                                 stores.bookmarks.all().forEach { put(org.json.JSONObject().put("url", it.url).put("title", it.title)) }
                             }.toString())
                             "bookmark" -> result.putString("result", stores.bookmarks.toggle(url, title).name)
+                            "removeBookmark" -> stores.bookmarks.remove(url)
                             "isBookmarked" -> result.putBoolean("checked", stores.bookmarks.contains(url))
                             "settings" -> {
                                 result.putString("engine", stores.settings.engine())

@@ -24,14 +24,17 @@ class SoapRouter(private val session: CastSession) {
 
     private fun invalidAction() = Result(401, SoapResponses.fault(401, "Invalid Action"))
 
+    private fun transportLocked() = Result(500, SoapResponses.fault(705, "Transport is locked"))
+
     private fun routeAvt(action: String, args: Map<String, String>, senderHost: String?): Result = when (action) {
         "SetAVTransportURI" -> {
             val uri = args["CurrentURI"]?.trim().orEmpty()
             val parsed = runCatching { java.net.URI(uri) }.getOrNull()
             if (uri.isNotEmpty() && (parsed?.host == null || parsed.scheme?.lowercase() !in setOf("http", "https"))) {
                 Result(400, SoapResponses.fault(714, "Illegal MIME-type"))
+            } else if (!session.setUri(uri, args["CurrentURIMetaData"], senderHost)) {
+                transportLocked()
             } else {
-                session.setUri(uri, args["CurrentURIMetaData"], senderHost)
                 if (session.currentUri != null) session.play()
                 ok(action, UpnpService.AVT)
             }
@@ -41,17 +44,21 @@ class SoapRouter(private val session: CastSession) {
             val parsed = runCatching { java.net.URI(uri) }.getOrNull()
             if (uri.isNotEmpty() && (parsed?.host == null || parsed.scheme?.lowercase() !in setOf("http", "https"))) {
                 Result(400, SoapResponses.fault(714, "Illegal MIME-type"))
+            } else if (!session.setNextUri(uri, args["NextURIMetaData"], senderHost)) {
+                transportLocked()
             } else {
-                session.setNextUri(uri, args["NextURIMetaData"], senderHost)
                 ok(action, UpnpService.AVT)
             }
         }
         "Play" -> {
-            session.play()
-            PlaybackSpeedPolicy.parseExplicitUpnpSpeed(args["Speed"])?.let {
-                session.setPlaybackSpeed(it)
+            if (!session.play()) {
+                transportLocked()
+            } else {
+                PlaybackSpeedPolicy.parseExplicitUpnpSpeed(args["Speed"])?.let {
+                    session.setPlaybackSpeed(it, fromUpnp = true)
+                }
+                ok(action, UpnpService.AVT)
             }
-            ok(action, UpnpService.AVT)
         }
         "Pause" -> {
             session.pause()
@@ -64,7 +71,7 @@ class SoapRouter(private val session: CastSession) {
         "Seek" -> {
             val unit = args["Unit"] ?: ""
             val target = args["Target"]
-            if (unit == "REL_TIME" && target != null) {
+            if ((unit == "REL_TIME" || unit == "ABS_TIME") && target != null) {
                 UpnpTime.parseHmsToMs(target)?.let { session.seekTo(it) }
             }
             ok(action, UpnpService.AVT)

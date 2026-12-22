@@ -87,6 +87,7 @@ class AdbRemote(context:Context){
     }
     @Volatile var authReport:List<Pair<String,Boolean>> = emptyList()
         private set
+    fun clearAuthReport(){authReport=emptyList()}
     private fun appOpsAllowed(op:String):Boolean {
         if(android.os.Build.VERSION.SDK_INT<21)return false
         return runCatching{(appContext.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager)
@@ -207,7 +208,15 @@ class AdbRemote(context:Context){
         val backup=readDesktopBackup("onetv_boot_previous")?.split('|')
         val previousApp=backup?.getOrNull(0)?:prefs.getString("boot_app_previous",null)?:current
         val previousMode=backup?.getOrNull(1)?:prefs.getString("boot_mode_previous",null)?:mode
-        if(previousApp==own)return current==own
+        if(previousApp==own){
+            if(current!=own)return false
+            if(backup==null){
+                val originalMode=if(bootBackupValue.matches(mode))mode else "none"
+                if(!saveDesktopBackup("onetv_boot_previous","none|$originalMode"))return false
+                if(!prefs.edit().putString("boot_app_previous","none").putString("boot_mode_previous",originalMode).commit())return false
+            }
+            return true
+        }
         if(!bootBackupValue.matches(previousApp)||!bootBackupValue.matches(previousMode))return false
         if(!saveDesktopBackup("onetv_boot_previous","$previousApp|$previousMode"))return false
         if(!prefs.edit().putString("boot_app_previous",previousApp).putString("boot_mode_previous",previousMode).commit())return false
@@ -266,7 +275,7 @@ class AdbRemote(context:Context){
                     if(packagePattern.matches(before)||originallyEmpty){
                         val previous=readDesktopBackup("onetv_vt_home_previous")
                             ?:startup.getString("desktop_vt_previous",null)
-                            ?:if(originallyEmpty)"-" else before.takeUnless{it==pkg}
+                            ?:if(originallyEmpty||before==pkg)"-" else before
                         if(previous!=null&&previous!=pkg&&(previous=="-"||packagePattern.matches(previous))&&
                             saveDesktopBackup("onetv_vt_home_previous",previous)&&
                             startup.edit().putString("desktop_vt_previous",previous).commit()&&before!=pkg){
@@ -290,7 +299,13 @@ class AdbRemote(context:Context){
         }catch(_:Exception){false}
     }
     private fun applyVidaaBootSource(packageName:String) {
-        if(shell("getprop persist.sys.boot.source_pkg",port(),false).trim().isNotEmpty())return
+        val current=shell("getprop persist.sys.boot.source_pkg",port(),false).trim()
+        if(current.isNotEmpty()){
+            if(current==packageName&&readDesktopBackup("onetv_vt_boot_source_previous")==null){
+                saveDesktopBackup("onetv_vt_boot_source_previous","-")
+            }
+            return
+        }
         if(saveDesktopBackup("onetv_vt_boot_source_previous","-")){
             shell("setprop persist.sys.boot.source_pkg ${ShellArgument.quote(packageName)}",port(),false)
             check(shell("getprop persist.sys.boot.source_pkg",port(),false).trim()==packageName)
@@ -335,9 +350,8 @@ class AdbRemote(context:Context){
         }catch(_:Exception){false}
     }
     fun command(cmd:String):Boolean {
-        val useAdb=enabled()
-        if(!useAdb&&!ShizukuBridge.isReady())return false
-        fun exec(shellCmd:String):String? = if(useAdb)shell(shellCmd,port(),false) else ShizukuBridge.exec(shellCmd,5000)
+        if(!enabled())return false
+        fun exec(shellCmd:String):String? = shell(shellCmd,port(),false)
         val inputCmd=when(cmd){
             "liveOpen"->"am start -n com.tvbridge.app/.MainActivity --ez open_live true"
             else->{
@@ -348,9 +362,9 @@ class AdbRemote(context:Context){
         return try{
             val output=exec(inputCmd)?:return false
             if(cmd!="liveOpen")check(!Regex("permission denied|exception|usage:|error:|unknown|not found",RegexOption.IGNORE_CASE).containsMatchIn(output)){"设备拒绝此输入命令"}
-            if(useAdb)ready=true
+            ready=true
             true
-        }catch(e:Exception){if(useAdb){ready=false;message="ADB 已断开，请重新连接：${e.message.orEmpty()}"};false}
+        }catch(e:Exception){ready=false;message="ADB 已断开，请重新连接：${e.message.orEmpty()}";false}
     }
     fun pointerTap(x:Int,y:Int)=pointerInput("input tap ${x.coerceIn(0,16384)} ${y.coerceIn(0,16384)}")
     fun sendText(text:String):Boolean {
@@ -434,8 +448,6 @@ class AdbRemote(context:Context){
             if(reused&&payload==null&&(!authorize||enabled())){
                 closeAdb()
                 shellExchange(command,port,authorize,timeout,null)
-            }else if(payload==null&&ShizukuBridge.isReady()){
-                ShizukuBridge.exec(command,timeout.toLong()) ?: throw e
             }else throw e
         }
         if(!authorize)check(enabled()){"ADB 已关闭"}

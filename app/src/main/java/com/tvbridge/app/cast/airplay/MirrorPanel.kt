@@ -27,7 +27,7 @@ internal class MirrorPanel(
     private val title = TextView(context).apply {
         text = "iPhone 屏幕镜像"
         setTextColor(Color.WHITE)
-        NativeUi.textSize(this, 28f)
+        NativeUi.textSize(this, 30f)
     }
     private val controls = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL

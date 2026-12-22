@@ -15,7 +15,7 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.io.File
 
-class ApkInstaller(private val activity:Activity){
+class ApkInstaller private constructor(private var activity:Activity){
     private var pendingName:String?=null
     private var awaitingPermission=false
     private var permissionLaunchedAt=0L
@@ -27,7 +27,6 @@ class ApkInstaller(private val activity:Activity){
     private var homeInFront=false
     private var installerLeftHome=false
     private var openingInstaller=false
-    private var installerSeen=false
     private var confirmationCheck:Runnable?=null
     private var sessionId=-1
     @Volatile private var writingSession=false
@@ -41,6 +40,13 @@ class ApkInstaller(private val activity:Activity){
     private var awaitLeftAt=0L
     private var awaitTimedOut=false
     private var awaitCheck:Runnable?=null
+    private var beforePkg:String?=null
+    private var beforeVersionCode=-1L
+    private var beforeUpdateTime=0L
+    private var beforeExisted=false
+    private var returnedAt=0L
+    private var packageReceiver:BroadcastReceiver?=null
+    private var verdictCheck:Runnable?=null
 
     private fun answerTimeout()=if(android.os.Build.VERSION.SDK_INT>=31)SILENT_INSTALL_TIMEOUT_MS else ANSWER_TIMEOUT_MS
     companion object{
@@ -51,6 +57,20 @@ class ApkInstaller(private val activity:Activity){
         const val CONFIRM_TIMEOUT_MS=4_000L
         const val PAGE_DIED_MS=1_500L
         const val ANSWER_AFTER_RETURN_MS=1_500L
+        const val VERDICT_GRACE_MS=15_000L
+        @Volatile private var shared:ApkInstaller?=null
+        fun attached(caller: Activity) = shared?.takeIf { it.activity === caller }
+        fun of(activity:Activity):ApkInstaller{
+            val current=shared
+            if(current!=null){
+                current.activity=activity
+                current.destroyed=false
+                return current
+            }
+            return ApkInstaller(activity).also{shared=it}
+        }
+        internal fun installChanged(beforeExisted:Boolean,beforeVersion:Long,beforeUpdate:Long,nowVersion:Long?,nowUpdate:Long):Boolean=
+            nowVersion!=null&&(!beforeExisted||nowVersion!=beforeVersion||nowUpdate>beforeUpdate)
     }
     val allowed get()=if(android.os.Build.VERSION.SDK_INT>=26)activity.packageManager.canRequestPackageInstalls()else android.provider.Settings.Secure.getInt(activity.contentResolver,android.provider.Settings.Secure.INSTALL_NON_MARKET_APPS,0)==1
     private val useInstallSession get()=android.os.Build.VERSION.SDK_INT>=28
@@ -74,15 +94,52 @@ class ApkInstaller(private val activity:Activity){
     }
     private fun resetStaleInstall(){
         val id=sessionId
-        sessionId=-1;openingInstaller=false;installerSeen=false
+        sessionId=-1;openingInstaller=false
         stopAwait()
         confirmationCheck?.let{main.removeCallbacks(it)};confirmationCheck=null
         if(id>=0){
             abandonedSessions.add(id)
             if(android.os.Build.VERSION.SDK_INT>=21)try{activity.packageManager.packageInstaller.abandonSession(id)}catch(_:Exception){}
         }
-        pendingInstallName=null
+        clearPendingInstall()
         InstallHandoff.finish(activity)
+    }
+    @Suppress("DEPRECATION")
+    private fun versionCodeOf(info:android.content.pm.PackageInfo):Long=
+        if(android.os.Build.VERSION.SDK_INT>=28)info.longVersionCode else info.versionCode.toLong()
+    private fun recordBefore(file:File){
+        val archive=try{activity.packageManager.getPackageArchiveInfo(file.absolutePath,0)}catch(_:Exception){null}
+        beforePkg=archive?.packageName
+        val installed=beforePkg?.let{try{activity.packageManager.getPackageInfo(it,0)}catch(_:Exception){null}}
+        beforeExisted=installed!=null
+        beforeVersionCode=installed?.let{versionCodeOf(it)}?:-1L
+        beforeUpdateTime=installed?.lastUpdateTime?:0L
+        returnedAt=0L
+    }
+    private fun clearPendingInstall(){
+        pendingInstallName=null
+        beforePkg=null
+        returnedAt=0L
+        verdictCheck?.let{main.removeCallbacks(it)}
+        verdictCheck=null
+        packageReceiver?.let{try{activity.applicationContext.unregisterReceiver(it)}catch(_:Exception){}}
+        packageReceiver=null
+    }
+    private fun ensurePackageReceiver(){
+        if(packageReceiver!=null)return
+        val receiver=object:BroadcastReceiver(){
+            override fun onReceive(context:Context,intent:Intent){
+                if(intent.data?.schemeSpecificPart!=beforePkg)return
+                main.post{checkInstallStatus()}
+            }
+        }
+        val filter=IntentFilter().apply{
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        Receivers.register(activity.applicationContext,receiver,filter,androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        packageReceiver=receiver
     }
     private fun clearStaged(){stagedInstall?.let{runCatching{it.delete()}};stagedInstall=null}
     fun openPermissionSettings(file:File?=null){
@@ -103,6 +160,7 @@ class ApkInstaller(private val activity:Activity){
         homeInFront=true
         if(installerLeftHome||(!openingInstaller&&sessionId<0&&pendingInstallName==null&&!awaitingPermission)){
             InstallHandoff.finish(activity);openingInstaller=false;installerLeftHome=false
+            if(pendingInstallName!=null&&returnedAt==0L)returnedAt=android.os.SystemClock.uptimeMillis()
         }
         if(awaitId>=0&&awaitId==sessionId){
             val parked=awaitShowConfirmation
@@ -123,7 +181,7 @@ class ApkInstaller(private val activity:Activity){
     }
     fun onPause(){
         homeInFront=false
-        if(openingInstaller){installerLeftHome=true;installerSeen=true;InstallHandoff.opened(activity)}
+        if(openingInstaller){installerLeftHome=true;InstallHandoff.opened(activity)}
         if(awaitConfirmation&&awaitId==sessionId&&!awaitHomeLeft){awaitLeftAt=android.os.SystemClock.uptimeMillis();awaitHomeLeft=true}
     }
     private fun openConfirmation(confirmation:Intent){
@@ -147,12 +205,20 @@ class ApkInstaller(private val activity:Activity){
     fun save(state:Bundle){
         state.putString("install.pending",pendingName);state.putBoolean("install.awaiting",awaitingPermission)
         state.putString("install.sessionName",pendingInstallName);state.putInt("install.sessionId",sessionId);state.putLong("install.sessionAt",pendingInstallAt)
+        state.putString("install.beforePkg",beforePkg);state.putLong("install.beforeVersion",beforeVersionCode)
+        state.putLong("install.beforeUpdate",beforeUpdateTime);state.putBoolean("install.beforeExisted",beforeExisted)
     }
     fun restore(state:Bundle?){
-        pendingName=state?.getString("install.pending")?.takeIf{it==File(it).name};awaitingPermission=state?.getBoolean("install.awaiting",false)==true
         if(state==null)return
+        if(pendingInstallName!=null||sessionId>=0||awaitingPermission)return
+        pendingName=state.getString("install.pending")?.takeIf{it==File(it).name};awaitingPermission=state.getBoolean("install.awaiting",false)
         pendingInstallName=state.getString("install.sessionName")?.takeIf{it==File(it).name}
         pendingInstallAt=state.getLong("install.sessionAt",0)
+        beforePkg=state.getString("install.beforePkg")
+        beforeVersionCode=state.getLong("install.beforeVersion",-1L)
+        beforeUpdateTime=state.getLong("install.beforeUpdate",0L)
+        beforeExisted=state.getBoolean("install.beforeExisted",false)
+        if(pendingInstallName!=null)ensurePackageReceiver()
         val restoredId=state.getInt("install.sessionId",-1)
         if(restoredId>=0&&pendingInstallName!=null&&android.os.Build.VERSION.SDK_INT>=21){
             sessionId=restoredId;ensureInstallReceiver();awaitSession(restoredId,answerTimeout())
@@ -164,15 +230,22 @@ class ApkInstaller(private val activity:Activity){
             openingInstaller=true;writingSession=true;pendingInstallAt=android.os.SystemClock.uptimeMillis()
             AppThreads.onIo(onRejected={writingSession=false;openingInstaller=false;message("任务繁忙，请稍后重试安装")}){
                 val uri=runCatching{
-                    val directory=activity.externalCacheDir?:error("External cache unavailable")
+                    val directory=listOf(activity.externalCacheDir,activity.getExternalFilesDir(null))
+                        .firstOrNull{it!=null&&(it.isDirectory||it.mkdirs())}
+                        ?:error("External storage unavailable")
                     val staged=File.createTempFile("one-install-",".apk",directory)
-                    try{file.copyTo(staged,overwrite=true);stagedInstall=staged;Uri.fromFile(staged)}catch(e:Exception){staged.delete();throw e}
+                    try{
+                        file.inputStream().use{input->staged.outputStream().use{output->input.copyTo(output);output.flush()}}
+                        check(staged.length()==file.length()){"Staged copy incomplete"}
+                        stagedInstall=staged
+                        Uri.fromFile(staged)
+                    }catch(e:Exception){staged.delete();throw e}
                 }.getOrNull()
                 main.post{
                     writingSession=false
                     if(destroyed)return@post
                     openingInstaller=false
-                    if(uri!=null)launchUri(file,uri)else message("准备安装失败，请重试")
+                    if(uri!=null)launchUri(file,uri)else message("无法暂存安装包到外部存储，安装未开始，请检查存储后重试")
                 }
             }
             return
@@ -185,22 +258,30 @@ class ApkInstaller(private val activity:Activity){
             val intent=Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
                 .apply{clipData=ClipData.newRawUri("APK",uri)}.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             val handler=activity.packageManager.resolveActivity(intent,android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
-            if(android.os.Build.VERSION.SDK_INT>=21&&handler?.activityInfo?.name?.endsWith(".DBInstallStart")==true&&Hub.adb.enabled()){
+            if(android.os.Build.VERSION.SDK_INT>=21&&handler?.activityInfo?.name?.endsWith(".DBInstallStart")==true){
                 confirmCompatibleInstall(file)
             }else {
+                recordBefore(file)
                 pendingInstallName=file.name;pendingInstallAt=android.os.SystemClock.uptimeMillis()
-                openingInstaller=true;installerLeftHome=false;installerSeen=false;InstallHandoff.begin(activity);activity.startActivity(intent)
+                ensurePackageReceiver()
+                openingInstaller=true;installerLeftHome=false;InstallHandoff.begin(activity);activity.startActivity(intent)
                 checkConfirmationOpened()
             }
-        }catch(_:Exception){openingInstaller=false;InstallHandoff.finish(activity);message("无法打开系统安装器")}
+        }catch(_:Exception){openingInstaller=false;clearPendingInstall();InstallHandoff.finish(activity);message("无法打开系统安装器")}
     }
     private fun checkConfirmationOpened(){
         confirmationCheck?.let{main.removeCallbacks(it)};confirmationCheck=null
         val check=object:Runnable{
             override fun run(){
                 if(!openingInstaller||installerLeftHome)return
-                if(!homeInFront&&android.os.SystemClock.uptimeMillis()-pendingInstallAt<30000){main.postDelayed(this,2000);return}
-                openingInstaller=false;InstallHandoff.finish(activity)
+                if(!homeInFront){
+                    if(android.os.SystemClock.uptimeMillis()-pendingInstallAt>=900_000L){
+                        openingInstaller=false;clearPendingInstall();InstallHandoff.finish(activity);return
+                    }
+                    InstallHandoff.opened(activity)
+                    main.postDelayed(this,2000);return
+                }
+                openingInstaller=false;clearPendingInstall();InstallHandoff.finish(activity)
                 message("系统安装确认页未打开，请重试")
             }
         }
@@ -210,10 +291,10 @@ class ApkInstaller(private val activity:Activity){
     private fun giveUpSession(){
         val id=sessionId;if(id<0)return
         stopAwait()
-        sessionId=-1;installerSeen=false;openingInstaller=false;abandonedSessions.add(id)
+        sessionId=-1;openingInstaller=false;abandonedSessions.add(id)
         if(android.os.Build.VERSION.SDK_INT>=21)try{activity.packageManager.packageInstaller.abandonSession(id)}catch(_:Exception){}
         val file=pendingInstallName?.let{File(activity.filesDir,"received/$it")}
-        if(file!=null&&valid(file)&&!sessionFallbackTried){sessionFallbackTried=true;launch(file)}else{InstallHandoff.finish(activity);message("无法打开系统安装器")}
+        if(file!=null&&valid(file)&&!sessionFallbackTried){sessionFallbackTried=true;launch(file)}else{clearPendingInstall();InstallHandoff.finish(activity);message("无法打开系统安装器")}
     }
     private fun awaitSession(id:Int,timeoutMs:Long,confirmation:Boolean=false,showConfirmation:Intent?=null){
         stopAwait()
@@ -251,17 +332,18 @@ class ApkInstaller(private val activity:Activity){
                     else awaitSession(sessionId,CONFIRM_TIMEOUT_MS,confirmation=true,showConfirmation=confirmation)
                     return
                 }
-                sessionId=-1;openingInstaller=false;installerSeen=false
+                sessionId=-1;openingInstaller=false
                 InstallHandoff.finish(activity)
-                if(status==android.content.pm.PackageInstaller.STATUS_SUCCESS){message("安装完成");return}
-                if(status==android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED){message("安装已取消");return}
+                if(status==android.content.pm.PackageInstaller.STATUS_SUCCESS){clearPendingInstall();clearStaged();message("安装完成");return}
+                if(status==android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED){clearPendingInstall();clearStaged();message("安装已取消");return}
                 val name=pendingInstallName
                 val file=name?.let{File(activity.filesDir,"received/$it")}
                 if(file!=null&&valid(file)&&!sessionFallbackTried){sessionFallbackTried=true;message("会话安装失败，转系统安装器"+if(!msg.isNullOrBlank())"：$msg" else "");launch(file);return}
+                clearPendingInstall();clearStaged()
                 message("安装失败"+if(!msg.isNullOrBlank())"：$msg" else "")
             }
         }
-        Receivers.register(activity,receiver,IntentFilter(INSTALL_STATUS_ACTION),
+        Receivers.register(activity.applicationContext,receiver,IntentFilter(INSTALL_STATUS_ACTION),
             "com.tvbridge.app.permission.GECKO_PLUGIN",null,androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         installReceiver=receiver
     }
@@ -270,13 +352,15 @@ class ApkInstaller(private val activity:Activity){
         if(!useInstallSession)return false
         return try{
             ensureInstallReceiver()
-            sessionFallbackTried=false;installerSeen=false
+            sessionFallbackTried=false
             val installer=activity.packageManager.packageInstaller
             val params=android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL)
             if(android.os.Build.VERSION.SDK_INT>=31)params.setRequireUserAction(android.content.pm.PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
             val sessionId=installer.createSession(params)
             this.sessionId=sessionId
+            recordBefore(file)
             pendingInstallName=file.name;pendingInstallAt=android.os.SystemClock.uptimeMillis()
+            ensurePackageReceiver()
             InstallHandoff.begin(activity)
             writingSession=true
             message("正在准备安装")
@@ -305,15 +389,45 @@ class ApkInstaller(private val activity:Activity){
     }
     fun checkInstallStatus(){
         val name=pendingInstallName?:return
-        if(openingInstaller||sessionId>=0||android.os.SystemClock.uptimeMillis()-pendingInstallAt<1000)return
-        pendingInstallName=null
+        if(openingInstaller||sessionId>=0)return
+        if(android.os.SystemClock.uptimeMillis()-pendingInstallAt<1000)return
         val file=File(activity.filesDir,"received/$name")
-        if(!valid(file))return
-        val pkg=try{activity.packageManager.getPackageArchiveInfo(file.absolutePath,0)?.packageName}catch(_:Exception){null}?:return
-        val installed=try{activity.packageManager.getPackageInfo(pkg,0);true}catch(_:Exception){false}
-        if(installed){clearStaged();message("安装完成")}
+        val pkg=beforePkg?:try{activity.packageManager.getPackageArchiveInfo(file.absolutePath,0)?.packageName}catch(_:Exception){null}
+        if(pkg==null){
+            clearPendingInstall()
+            message("无法读取安装包信息，安装未完成")
+            return
+        }
+        val installed=try{activity.packageManager.getPackageInfo(pkg,0)}catch(_:Exception){null}
+        val changed=installChanged(beforeExisted,beforeVersionCode,beforeUpdateTime,installed?.let{versionCodeOf(it)},installed?.lastUpdateTime?:0L)
+        if(changed){
+            clearStaged();clearPendingInstall();message("安装完成");return
+        }
+        if(returnedAt==0L)returnedAt=android.os.SystemClock.uptimeMillis()
+        if(android.os.SystemClock.uptimeMillis()-returnedAt<VERDICT_GRACE_MS){
+            if(verdictCheck==null){
+                val check=Runnable{verdictCheck=null;checkInstallStatus()}
+                verdictCheck=check
+                main.postDelayed(check,2000)
+            }
+            return
+        }
+        clearStaged();clearPendingInstall()
+        message("安装未完成，可能已取消")
     }
-    fun destroy(){destroyed=true;main.removeCallbacksAndMessages(null);installReceiver?.let{try{activity.unregisterReceiver(it)}catch(_:Exception){}};installReceiver=null}
+    fun destroy(){
+        if(shared!==this)return
+        shared=null
+        destroyed=true
+        main.removeCallbacksAndMessages(null)
+        verdictCheck=null
+        confirmationCheck=null
+        awaitCheck=null
+        installReceiver?.let{try{activity.applicationContext.unregisterReceiver(it)}catch(_:Exception){}}
+        installReceiver=null
+        packageReceiver?.let{try{activity.applicationContext.unregisterReceiver(it)}catch(_:Exception){}}
+        packageReceiver=null
+    }
     private fun confirmCompatibleInstall(file:File){
         if(!Hub.adb.enabled()){message("此电视安装器异常，请先在遥控设置中连接系统遥控，再重试安装");return}
         NativeUi.show(AlertDialog.Builder(activity).setTitle("兼容安装").setMessage("通过已授权的系统调试安装 ${file.name}？")
@@ -335,5 +449,5 @@ class ApkInstaller(private val activity:Activity){
                 }
             }.setNegativeButton("取消",null))
     }
-    private fun message(text:String){NativeUi.notice(activity,text)}
+    private fun message(text:String){if(!activity.isDestroyed)NativeUi.notice(activity,text)}
 }

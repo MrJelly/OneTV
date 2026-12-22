@@ -55,11 +55,6 @@ internal class BrowserVideoSniffer {
         return false
     }
 
-    fun count(nowMs: Long): Int = synchronized(entries) {
-        val cutoff = nowMs - ENTRY_TTL_MS
-        entries.values.count { it.seenAtMs >= cutoff }
-    }
-
     fun subtitleUrls(nowMs: Long): List<String> = synchronized(entries) {
         val cutoff = nowMs - ENTRY_TTL_MS
         subtitleEntries.entries.filter { it.value >= cutoff }.sortedByDescending { it.value }.map { it.key }

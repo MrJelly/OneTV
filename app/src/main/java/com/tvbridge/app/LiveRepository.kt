@@ -12,6 +12,10 @@ import java.net.URL
 import java.util.concurrent.CountDownLatch
 
 class LiveRepository(private val context:Context) {
+    companion object {
+        const val MAX_FAVORITES = 1000
+        private val legacyChannelId = Regex("^yangshipin-([0-9]{6,12})$")
+    }
     data class Source(val url:String,val name:String,val channels:List<LiveChannel>,val updated:Long)
     private val file=AtomicFile(java.io.File(context.filesDir,"live-sources.json"))
     private val loaded=CountDownLatch(1)
@@ -41,6 +45,19 @@ class LiveRepository(private val context:Context) {
         return normal
     }
     private val sources=mutableListOf<Source>()
+    private class ChannelRef(val source:Source,val channel:LiveChannel,val order:Int)
+    private var channelIndex:Map<String,ChannelRef> = emptyMap()
+    private fun rebuildChannelIndex(){
+        val index=HashMap<String,ChannelRef>()
+        var order=0
+        for(source in sources){
+            for(channel in source.channels){
+                if(channel.id !in index)index[channel.id]=ChannelRef(source,channel,order)
+                order++
+            }
+        }
+        channelIndex=index
+    }
     private val favorites=mutableSetOf<String>()
     private var active="local"
     private var lastChannel=""
@@ -87,7 +104,10 @@ class LiveRepository(private val context:Context) {
                             "active" -> loadedActive = json.readSavedString() ?: "local"
                             "lastChannel" -> loadedLastChannel = json.readSavedString().orEmpty()
                             "lastPlayedAt" -> loadedLastPlayedAt = json.readSavedString()?.toLongOrNull() ?: 0
-                            "favorites" -> json.readSavedArray { json.readSavedString()?.let(loadedFavorites::add) }
+                            "favorites" -> json.readSavedArray {
+                                val favoriteId = json.readSavedString()
+                                if (favoriteId != null && loadedFavorites.size < MAX_FAVORITES) loadedFavorites.add(favoriteId)
+                            }
                             "sources" -> {
                                 var count = 0
                                 var remainingChannels = 20000
@@ -126,6 +146,7 @@ class LiveRepository(private val context:Context) {
         synchronized(this) {
             sources.clear()
             sources.addAll(loadedSources)
+            rebuildChannelIndex()
             favorites.clear()
             favorites.addAll(loadedFavorites)
             active = loadedActive
@@ -157,7 +178,6 @@ class LiveRepository(private val context:Context) {
         var pageMatch = true
         val plugin = "one-plugin://live"
         val page = "https://www.yangshipin.cn/tv/home"
-        val legacyId = Regex("^yangshipin-([0-9]{6,12})$")
         json.beginObject()
         while (json.hasNext()) {
             when (json.nextName()) {
@@ -188,7 +208,7 @@ class LiveRepository(private val context:Context) {
                         }
                         json.endObject()
                     } else json.skipValue()
-                    val pid = id?.let { legacyId.matchEntire(it)?.groupValues?.get(1) }
+                    val pid = id?.let { legacyChannelId.matchEntire(it)?.groupValues?.get(1) }
                     pluginMatch = pluginMatch && pid != null && streamCount == 1 && firstStream == "$plugin/$pid"
                     pageMatch = pageMatch && pid != null && streamCount == 1 && firstStream == "$page?pid=$pid"
                     if (channels.size < limit && streams.isNotEmpty() && id != null && title != null && group != null)
@@ -237,14 +257,21 @@ class LiveRepository(private val context:Context) {
     fun findChannel(id: String?): LiveChannel? {
         awaitLoaded()
         return synchronized(this) {
-            sources.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == id }
+            id?.let{channelIndex[it]?.channel}
         }
     }
 
     fun favoriteChannels(): List<LiveChannel> {
         awaitLoaded()
         return synchronized(this) {
-            sources.flatMap { it.channels }.filter { favorites.contains(it.id) }.distinctBy { it.id }
+            favorites.mapNotNull{channelIndex[it]}.sortedBy{it.order}.map{it.channel}
+        }
+    }
+
+    fun favoriteChannelCount(): Int {
+        awaitLoaded()
+        return synchronized(this) {
+            favorites.count{it in channelIndex}
         }
     }
 
@@ -259,7 +286,7 @@ class LiveRepository(private val context:Context) {
     fun rememberChannel(id: String) {
         awaitLoaded()
         synchronized(this) {
-            val source = sources.firstOrNull { s -> s.channels.any { it.id == id } } ?: return
+            val source = channelIndex[id]?.source ?: return
             if (id == "cast") return
             if (lastChannel == id && active == source.url) return
             lastChannel = id
@@ -276,20 +303,20 @@ class LiveRepository(private val context:Context) {
         awaitLoaded()
         return synchronized(this) {
             val available = sources.toList()
-            val source = available.firstOrNull { s -> s.channels.any { it.id == lastChannel } }
-            if (source != null) {
-                if (active != source.url) {
-                    active = source.url
+            val resumed = channelIndex[lastChannel]
+            if (resumed != null) {
+                if (active != resumed.source.url) {
+                    active = resumed.source.url
                     saveAsync()
                 }
-                return@synchronized source.channels.first { it.id == lastChannel }
+                return@synchronized resumed.channel
             }
             val currentChannels = available.firstOrNull { it.url == active }?.channels.orEmpty()
             val fallback = currentChannels.firstOrNull()
                 ?: available.firstOrNull { it.channels.isNotEmpty() }?.channels?.firstOrNull()
             if (fallback != null) {
-                val next = available.first { s -> s.channels.any { it.id == fallback.id } }
-                if (active != next.url) {
+                val next = channelIndex[fallback.id]?.source
+                if (next != null && active != next.url) {
                     active = next.url
                     saveAsync()
                 }
@@ -303,30 +330,40 @@ class LiveRepository(private val context:Context) {
         return synchronized(this) { favorites.contains(id) }
     }
 
-    fun toggleFavorite(id: String) {
+    fun toggleFavorite(id: String): Boolean {
         awaitLoaded()
         synchronized(this) {
-            if (!favorites.add(id)) favorites.remove(id)
-            saveAsync()
-        }
-    }
-
-    fun selectSource(url: String) {
-        awaitLoaded()
-        synchronized(this) {
-            if (sources.any { it.url == url }) {
-                active = url
+            if (favorites.remove(id)) {
                 saveAsync()
+                return true
             }
+            if (favorites.size >= MAX_FAVORITES) return false
+            if (id !in channelIndex) return false
+            favorites.add(id)
+            saveAsync()
+            return true
         }
     }
 
-    fun removeSource(url: String) {
+    fun selectSource(url: String): Boolean {
         awaitLoaded()
-        synchronized(this) {
-            sources.removeAll { it.url == url }
+        return synchronized(this) {
+            if (sources.none { it.url == url }) return@synchronized false
+            active = url
+            saveAsync()
+            true
+        }
+    }
+
+    fun removeSource(url: String): Boolean {
+        awaitLoaded()
+        return synchronized(this) {
+            if (!sources.removeAll { it.url == url }) return@synchronized false
+            subscribeFlights.remove(url)
+            rebuildChannelIndex()
             if (active == url) active = sources.firstOrNull()?.url ?: "local"
             saveAsync()
+            true
         }
     }
 
@@ -422,13 +459,14 @@ class LiveRepository(private val context:Context) {
         }
     }
 
-    private fun replace(incoming: Source, mergeLocal: Boolean = false) {
+    private fun replace(incoming: Source, mergeLocal: Boolean = false, activate: Boolean, flight: SubscribeFlight? = null) {
         awaitLoaded()
         synchronized(storeWriteLock){
           val source:Source
           val before:Store
           val next:Store
           synchronized(this) {
+            if (flight != null) check(subscribeFlights[incoming.url] === flight) { "订阅已取消" }
             source = if (mergeLocal) {
                 val old = sources.firstOrNull { it.url == incoming.url }?.channels.orEmpty()
                 incoming.copy(channels = (old + incoming.channels).associateBy { it.id }.values.toList())
@@ -438,7 +476,8 @@ class LiveRepository(private val context:Context) {
             before=captureStore()
             sources.removeAll { it.url == source.url }
             sources.add(source)
-            active = source.url
+            rebuildChannelIndex()
+            if (activate || sources.none { it.url == active }) active = source.url
             persistSeq++;revision++
             next=captureStore()
           }
@@ -449,7 +488,8 @@ class LiveRepository(private val context:Context) {
                     if(sources.any{it===source}){
                         sources.removeAll{it.url==source.url}
                         before.sources.firstOrNull{it.url==source.url}?.let{sources.add(before.sources.indexOf(it).coerceAtMost(sources.size),it)}
-                        if(active==source.url)active=before.active.takeIf{url->sources.any{it.url==url}}?:sources.firstOrNull()?.url?:"local"
+                        rebuildChannelIndex()
+                        if(active==source.url&&(activate||sources.none{it.url==active}))active=before.active.takeIf{url->sources.any{it.url==url}}?:sources.firstOrNull()?.url?:"local"
                     }
                     saveAsync()
                 }
@@ -464,17 +504,61 @@ class LiveRepository(private val context:Context) {
         awaitLoaded()
         val channels = reader.use{PlaylistTextReader.parse(it,"local",null)}
         require(channels.isNotEmpty()) { "没有找到可用频道" }
-        replace(Source("local", "本地导入", channels, System.currentTimeMillis()), mergeLocal = true)
+        replace(Source("local", "本地导入", channels, System.currentTimeMillis()), mergeLocal = true, activate = true)
     }
     fun addDirect(name:String,url:String):Boolean=attempt {
         val stream=PlaylistParser.streamUrl(url)?:error("请输入 HTTP、HTTPS、RTSP 或 UDP 直播地址")
         val channel=JSONObject().put("name",name.ifBlank{"自定义直播"}).put("url",stream)
         if(!importText(JSONArray().put(channel).toString()))error(lastMessage)
     }
-    fun subscribe(address:String):Boolean=attempt {
+    private class SubscribeFlight {
+        val done = CountDownLatch(1)
+        @Volatile var result = false
+    }
+    private val subscribeFlights = mutableMapOf<String, SubscribeFlight>()
+
+    fun subscribe(address: String, activate: Boolean = false): Boolean {
+        val original = PlaylistParser.playlistAddress(address)
+        if (original == null) {
+            lastMessage = "请输入 HTTP / HTTPS 节目单链接"
+            return false
+        }
+        val flight: SubscribeFlight
+        val leader: Boolean
+        synchronized(this) {
+            val existing = subscribeFlights[original]
+            if (existing == null) {
+                flight = SubscribeFlight()
+                subscribeFlights[original] = flight
+                leader = true
+            } else {
+                flight = existing
+                leader = false
+            }
+        }
+        if (!leader) {
+            try {
+                flight.done.await()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+            return flight.result && (!activate || selectSource(original))
+        }
+        try {
+            flight.result = subscribeOnce(original, activate, flight)
+            return flight.result
+        } finally {
+            synchronized(this) {
+                if (subscribeFlights[original] === flight) subscribeFlights.remove(original)
+            }
+            flight.done.countDown()
+        }
+    }
+
+    private fun subscribeOnce(original: String, activate: Boolean, flight: SubscribeFlight): Boolean = attempt {
         awaitLoaded()
-        var next=PlaylistParser.playlistAddress(address)?:error("请输入 HTTP / HTTPS 节目单链接")
-        val original=next
+        var next = original
         val download=java.io.File.createTempFile("subscription-",".m3u",context.cacheDir)
         try{
         var downloaded=false
@@ -508,8 +592,14 @@ class LiveRepository(private val context:Context) {
         val digest=download.inputStream().use{PlaylistParser.digest(it)}+"\n"+next
         val refreshed=synchronized(storeWriteLock){
             digests?.getString(original,null)==digest && synchronized(this){
+                check(subscribeFlights[original] === flight) { "订阅已取消" }
                 val index=sources.indexOfFirst{it.url==original && it.channels.isNotEmpty()}
-                if(index>=0){sources[index]=sources[index].copy(updated=System.currentTimeMillis());saveAsync()}
+                if(index>=0){
+                    sources[index]=sources[index].copy(updated=System.currentTimeMillis())
+                    rebuildChannelIndex()
+                    if(activate)active=original
+                    saveAsync()
+                }
                 index>=0
             }
         }
@@ -518,7 +608,7 @@ class LiveRepository(private val context:Context) {
         require(channels.isNotEmpty()){"节目单没有可用频道，已保留原频道"}
         synchronized(storeWriteLock){
             val name=synchronized(this){sources.firstOrNull{it.url==original}?.name}?:URL(original).host
-            replace(Source(original,name,channels,System.currentTimeMillis()))
+            replace(Source(original,name,channels,System.currentTimeMillis()), activate = activate, flight = flight)
             openPrefs("live-subscriptions")?.edit()?.putString(original,digest)?.apply()
         }
         }finally{download.delete()}

@@ -34,6 +34,7 @@ internal class BrowserCursorOverlay(
         val videoBarView: View?
         val speedRowView: View?
         val videoActive: Boolean
+        fun closeSpeedRow()
         fun onTopEdge()
         fun onLeaveTopEdge()
         fun isHomepageVisible(): Boolean
@@ -155,6 +156,8 @@ internal class BrowserCursorOverlay(
 
     fun scroll(dx: Float, dy: Float) {
         wake()
+        if (NativeUi.isDialogShowing()) return
+        if (host.speedRowView?.visibility == VISIBLE) return
         if (BrowserDropdown.isShowing() && BrowserDropdown.scrollList(dy)) return
         if (host.isHomepageVisible()) {
             host.homepage.scrollBy(dx.toInt(), dy.toInt())
@@ -197,12 +200,22 @@ internal class BrowserCursorOverlay(
     }
 
     fun click() {
-        if (BrowserDropdown.isShowing()) {
-            screenPosition()?.let { (sx, sy) ->
-                if (BrowserDropdown.dispatchTap(sx, sy)) return
-            }
+        if (NativeUi.isDialogShowing()) {
+            val point = screenPosition()
+            if (point != null) NativeUi.dispatchTap(point.first, point.second)
+            return
         }
-        listOfNotNull(host.videoBarView,host.speedRowView).forEach { bar ->
+        if (BrowserDropdown.isShowing()) {
+            val point = screenPosition()
+            if (point == null || !BrowserDropdown.dispatchTap(point.first, point.second)) BrowserDropdown.dismiss()
+            return
+        }
+        val speedRow = host.speedRowView
+        if (speedRow != null && speedRow.visibility == VISIBLE) {
+            if (isOver(speedRow)) dispatchRootTap(px, py) else host.closeSpeedRow()
+            return
+        }
+        host.videoBarView?.let { bar ->
             if (isOver(bar)) {
                 dispatchRootTap(px, py)
                 return

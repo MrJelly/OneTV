@@ -12,15 +12,6 @@ object VolumeMath {
         Math.round(clampPercent(percent) * maxSteps / 100.0).toInt()
 }
 
-object SeekStepPolicy {
-    private val LADDER_MS = longArrayOf(10_000L, 30_000L, 60_000L, 120_000L, 300_000L)
-
-    fun stepFor(repeatCount: Int, forward: Boolean = true): Long {
-        val magnitude = LADDER_MS[(repeatCount / 5).coerceIn(0, LADDER_MS.size - 1)]
-        return if (forward) magnitude else -magnitude
-    }
-}
-
 object TransportActions {
     fun forState(state: TransportState, hasMedia: Boolean, isLive: Boolean = false): String =
         when (state) {
@@ -48,7 +39,6 @@ object PlaybackSpeedPolicy {
 
     fun parseExplicitUpnpSpeed(raw: String?): Float? {
         val value = raw?.trim()?.toFloatOrNull() ?: return null
-        if (abs(value - DEFAULT_SPEED) < 0.001f) return null
         return STEPS.firstOrNull { abs(it - value) < 0.001f }
     }
 

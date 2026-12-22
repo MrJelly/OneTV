@@ -19,7 +19,6 @@ class DesktopGuardService:AccessibilityService(){
         private var deafAtBootRetried=false
         private var oneResumed=false
         @Volatile private var allowedAway=false
-        private var oneResumedAt=0L
         private var onePausedAt=0L
         fun allowStockLauncher(value:Boolean=true,pkg:String?=null){
             allowStockUntil=if(value)SystemClock.uptimeMillis()+3600000 else 0
@@ -34,18 +33,19 @@ class DesktopGuardService:AccessibilityService(){
                 allowStockUntil=0;allowStockFrom=null
             }
             allowedAway=false
-            oneResumed=true;oneResumedAt=SystemClock.uptimeMillis()
+            oneResumed=true
+            instance?.recheckAttempts=0
             instance?.let{s->
                 s.cancelWakeInputCheck()
                 if(!s.allowedStock())DesktopRecovery.noteStockVisit(s,null)
                 s.front=ComponentName(s,MainActivity::class.java)
-                s.frontAt=SystemClock.elapsedRealtime()
                 s.frontRevision++
                 s.configureKeys()
             }
         }
         fun onOnePaused(){
             oneResumed=false;onePausedAt=SystemClock.uptimeMillis()
+            instance?.recheckAttempts=0
             instance?.let{s->
                 if(s.front?.packageName==s.packageName)s.front=null
                 s.frontRevision++
@@ -92,13 +92,8 @@ class DesktopGuardService:AccessibilityService(){
     private val automaticLaunches = java.util.ArrayDeque<Long>()
     private var automaticPausedUntil = 0L
     private var front:ComponentName?=null
-    private var frontAt=0L
     private var frontRevision=0L
     private var lastUsageQuery=0L
-    private var usageQueries=0L
-    private var usageEmpty=0L
-    private var lastUsageProjection=0L
-    private var lastUsageComponent:String?=null
     @Volatile private var homeDown=false
     private var homeHeld=false
     private var lastHomeUp=-3000L
@@ -190,6 +185,7 @@ class DesktopGuardService:AccessibilityService(){
     private fun requestRecents(){
         recentsRequestedAt=SystemClock.uptimeMillis();openRecents()
     }
+    private var recheckAttempts=0
     private val recheck=Runnable{inspectFront()}
     private val switchHold=Runnable{inspectFront()}
     private val bootChecks=listOf(1500L,4000L,12000L,25000L,45000L).associateWith{Runnable{inspectFront(woke=true)}}
@@ -254,15 +250,7 @@ class DesktopGuardService:AccessibilityService(){
         }
     }
     private fun usageAllowed()=DesktopPolicy.usageAllowed(this)
-    @Volatile private var homesCache:Set<ComponentName>?=null
-    @Volatile private var homesCacheAt=0L
-    private fun homeComponents():Set<ComponentName>{
-        val cached=homesCache
-        if(cached!=null&&SystemClock.elapsedRealtime()-homesCacheAt<30000)return cached
-        val homes=DesktopTakeover.homes(this)
-        homesCache=homes;homesCacheAt=SystemClock.elapsedRealtime()
-        return homes
-    }
+    private fun homeComponents():Set<ComponentName> = DesktopTakeover.homes(this)
     private var foregroundQuery=false
     private var pendingSettle=false
     private fun readFront(lookback:Long=14400000,settling:Boolean=false):ComponentName? {
@@ -273,20 +261,13 @@ class DesktopGuardService:AccessibilityService(){
             lastUsageQuery=elapsedNow;foregroundQuery=true
             val requestedRevision=frontRevision
             AppThreads.onState{
-                usageQueries++
-                val wallNow=System.currentTimeMillis()
-                val elapsedSample=SystemClock.elapsedRealtime()
                 val latest=DesktopForeground.latest(this,window)
-                if(latest==null)usageEmpty++
                 ui.post{
                     foregroundQuery=false
                     if(!connected)return@post
-                    latest?.let{(component,at)->
-                        val eventElapsed=DesktopForeground.elapsedTimestamp(at,wallNow,elapsedSample)
-                        lastUsageProjection=eventElapsed
-                        lastUsageComponent=component.flattenToShortString()
+                    latest?.let{(component,_)->
                         if(frontRevision==requestedRevision&&!oneResumed){
-                            front=component;frontAt=eventElapsed
+                            front=component
                             frontRevision++
                         }
                     }
@@ -384,35 +365,29 @@ class DesktopGuardService:AccessibilityService(){
             for(delay in longArrayOf(1500,3000,6000))ui.postDelayed(wakeCheck,delay)
         }
     }
-    private data class WatchDecision(val mode:String,val delayMs:Long)
-    @Volatile private var lastWatchMode="idle"
-    private fun watchDecision(settling:Boolean,watchForeground:Boolean,usageFallback:Boolean):WatchDecision = when{
-        settling->WatchDecision("settling",1000)
-        watchForeground->WatchDecision("foreground",1000)
-        usageFallback->WatchDecision("usageFallback",2000)
-        else->WatchDecision("idle",5000)
-    }
     private val watch=object:Runnable{override fun run(){
+        ui.removeCallbacks(this)
         if(!connected)return
+        if(screenOff||dreaming)return
         recoverAfterInstaller()
         configureKeys()
         val elapsed = SystemClock.elapsedRealtime()
         val wakeWindow = lastScreenOn != Long.MIN_VALUE && elapsed - lastScreenOn < 15_000L
         val settling = if (wakeWindow) DesktopTakeover.returnsAfterStandby(this@DesktopGuardService)
             else elapsed < 60_000L
-        val watchForeground = TakeoverPolicy.resolve(this@DesktopGuardService).watchForeground || deaf
         val oneUiVisible = oneResumed || BrowserActivity.active!=null
-        val usageFallback = usageAllowed() && active() && !allowedStock() && !oneUiVisible
-        if(active()&&!allowedStock()&&!oneUiVisible){
+        val guardNeeded = active() && !allowedStock() && !oneUiVisible
+        if(guardNeeded)DeviceProfile.ensure(this@DesktopGuardService)
+        val watchForeground = guardNeeded && (DeviceProfile.watchForeground || deaf)
+        val usageFallback = guardNeeded && usageAllowed()
+        if(guardNeeded){
             if(settling)inspectFront(woke=true)
             else if(watchForeground||usageFallback){
                 readFront(30000)
                 if(stock(front))launch()
             }
         }
-        val decision=watchDecision(settling,watchForeground,usageFallback)
-        lastWatchMode=decision.mode
-        ui.postDelayed(this,decision.delayMs)
+        ui.postDelayed(this,DesktopPolicy.watchDelay(guardNeeded,settling,watchForeground,usageFallback))
     }}
     private fun recoverAfterInstaller(){
         if(!DesktopTakeover.wanted(this))return
@@ -443,7 +418,8 @@ class DesktopGuardService:AccessibilityService(){
         if(intent.action==Intent.ACTION_PACKAGE_REMOVED&&!intent.getBooleanExtra(Intent.EXTRA_REPLACING,false)){
             intent.data?.schemeSpecificPart?.let{LauncherApps(context).clearBootAppOfPackage(it)}
         }
-        homesCache=null
+        DesktopTakeover.invalidateHomeCaches()
+        AppThreads.onState{DesktopTakeover.homes(this@DesktopGuardService)}
         DeviceProfile.invalidate(this@DesktopGuardService)
         ui.removeCallbacks(packageRefresh);ui.postDelayed(packageRefresh,1500)
     }}
@@ -529,7 +505,7 @@ class DesktopGuardService:AccessibilityService(){
         dreaming=true
         AppThreads.onState{
             val current=DreamState.current()
-            ui.post{if(connected&&dreamTicket==dreamRevision){dreaming=current?:false;activeCacheAt=0;configureKeys();if(!dreaming)settle(boot=SystemClock.elapsedRealtime()<180000)}}
+            ui.post{if(connected&&dreamTicket==dreamRevision){dreaming=current?:false;activeCacheAt=0;configureKeys();if(!dreaming){settle(boot=SystemClock.elapsedRealtime()<180000);ui.removeCallbacks(watch);ui.post(watch)}}}
         }
         DeviceProfile.ensure(this)
         val isUnlocked=DesktopTakeover.unlocked(this)
@@ -620,9 +596,9 @@ class DesktopGuardService:AccessibilityService(){
             }
             return
         }
-        if(pkg==packageName){if(isActivity(component)){front=component;frontAt=SystemClock.elapsedRealtime()};return}
+        if(pkg==packageName){if(isActivity(component))front=component;return}
         if(DesktopTakeover.wanted(this)&&InstallHandoff.active(this)){
-            if(isActivity(component)){front=component;frontAt=SystemClock.elapsedRealtime()}
+            if(isActivity(component))front=component
             refresh()
             if(InstallHandoff.returnedToStock(this,stock(component)))launch(explicit=true)
             return
@@ -662,7 +638,7 @@ class DesktopGuardService:AccessibilityService(){
             ui.removeCallbacks(endBootStockHold)
             ui.postDelayed(endBootStockHold,bootStockMs.toLong())
         }
-        if(stock(component)||isActivity(component)){front=component;frontAt=SystemClock.elapsedRealtime();frontRevision++}
+        if(stock(component)||isActivity(component)){front=component;frontRevision++}
         if(!allowedStock()&&stock(component))launch()
         configureKeys()
     }
@@ -686,7 +662,14 @@ class DesktopGuardService:AccessibilityService(){
         if(explicit&&Hub.activity?.returnToOneHome()==true)return
         if(!explicit&&(BrowserActivity.active!=null))return
         if(!explicit&&!DesktopRecovery.homeKeyWithin(this,5000)&&DesktopRecovery.bootTargetOpenedWithin(this,15000))return
-        if(oneResumed){if(stock(front)){ui.removeCallbacks(recheck);ui.postDelayed(recheck,150)};return}
+        if(oneResumed){
+            if(stock(front)&&recheckAttempts<20){
+                recheckAttempts++
+                ui.removeCallbacks(recheck);ui.postDelayed(recheck,150)
+            }
+            return
+        }
+        recheckAttempts=0
         if(SystemClock.uptimeMillis()-lastLaunch<700){ui.removeCallbacks(recheck);ui.postDelayed(recheck,750);return}
         if (!explicit) {
             while (automaticLaunches.isNotEmpty() && now - automaticLaunches.first >= 30_000L) {

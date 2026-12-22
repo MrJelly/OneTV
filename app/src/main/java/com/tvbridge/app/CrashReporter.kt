@@ -84,10 +84,40 @@ internal object CrashReporter {
         }
     }
 
-    private fun directory(context: Context) = File(context.noBackupFilesDirCompat(), "diagnostics")
+    private fun directory(context: Context): File {
+        val base = if (Build.VERSION.SDK_INT >= 21) context.noBackupFilesDir else context.filesDir
+        val dir = File(base, "diagnostics")
+        if (Build.VERSION.SDK_INT < 21) migrateLegacyDiagnostics(File(context.cacheDir, "diagnostics"), dir)
+        return dir
+    }
 
-    private fun Context.noBackupFilesDirCompat(): File =
-        if (Build.VERSION.SDK_INT >= 21) noBackupFilesDir else cacheDir
+    @Synchronized
+    internal fun migrateLegacyDiagnostics(legacy: File, target: File) {
+        val legacyFiles = runCatching { legacy.listFiles()?.toList() }.getOrNull().orEmpty()
+        if (legacyFiles.isEmpty()) return
+        if (runCatching { legacy.canonicalPath == target.canonicalPath }.getOrDefault(false)) return
+        if (!target.isDirectory && !target.mkdirs()) return
+        legacyFiles.filter { it.isFile }.forEach { file ->
+            val destination = File(target, file.name)
+            if (destination.exists()) {
+                runCatching { AtomicFile(file).delete() }
+            } else if (!runCatching { file.renameTo(destination) }.getOrDefault(false)) {
+                val copied = runCatching {
+                    val stored = AtomicFile(destination)
+                    val output = stored.startWrite()
+                    try {
+                        file.inputStream().use { it.copyTo(output) }
+                        stored.finishWrite(output)
+                    } catch (error: Throwable) {
+                        stored.failWrite(output)
+                        throw error
+                    }
+                }.isSuccess
+                if (copied) runCatching { AtomicFile(file).delete() }
+            }
+        }
+        runCatching { legacy.delete() }
+    }
 
     @Synchronized
     private fun persist(context: Context, type: String, details: JSONObject) {

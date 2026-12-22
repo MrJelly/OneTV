@@ -55,7 +55,7 @@ open class TvEditText(context:Context):EditText(context){
         }
         if(labels.isEmpty())return
         NativeUi.show(android.app.AlertDialog.Builder(context).setTitle("编辑")
-            .setNegativeButton("取消",null),widthDp=240,anchor=this,listIcons=icons,listItems=labels,onListItem={which->
+            .setNegativeButton("取消",null),widthDp=240,anchor=this,listIcons=icons,listItems=labels,browserStyle=GlassUi.activity(context)?.javaClass?.name=="com.tvbridge.app.BrowserActivity",onListItem={which->
                 actions[which]()
                 post{requestFocus()}
             })

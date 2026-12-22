@@ -18,6 +18,11 @@ class ControlMessage private constructor(
 
     fun header(name: String): String? = headers[name.lowercase(Locale.US)]
 
+    class BodyTooLargeException(
+        val protocol: String,
+        val cseq: String?,
+    ) : IOException("Request body too large")
+
     class Response {
         var status: Int = 200
         var reason: String = "OK"
@@ -59,7 +64,7 @@ class ControlMessage private constructor(
     companion object {
         private val ASCII = Charset.forName("US-ASCII")
         private const val MAXIMUM_BODY = 1024 * 1024
-        private const val MAXIMUM_PHOTO_BODY = 32 * 1024 * 1024
+        private const val MAXIMUM_PHOTO_BODY = 64 * 1024
 
         @Throws(IOException::class)
         fun read(input: InputStream): ControlMessage? {
@@ -94,8 +99,11 @@ class ControlMessage private constructor(
                 }
             }
             val bodyLimit = if (parts[1].substringBefore('?') == "/photo") MAXIMUM_PHOTO_BODY else MAXIMUM_BODY
-            if (contentLength < 0 || contentLength > bodyLimit) {
+            if (contentLength < 0) {
                 throw IOException("Unreasonable content length $contentLength")
+            }
+            if (contentLength > bodyLimit) {
+                throw BodyTooLargeException(parts[parts.size - 1], headers["cseq"])
             }
             val body = ByteArray(contentLength)
             var read = 0

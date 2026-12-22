@@ -33,7 +33,7 @@ object AppIcons {
                 "move"->{line(12f,3f,12f,21f);line(3f,12f,21f,12f);line(9f,6f,12f,3f,15f,6f);line(9f,18f,12f,21f,15f,18f);line(6f,9f,3f,12f,6f,15f);line(18f,9f,21f,12f,18f,15f)}
                 "hidden"->{path(3f,12f,8f,5f,16f,5f,21f,12f);path(3f,12f,8f,19f,16f,19f,21f,12f);line(4f,4f,20f,20f)}
                 "info"->{c.drawCircle(12f,12f,9f,paint);line(12f,11f,12f,16f);c.drawPoint(12f,8f,paint)}
-                "power"->{c.drawArc(RectF(4f,4f,20f,21f),-55f,290f,false,paint);line(12f,2f,12f,11f)}
+                "power"->{oval.set(4f,4f,20f,21f);c.drawArc(oval,-55f,290f,false,paint);line(12f,2f,12f,11f)}
                 "trash"->{line(4f,7f,20f,7f);line(9f,7f,9f,4f,15f,4f,15f,7f);line(6f,8f,7f,20f,17f,20f,18f,8f);line(10f,11f,10.5f,17f);line(14f,11f,13.5f,17f)}
                 "wifi","wifi0","wifi1","wifi2","wifi3"->{
                     val level=key.last().digitToIntOrNull()?:3
@@ -41,7 +41,7 @@ object AppIcons {
                     for(i in 0..2){
                         paint.alpha=if(i<level)Color.alpha(color)else Color.alpha(color)/3
                         val radius=4.7f+i*4.65f
-                        c.drawArc(RectF(12f-radius,18.2f-radius,12f+radius,18.2f+radius),222f,96f,false,paint)
+                        oval.set(12f-radius,18.2f-radius,12f+radius,18.2f+radius);c.drawArc(oval,222f,96f,false,paint)
                     }
                     paint.color=color;paint.style=Paint.Style.FILL;c.drawCircle(12f,18.2f,1.5f,paint);paint.style=Paint.Style.STROKE
                 }
@@ -49,25 +49,25 @@ object AppIcons {
                 "ethernet"->{
                     line(12f,8f,12f,13f);line(5f,16f,5f,13f,19f,13f,19f,16f)
                     paint.style=Paint.Style.FILL
-                    c.drawRoundRect(RectF(8.5f,2f,15.5f,9f),1.5f,1.5f,paint)
-                    c.drawRoundRect(RectF(1.5f,15f,8.5f,22f),1.5f,1.5f,paint)
-                    c.drawRoundRect(RectF(15.5f,15f,22.5f,22f),1.5f,1.5f,paint)
+                    oval.set(8.5f,2f,15.5f,9f);c.drawRoundRect(oval,1.5f,1.5f,paint)
+                    oval.set(1.5f,15f,8.5f,22f);c.drawRoundRect(oval,1.5f,1.5f,paint)
+                    oval.set(15.5f,15f,22.5f,22f);c.drawRoundRect(oval,1.5f,1.5f,paint)
                     paint.style=Paint.Style.STROKE
                 }
-                "network_off"->{c.drawArc(RectF(0f,6f,24f,30f),225f,90f,false,paint);line(4f,4f,20f,20f);c.drawCircle(12f,20f,1f,paint)}
+                "network_off"->{oval.set(0f,6f,24f,30f);c.drawArc(oval,225f,90f,false,paint);line(4f,4f,20f,20f);c.drawCircle(12f,20f,1f,paint)}
                 "input_hdmi"->{line(4f,5f,20f,5f,20f,13f,17f,18f,7f,18f,4f,13f,4f,5f);for(x in 8..16 step 4)line(x.toFloat(),6f,x.toFloat(),9f)}
-                "input_tuner"->{c.drawArc(RectF(2f,3f,22f,23f),180f,180f,false,paint);c.drawArc(RectF(6f,7f,18f,19f),180f,180f,false,paint);line(8f,21f,12f,16f,16f,21f);line(12f,12f,12f,16f)}
-                "input_av"->{for(x in listOf(5f,12f,19f)){line(x,3f,x,21f);c.drawRoundRect(RectF(x-1.5f,7f,x+1.5f,16f),.6f,.6f,paint)}}
+                "input_tuner"->{oval.set(2f,3f,22f,23f);c.drawArc(oval,180f,180f,false,paint);oval.set(6f,7f,18f,19f);c.drawArc(oval,180f,180f,false,paint);line(8f,21f,12f,16f,16f,21f);line(12f,12f,12f,16f)}
+                "input_av"->{for(x in 5..19 step 7){val xf=x.toFloat();line(xf,3f,xf,21f);oval.set(xf-1.5f,7f,xf+1.5f,16f);c.drawRoundRect(oval,.6f,.6f,paint)}}
                 "sliders"->{line(3f,6f,8f,6f);line(12f,6f,21f,6f);c.drawCircle(10f,6f,2f,paint);line(3f,12f,14f,12f);line(18f,12f,21f,12f);c.drawCircle(16f,12f,2f,paint);line(3f,18f,6f,18f);line(10f,18f,21f,18f);c.drawCircle(8f,18f,2f,paint)}
                 "sun"->{c.drawCircle(12f,12f,4f,paint);for(i in 0..7){val a=Math.toRadians(i*45.0);line((12+7*kotlin.math.cos(a)).toFloat(),(12+7*kotlin.math.sin(a)).toFloat(),(12+9*kotlin.math.cos(a)).toFloat(),(12+9*kotlin.math.sin(a)).toFloat())}}
 
-                "globe"->{c.drawCircle(12f,12f,9f,paint);c.drawOval(RectF(9.1f,3f,14.9f,21f),paint)
+                "globe"->{c.drawCircle(12f,12f,9f,paint);oval.set(9.1f,3f,14.9f,21f);c.drawOval(oval,paint)
                     work.reset();work.moveTo(3.9f,9f);work.quadTo(12f,10.8f,20.1f,9f);c.drawPath(work,paint)
                     work.reset();work.moveTo(3.9f,14.8f);work.quadTo(12f,13f,20.1f,14.8f);c.drawPath(work,paint)}
                 "settings"->{c.drawCircle(12f,12f,7.5f,paint);c.drawCircle(12f,12f,2.75f,paint);for(i in 0..7){val a=Math.toRadians(i*45.0);line((12+7.5*kotlin.math.cos(a)).toFloat(),(12+7.5*kotlin.math.sin(a)).toFloat(),(12+10*kotlin.math.cos(a)).toFloat(),(12+10*kotlin.math.sin(a)).toFloat())}}
                 "tv"->{line(7.5f,2.3f,11.8f,7f);line(16.4f,2.3f,12.2f,7f);box(2.6f,7f,21.4f,19.9f,1.4f)
-                    val tri=Path();tri.moveTo(9.9f,10.4f);tri.lineTo(9.9f,16.2f);tri.lineTo(15.2f,13.3f);tri.close()
-                    paint.style=Paint.Style.FILL;c.drawPath(tri,paint);paint.style=Paint.Style.STROKE
+                    work.reset();work.moveTo(9.9f,10.4f);work.lineTo(9.9f,16.2f);work.lineTo(15.2f,13.3f);work.close()
+                    paint.style=Paint.Style.FILL;c.drawPath(work,paint);paint.style=Paint.Style.STROKE
                     line(7f,19.9f,7f,21.6f);line(16.9f,19.9f,16.9f,21.6f)}
                 "folder"->{work.reset();work.moveTo(2.2f,7f);work.lineTo(2.2f,4.9f);work.quadTo(2.2f,3.1f,3.9f,3.1f);work.lineTo(8.3f,3.1f);work.lineTo(10.6f,6.1f);work.lineTo(19.9f,6.1f);work.quadTo(21.8f,6.1f,21.8f,7.9f);work.lineTo(21.8f,19.1f);work.quadTo(21.8f,20.9f,19.9f,20.9f);work.lineTo(4.1f,20.9f);work.quadTo(2.2f,20.9f,2.2f,19.1f);work.close();c.drawPath(work,paint);line(2.2f,9.6f,21.8f,9.6f)}
                 "remote"->{box(6f,2f,18f,22f);c.drawCircle(12f,9f,3f,paint);line(9f,16f,10f,16f);line(14f,16f,15f,16f);line(9f,19f,10f,19f);line(14f,19f,15f,19f)}
@@ -84,14 +84,14 @@ object AppIcons {
                 "monitor"->{box(3f,4f,21f,17f,2f);line(12f,17f,12f,21f);line(7f,21f,17f,21f)}
                 "phone"->{box(7f,2f,17f,22f,2f);line(10f,18f,14f,18f)}
                 "exit"->{line(14f,4f,21f,4f,21f,20f,14f,20f);line(3f,12f,15f,12f);line(8f,7f,3f,12f,8f,17f)}
-                "refresh"->{c.drawArc(RectF(4f,4f,20f,20f),45f,275f,false,paint);line(20f,4f,20f,10f,14f,10f)}
+                "refresh"->{oval.set(4f,4f,20f,20f);c.drawArc(oval,45f,275f,false,paint);line(20f,4f,20f,10f,14f,10f)}
                 "expand"->{line(9f,3f,3f,3f,3f,9f);line(15f,3f,21f,3f,21f,9f);line(3f,15f,3f,21f,9f,21f);line(15f,21f,21f,21f,21f,15f)}
                 "plus"->{line(12f,5f,12f,19f);line(5f,12f,19f,12f)}
                 "minus"->line(5f,12f,19f,12f)
-                "grid"->{for(x in listOf(3f,14f))for(y in listOf(3f,14f))box(x,y,x+7,y+7,2f)}
+                "grid"->{for(x in 3..14 step 11)for(y in 3..14 step 11)box(x.toFloat(),y.toFloat(),x+7f,y+7f,2f)}
                 "home"->{line(3f,11f,12f,3f,21f,11f);line(5f,10f,5f,21f,19f,21f,19f,10f);line(10f,21f,10f,15f,14f,15f,14f,21f)}
                 "layers"->{line(3f,7f,12f,2f,21f,7f,12f,12f,3f,7f);line(3f,12f,12f,17f,21f,12f);line(3f,17f,12f,22f,21f,17f)}
-                "list"->{for(y in listOf(6f,12f,18f)){line(9f,y,21f,y);c.drawCircle(4f,y,.7f,paint)}}
+                "list"->{for(y in 6..18 step 6){val yf=y.toFloat();line(9f,yf,21f,yf);c.drawCircle(4f,yf,.7f,paint)}}
                 "play"->line(8f,5f,19f,12f,8f,19f,8f,5f)
             };c.restore()
         }

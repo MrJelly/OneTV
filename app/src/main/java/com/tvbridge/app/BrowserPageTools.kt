@@ -109,7 +109,8 @@ internal class BrowserPageTools(private val activity: Activity, private val host
                     stores.settings.setUseGeckoPlugin(!enabled)
                     host.settingsChanged()
                     if (!enabled && host.valid()) {
-                        GeckoPluginBridge.launch(activity, host.page.url.orEmpty(), host.desktopMode(), autoTakeover = stores.settings.autoFullscreen())
+                        val opened = GeckoPluginBridge.launch(activity, host.page.url.orEmpty(), host.desktopMode(), autoTakeover = stores.settings.autoFullscreen())
+                        if (!opened) NativeUi.notice(activity, "请先打开网页，再启用 Gecko")
                     }
                 },
                 BrowserDropdown.Row("检查插件更新", value = GeckoPluginBridge.displayVersion(GeckoPluginBridge.installedVersion(activity))) {
@@ -215,7 +216,7 @@ internal class BrowserPageTools(private val activity: Activity, private val host
                 if (current != null && current < items.length() - 1) rows += BrowserDropdown.Row("下一个") { activate(current + 1) }
                 for (i in start until minOf(start + 40, items.length())) {
                     val row = items.getJSONObject(i)
-                    rows += BrowserDropdown.Row((if (row.optBoolean("selected")) "● " else "") + row.getString("label")) { activate(i) }
+                    rows += BrowserDropdown.Row(row.getString("label"), checked = row.optBoolean("selected")) { activate(i) }
                 }
                 if (start > 0) rows += BrowserDropdown.Row("上一页") { showGroup(index, (start - 40).coerceAtLeast(0)) }
                 if (start + 40 < items.length()) rows += BrowserDropdown.Row("下一页") { showGroup(index, start + 40) }
@@ -298,7 +299,7 @@ internal class BrowserPageTools(private val activity: Activity, private val host
     private fun startGeckoPluginDownload(prefetched: GithubUpdates.Release? = null) {
         val req = GithubUpdates.Request()
         val row = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-        val label = TextView(activity).apply { text = "正在连接，自动选择下载线路…"; gravity = Gravity.CENTER; NativeUi.textSize(this, 28f); setTextColor(GlassUi.colors(activity, true)) }
+        val label = TextView(activity).apply { text = "正在连接，自动选择下载线路…"; gravity = Gravity.CENTER; NativeUi.textSize(this, 30f); setTextColor(GlassUi.colors(activity, true)) }
         val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progressDrawable = WheelProgressDrawable(activity) }
         row.addView(label); row.addView(bar, LinearLayout.LayoutParams(-1, (6 * NativeUi.scale(activity)).toInt().coerceAtLeast(4)))
         val progressDialog = showGeckoDialog(AlertDialog.Builder(activity).setTitle("正在下载增强引擎插件").setView(row).setOnCancelListener { req.cancel() }.setNegativeButton("取消") { _, _ -> req.cancel() })
@@ -317,7 +318,7 @@ internal class BrowserPageTools(private val activity: Activity, private val host
                 activity.runOnUiThread {
                     if (progressDialog.isShowing) progressDialog.dismiss()
                     if (!req.cancelled() && !activity.isFinishing) {
-                        ApkInstaller(activity).request(file)
+                        ApkInstaller.of(activity).request(file)
                     }
                 }
             } catch (e: Exception) {

@@ -45,24 +45,8 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     @Volatile private var textMessage=TextSource{"请先选中电视输入框，并连接系统遥控"}
     init{
         directory.listFiles{_,name->name.endsWith(".part")}?.forEach{it.delete()}
-        try{cleanupReceived()}catch(_:Throwable){}
         try{if(sessionFile.isFile&&sessionFile.length()<=16384)sessionFile.readLines().filter{it.matches(Regex("[0-9a-f]{64}"))}.take(32).forEach{sessions[it]=true}}catch(_:IOException){}
-        refreshInvite()
-    }
-    private fun cleanupReceived(){
-        val now=System.currentTimeMillis()
-        val files=directory.listFiles{f->f.isFile&&!f.name.endsWith(".part")}.orEmpty().sortedBy{it.lastModified()}
-        var total=files.sumOf{it.length()}
-        var count=files.size
-        var deleted=0
-        var deletedBytes=0L
-        for(file in files){
-            if(total<=2L*1024*1024*1024&&count<=200)break
-            if(now-file.lastModified()<7L*24*60*60*1000)continue
-            val size=file.length()
-            if(file.delete()){total-=size;count--;deleted++;deletedBytes+=size}
-        }
-        if(deleted>0)android.util.Log.i("LanServer","清理 received：已删 $deleted 个文件（$deletedBytes 字节）")
+        newPin()
     }
     private val sessionWriteLock = Any()
     private fun saveSessions(tokens: List<String>){
@@ -73,7 +57,23 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     @Synchronized fun pin():String {if(System.currentTimeMillis()>codeExpires)newPin();return code}
     @Synchronized fun scanSecret():String {pin();return scan}
     private fun newPin(){code=String.format(Locale.US,"%06d",random.nextInt(1000000));scan=randomToken();codeExpires=System.currentTimeMillis()+600000}
-    @Synchronized fun refreshInvite(){newPin();failures=0;blockedUntil=0}
+    fun refreshInvite(){
+        synchronized(sessionWriteLock){
+            synchronized(this){
+                newPin()
+                failures=0
+                blockedUntil=0
+                sessions.clear()
+                downloadTickets.clear()
+                lastAction="等待手机连接"
+            }
+            try{
+                saveSessions(emptyList())
+            }catch(_:IOException){
+                try{sessionFile.delete()}catch(_:Throwable){}
+            }
+        }
+    }
     @Synchronized fun sessionCount():Int=sessions.size
     @Synchronized private fun hasSession(token:String)=sessions[token]==true
     fun lastAction()=lastAction
@@ -130,9 +130,19 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
             }
         },"tvbridge-http").apply{isDaemon=true;start()}
     }
-    private fun line(input:InputStream):String {
-        val out=ByteArrayOutputStream()
-        while(true){val c=input.read();if(c<0)throw EOFException();if(c==10)return out.toString("US-ASCII").replace("\r","");if(out.size()>=8192)throw IOException("Header too long");out.write(c)}
+    private fun line(input: InputStream, socket: Socket, deadlineNanos: Long, idleMillis: Int): String {
+        val remainingMillis = (deadlineNanos - System.nanoTime()) / 1_000_000
+        if (remainingMillis <= 0) throw SocketTimeoutException("Header deadline exceeded")
+        socket.soTimeout = minOf(idleMillis.toLong(), remainingMillis).coerceAtLeast(1).toInt()
+        val out = ByteArrayOutputStream()
+        while (true) {
+            if (System.nanoTime() >= deadlineNanos) throw SocketTimeoutException("Header deadline exceeded")
+            val c = input.read()
+            if (c < 0) throw EOFException()
+            if (c == 10) return out.toString("US-ASCII").replace("\r", "")
+            if (out.size() >= 8192) throw IOException("Header too long")
+            out.write(c)
+        }
     }
     private fun handle(socket: Socket) {
         var holdingKeepAlive = false
@@ -142,19 +152,21 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                 val out = s.getOutputStream()
                 var handled = 0
                 while (!closed && handled < 64) {
-                    s.soTimeout = if (handled == 0) 15_000 else 3_000
-                    val requestLine = try {
-                        line(input)
+                    val headerBudgetMillis = if (handled == 0) 15_000L else 13_000L
+                    val headerDeadline = System.nanoTime() + headerBudgetMillis * 1_000_000
+                    var requestLine = ""
+                    try {
+                        while (requestLine.isEmpty()) {
+                            requestLine = line(input, s, headerDeadline, if (handled == 0) 15_000 else 3_000)
+                        }
                     } catch (_: EOFException) {
                         return
                     } catch (_: SocketTimeoutException) {
                         return
                     }
-                    if (requestLine.isEmpty()) continue
-                    s.soTimeout = 30_000
                     handled++
                     val wantsKeepAlive = handled < 64 && (holdingKeepAlive || keepAliveSlots.tryAcquire().also { if (it) holdingKeepAlive = true })
-                    if (!handleOne(requestLine, input, out, wantsKeepAlive)) return
+                    if (!handleOne(requestLine, input, out, wantsKeepAlive, s, headerDeadline)) return
                 }
             }
         } catch (_: Exception) {
@@ -164,7 +176,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
         }
     }
 
-    private fun handleOne(requestLine: String, input: InputStream, out: OutputStream, allowKeepAlive: Boolean): Boolean {
+    private fun handleOne(requestLine: String, input: InputStream, out: OutputStream, allowKeepAlive: Boolean, socket: Socket, headerDeadline: Long): Boolean {
         try {
             val first = requestLine.split(' ')
             if (first.size != 3) {
@@ -174,7 +186,11 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
             val headers = HashMap<String, String>()
             var total = 0
             while (true) {
-                val value = line(input)
+                val value = try {
+                    line(input, socket, headerDeadline, 30_000)
+                } catch (_: SocketTimeoutException) {
+                    return false
+                }
                 total += value.length
                 if (total > 16384) {
                     reply(out, 431, "Headers too large", keepAlive = false)
@@ -191,6 +207,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                     return false
                 }
             }
+            socket.soTimeout = 30_000
             if (headers.containsKey("transfer-encoding")) {
                 reply(out, 411, "Content-Length required", keepAlive = false)
                 return false
@@ -472,10 +489,6 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
             }
             val target = File(directory, id.take(8) + "_" + name)
             check(partial.renameTo(target)) { "保存失败" }
-            try {
-                cleanupReceived()
-            } catch (_: Throwable) {
-            }
             lastAction = "已接收：$name"
             reply(out, 200, "已保存：${target.name}", keepAlive = false)
         } finally {

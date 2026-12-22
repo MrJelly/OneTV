@@ -17,9 +17,11 @@ object HomeAppearance {
     private val backdropCache = object : android.util.LruCache<String, Bitmap>(12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
+    @Volatile private var backdropKeyPrefix: String? = null
     fun trimMemory() {
         synchronized(backdropCache) {
             lastBackdrop = null
+            backdropKeyPrefix = null
             backdropCache.evictAll()
         }
     }
@@ -28,13 +30,17 @@ object HomeAppearance {
         val bottom = Paint().apply { shader = LinearGradient(0f, height * 0.62f, 0f, height.toFloat(), intArrayOf(0, 0x73000000), null, Shader.TileMode.CLAMP) }
     }
     @Volatile private var photoShade: PhotoShade? = null
+    private val backdropRect = Rect()
     fun drawBackdrop(context:Context,canvas:Canvas,width:Int,height:Int,dark:Boolean,paint:Paint,onReady:()->Unit){
         val currentMode=mode(context)
         val w=if(currentMode=="custom")width.coerceIn(1,1920) else width.coerceIn(1,1280)
         val h=(height.toFloat()*w/width.coerceAtLeast(1)).toInt().coerceAtLeast(1)
         val requested="${key(context)}:$w:$h:$dark"
         val image=synchronized(backdropCache){backdropCache.get(requested)?.takeUnless{it.isRecycled}}
-        if(image!=null)canvas.drawBitmap(image,null,Rect(0,0,width,height),paint)
+        if(image!=null){
+            backdropRect.set(0,0,width,height)
+            canvas.drawBitmap(image,null,backdropRect,paint)
+        }
         else{
             canvas.drawColor(if(dark)0xff14263c.toInt() else 0xffe4edf5.toInt())
             val start=synchronized(pendingDraws){
@@ -196,18 +202,24 @@ object HomeAppearance {
                 val glassH=(h*320f/w).toInt().coerceAtLeast(1)
                 backdrop(appContext,320,glassH,dark)
                 GlassUi.prewarmWallpaperFrost(appContext)
-                val cappedH=(h*1280f/w).toInt().coerceAtLeast(1)
-                backdrop(appContext,1280,cappedH,dark)
-                if(mode(appContext)=="custom")backdrop(appContext,w,h,dark)
+                val drawW=if(mode(appContext)=="custom")w.coerceIn(1,1920) else w.coerceIn(1,1280)
+                val drawH=(h.toFloat()*drawW/w).toInt().coerceAtLeast(1)
+                backdrop(appContext,drawW,drawH,dark)
             }catch(_:Throwable){}
         }
     }
     fun backdrop(context: Context, width: Int, height: Int, dark: Boolean): Bitmap {
         val capW = width.coerceIn(1, 1920)
         val capH = if (width > 1920) (height.toLong() * 1920 / width).toInt().coerceAtLeast(1) else height.coerceAtLeast(1)
-        val requested = "${key(context)}:$capW:$capH:$dark"
+        val prefix = key(context)
+        val requested = "$prefix:$capW:$capH:$dark"
         lastBackdrop?.let { if (it.key == requested && !it.bitmap.isRecycled) return it.bitmap }
         synchronized(backdropCache) {
+            if (backdropKeyPrefix != prefix && key(context) == prefix) {
+                backdropKeyPrefix = prefix
+                backdropCache.snapshot().keys.filter { !it.startsWith("$prefix:") }.forEach { backdropCache.remove(it) }
+                if (lastBackdrop?.key?.startsWith("$prefix:") != true) lastBackdrop = null
+            }
             backdropCache.get(requested)?.takeUnless { it.isRecycled }?.let { hit ->
                 lastBackdrop = CachedBackdrop(requested, hit)
                 return hit
@@ -215,8 +227,10 @@ object HomeAppearance {
         }
         val target = renderBackdrop(context, capW, capH, dark)
         synchronized(backdropCache) {
-            backdropCache.put(requested, target)
-            lastBackdrop = CachedBackdrop(requested, target)
+            if (key(context) == prefix) {
+                backdropCache.put(requested, target)
+                lastBackdrop = CachedBackdrop(requested, target)
+            }
         }
         return target
     }

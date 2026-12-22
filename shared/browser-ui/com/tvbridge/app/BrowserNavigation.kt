@@ -12,7 +12,10 @@ internal object BrowserNavigation {
         val address = explicit || (!value.any { it.isWhitespace() } &&
             (Regex("^localhost(?::[0-9]+)?(?:/.*)?$", RegexOption.IGNORE_CASE).matches(value) || Regex("^[^/\\s]+\\.[^/\\s]+(?:/.*)?$").matches(value)))
         if (address) {
-            val url = if (explicit) value else "https://$value"
+            val raw = if (explicit) value else "https://$value"
+            val url = raw.toByteArray(Charsets.UTF_8).joinToString("") { byte ->
+                if (byte < 0) "%%%02X".format(byte.toInt() and 0xff) else byte.toInt().toChar().toString()
+            }
             return runCatching { URI(url).takeIf { it.scheme?.lowercase() in listOf("http", "https") && it.userInfo == null && !it.host.isNullOrEmpty() }?.toASCIIString() }.getOrNull()
         }
         if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(value)) return null

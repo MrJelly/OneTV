@@ -22,6 +22,11 @@ object PlaylistParser {
     private val tvgId=Regex("tvg-id=\"([^\"]*)\"")
     private val qualitySuffix=Regex("@(SD|HD|FHD|UHD|4K)$",RegexOption.IGNORE_CASE)
     private val numericId=Regex("\\d+")
+    private val udpAtPrefix=Regex("(?i)^udp://@")
+    private val githubBlobPath=Regex("^/[^/]+/[^/]+/blob/")
+    private val hlsManifestTag=Regex("#EXT-X-(TARGETDURATION|STREAM-INF|MEDIA-SEQUENCE)")
+    private val xspfPlaylistTag=Regex("<(?:\\w+:)?playlist\\b")
+    private val xmlEntityDecl=Regex("<!DOCTYPE|<!ENTITY",RegexOption.IGNORE_CASE)
     internal fun fitsUtf8Limit(value:String,limit:Int):Boolean{
         var bytes=0;var i=0
         while(i<value.length){
@@ -41,13 +46,13 @@ object PlaylistParser {
         val request=StreamRequest.parse(value.trim())
         val uri=URI(request.url)
         val scheme=uri.scheme?.lowercase(Locale.ROOT)
-        if(scheme !in listOf("http","https","rtsp","udp") || uri.host.isNullOrEmpty() || (uri.userInfo!=null&&scheme!="rtsp"&&!(scheme=="udp"&&uri.userInfo.isEmpty())) || (scheme=="udp"&&uri.port !in 1..65535)) null else uri.toASCIIString().let{if(scheme=="udp")it.replaceFirst(Regex("(?i)^udp://@"),"udp://")else it}.let{request.copy(url=it).encoded()}
+        if(scheme !in listOf("http","https","rtsp","udp") || uri.host.isNullOrEmpty() || (uri.userInfo!=null&&scheme!="rtsp"&&!(scheme=="udp"&&uri.userInfo.isEmpty())) || (scheme=="udp"&&uri.port !in 1..65535)) null else uri.toASCIIString().let{if(scheme=="udp")it.replaceFirst(udpAtPrefix,"udp://")else it}.let{request.copy(url=it).encoded()}
     }catch(_:Exception){null}
     fun httpUrl(value:String):String?=streamUrl(value)?.takeIf{'|' !in it&&URI(it).scheme.lowercase(Locale.ROOT) in listOf("http","https")}
     fun playlistAddress(value:String):String? {
         val url=httpUrl(value)?:return null
         val uri=URI(url)
-        return if(uri.host=="github.com" && Regex("^/[^/]+/[^/]+/blob/").containsMatchIn(uri.path)) "https://raw.githubusercontent.com"+uri.path.replaceFirst("/blob/","/")
+        return if(uri.host=="github.com" && githubBlobPath.containsMatchIn(uri.path)) "https://raw.githubusercontent.com"+uri.path.replaceFirst("/blob/","/")
         else url
     }
     fun digest(text:String)=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).take(12).joinToString(""){"%02x".format(it)}
@@ -59,7 +64,7 @@ object PlaylistParser {
     @JvmStatic fun parse(input:String,scope:String="local",baseUrl:String?=streamUrl(scope)):List<LiveChannel> {
         require(fitsUtf8Limit(input,MAX_BYTES)){"节目单超过 20 MB，请使用精简版订阅。"}
         val text=input.removePrefix("\uFEFF").trim()
-        require(!Regex("#EXT-X-(TARGETDURATION|STREAM-INF|MEDIA-SEQUENCE)").containsMatchIn(text)){"这是视频流清单，请使用在线地址添加为直播直链。"}
+        require(!hlsManifestTag.containsMatchIn(text)){"这是视频流清单，请使用在线地址添加为直播直链。"}
         val channels=linkedMapOf<String,LiveChannel>()
         fun add(nameValue:String,groupValue:String,urls:List<String>,keyValue:String=nameValue) {
             val streams=urls.mapNotNull {value->
@@ -84,8 +89,8 @@ object PlaylistParser {
                     add(item.optString("name",item.optString("title")),item.optString("group"),streams)
                 }
             }
-            Regex("<(?:\\w+:)?playlist\\b").containsMatchIn(text)->{
-                require(!Regex("<!DOCTYPE|<!ENTITY",RegexOption.IGNORE_CASE).containsMatchIn(text)){"不支持含外部实体的 XML 节目单"}
+            xspfPlaylistTag.containsMatchIn(text)->{
+                require(!xmlEntityDecl.containsMatchIn(text)){"不支持含外部实体的 XML 节目单"}
                 val factory=DocumentBuilderFactory.newInstance().apply {isNamespaceAware=true;isExpandEntityReferences=false}
                 val doc=factory.newDocumentBuilder().parse(text.byteInputStream())
                 val tracks=doc.getElementsByTagNameNS("*","track")

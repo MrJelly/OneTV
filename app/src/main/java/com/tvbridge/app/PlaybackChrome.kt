@@ -23,7 +23,7 @@ internal object PlaybackChrome {
 
     fun speedLabel(rate: Float) = PlaybackSpeedList.label(rate)
 
-    fun speedList(context: Context, rates: List<Float>, current: Float, select: (Float) -> Unit): android.widget.LinearLayout {
+    fun speedList(context: Context, rates: List<Float>, current: Float, select: (Float) -> Unit): com.tvbridge.browserui.UnifiedList {
         val scale = NativeUi.scale(context)
         return PlaybackSpeedList.create(
             context,
@@ -54,7 +54,7 @@ internal object PlaybackChrome {
         if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
         val padding = (28 * NativeUi.scale(context)).toInt()
         setPadding(padding, 0, padding, 0)
-        NativeUi.textSize(this, 28f)
+        NativeUi.textSize(this, 30f)
         maxLines = 1
         background = buttonBackground(this, 24f)
         setTextColor(Color.WHITE)

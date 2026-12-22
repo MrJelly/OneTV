@@ -26,7 +26,8 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
         fun invalidate()
         fun requestLayout()
     }
-    private var popup:android.widget.ListPopupWindow?=null
+    private var popup:android.widget.PopupWindow?=null
+    private var menuList:com.tvbridge.browserui.UnifiedList?=null
     private var selection=0
     private var entryId:String?=null
     private var choices:List<String> = emptyList()
@@ -56,9 +57,8 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
         val selected=selection;val entry=entryId?:return false
         when(code){
             KeyEvent.KEYCODE_BACK,KeyEvent.KEYCODE_MENU->popup.dismiss()
-            KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER->if(selected==0)host.enterMove(entry)else popup.performItemClick(selected)
-            KeyEvent.KEYCODE_DPAD_UP->selectMenuItem(popup,(selection-1).coerceAtLeast(0))
-            KeyEvent.KEYCODE_DPAD_DOWN->selectMenuItem(popup,(selection+1).coerceAtMost(choices.lastIndex))
+            KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER->if(selected==0)host.enterMove(entry)else menuList?.activate()
+            KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN->menuList?.handleKeyCode(code)
             KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT->if(selected==0)host.enterMove(entry)
             else->return false
         };return true
@@ -78,86 +78,67 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
             if(flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM==0)choices.add("卸载应用")else if(flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP!=0)choices.add("卸载更新")
         }
         this.choices=choices
-        val popup=android.widget.ListPopupWindow(context);this.popup=popup;entryId=id;selection=0
-        popup.anchorView=anchor
-        popup.isModal=false
+        entryId=id;selection=0
         val rowHeight=(76*scale).toInt()
         val menuPadding=(10*scale).toInt()
         val menuHeight=rowHeight*choices.size+2*menuPadding
         val inset=(12*scale).toInt()
         val frame=android.graphics.Rect().also{anchor.getWindowVisibleDisplayFrame(it)}
         val location=IntArray(2).also{anchor.getLocationOnScreen(it)}
-        popup.width=(320*scale).toInt().coerceAtMost((frame.width()-2*inset).coerceAtLeast(1))
-        popup.height=menuHeight
-        val left=(location[0]+(anchor.width-popup.width)/2).coerceIn(frame.left+inset,(frame.right-popup.width-inset).coerceAtLeast(frame.left+inset))
+        val popupWidth=(320*scale).toInt().coerceAtMost((frame.width()-2*inset).coerceAtLeast(1))
+        val left=(location[0]+(anchor.width-popupWidth)/2).coerceIn(frame.left+inset,(frame.right-popupWidth-inset).coerceAtLeast(frame.left+inset))
         val above=location[1]-menuHeight-inset
         val below=location[1]+anchor.height+inset
         val top=(if(above>=frame.top+inset)above else below).coerceIn(frame.top+inset,(frame.bottom-menuHeight-inset).coerceAtLeast(frame.top+inset))
-        popup.horizontalOffset=left-location[0]
-        popup.verticalOffset=top-location[1]-anchor.height
-        popup.setAnimationStyle(0)
         GlassUi.invalidateScene();GlassUi.prepareScene(context)
+        val unified=com.tvbridge.browserui.UnifiedList(context,scale,com.tvbridge.browserui.UnifiedList.Style(
+            rowHeightDp=38,gapDp=0,paddingDp=5,panelBackground=false,rowPaddingDp=14,showCheck=false,
+            textColor=0xffedf2fa.toInt(),
+            rowBackground={_,_,_->android.graphics.drawable.StateListDrawable().apply{
+                addState(intArrayOf(android.R.attr.state_selected),menuItemBackground(true))
+                addState(intArrayOf(android.R.attr.state_pressed),menuItemBackground(true))
+                addState(intArrayOf(),menuItemBackground(false))
+            }}
+        ))
+        menuList=unified
+        unified.onFocusChanged={selection=it}
+        unified.setRows(choices.mapIndexed{position,label->
+            com.tvbridge.browserui.UnifiedList.Row(label,textColor=if(label.startsWith("卸载"))0xffffa3ad.toInt() else 0xffedf2fa.toInt()){
+                when(label){
+                    "移动"->host.enterMove(id)
+                    "重命名文件夹"->{popup?.dismiss();if(folder!=null)renameFolder(folder)}
+                    "解散文件夹"->{
+                        popup?.dismiss()
+                        if(folder!=null)NativeUi.show(android.app.AlertDialog.Builder(context).setTitle("解散文件夹")
+                            .setMessage("文件夹内的应用会回到首页。")
+                            .setPositiveButton("解散"){_,_->launcherApps.dissolveFolder(folder);host.refreshApps();host.focusFirst()}
+                            .setNegativeButton("取消",null))
+                    }
+                    "移到文件夹"->{popup?.dismiss();chooseFolder(id,anchor)}
+                    "从主屏幕隐藏"->{popup?.dismiss();launcherApps.setHidden(id,true);host.refreshApps();host.focusFirst()}
+                    bootAction->{popup?.dismiss();val on=launcherApps.toggleBootApp(id);NativeUi.notice(context,if(on)"开机时打开 ${anchor.title}" else "已取消开机打开")}
+                    "应用信息"->{popup?.dismiss();if(entry==null)showModuleDetails(anchor) else try{context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+entry.component.packageName)))}catch(_:Exception){NativeUi.notice(context,"无法打开应用信息")}}
+                    else->{if(entry!=null){popup?.dismiss();try{context.startActivity(Intent(Intent.ACTION_DELETE,Uri.parse("package:"+entry.component.packageName)))}catch(_:Exception){NativeUi.notice(context,"系统未提供卸载入口")}}}
+                }
+            }
+        })
+        val popup=android.widget.PopupWindow(unified,popupWidth,menuHeight,false);this.popup=popup
         popup.setBackgroundDrawable(GlassUi.sceneGlass(anchor,20f,screenLeft=left,screenTop=top))
-        popup.setAdapter(object:android.widget.ArrayAdapter<String>(context,android.R.layout.simple_list_item_1,choices){
-            override fun getView(position:Int,convert:View?,parent:ViewGroup):View=android.widget.TextView(context).apply{
-                text=getItem(position)
-                NativeUi.textSize(this,30f)
-                gravity=Gravity.CENTER_VERTICAL
-                val horizontal=(28*scale).toInt()
-                layoutParams=android.widget.AbsListView.LayoutParams(-1,rowHeight)
-                setPadding(horizontal,0,horizontal,0)
-                isSingleLine=true
-                styleMenuRow(this,position,position==selection)
-            }
-        })
-        popup.setOnItemClickListener{_,_,position,_->when(choices[position]){
-            "移动"->host.enterMove(id)
-            "重命名文件夹"->{popup.dismiss();if(folder!=null)renameFolder(folder)}
-            "解散文件夹"->{
-                popup.dismiss()
-                if(folder!=null)NativeUi.show(android.app.AlertDialog.Builder(context).setTitle("解散文件夹")
-                    .setMessage("文件夹内的应用会回到首页。")
-                    .setPositiveButton("解散"){_,_->launcherApps.dissolveFolder(folder);host.refreshApps();host.focusFirst()}
-                    .setNegativeButton("取消",null))
-            }
-            "移到文件夹"->{popup.dismiss();chooseFolder(id,anchor)}
-            "从主屏幕隐藏"->{popup.dismiss();launcherApps.setHidden(id,true);host.refreshApps();host.focusFirst()}
-            bootAction->{popup.dismiss();val on=launcherApps.toggleBootApp(id);NativeUi.notice(context,if(on)"开机时打开 ${anchor.title}" else "已取消开机打开")}
-            "应用信息"->{popup.dismiss();if(entry==null){showModuleDetails(anchor);return@setOnItemClickListener};try{context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+entry.component.packageName)))}catch(_:Exception){NativeUi.notice(context,"无法打开应用信息")}}
-            else->{if(entry==null)return@setOnItemClickListener;popup.dismiss();try{context.startActivity(Intent(Intent.ACTION_DELETE,Uri.parse("package:"+entry.component.packageName)))}catch(_:Exception){NativeUi.notice(context,"系统未提供卸载入口")}}
-        }}
-        popup.setOnDismissListener{this.popup=null;entryId=null;host.refreshApps();host.focusEntry(id);host.invalidate()}
-        popup.show();popup.listView?.let{it.setPadding(menuPadding,menuPadding,menuPadding,menuPadding);it.divider=null;it.dividerHeight=0;it.setHeaderDividersEnabled(false);it.setFooterDividersEnabled(false);it.selector=ColorDrawable(Color.TRANSPARENT)};anchor.post{if(popup.isShowing)popup.setSelection(0)}
-        popup.listView?.setOnItemSelectedListener(object:android.widget.AdapterView.OnItemSelectedListener{
-            override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:View?,position:Int,id:Long){
-                selection=position
-                styleMenuRows(popup)
-            }
-            override fun onNothingSelected(parent:android.widget.AdapterView<*>?){ }
-        })
+        popup.isOutsideTouchable=true
+        popup.setOnDismissListener{this.popup=null;menuList=null;entryId=null;host.refreshApps();host.focusEntry(id);host.invalidate()}
+        popup.showAtLocation(anchor,Gravity.NO_GRAVITY,left,top)
+        anchor.post{if(popup.isShowing)unified.focusInitial()}
         host.requestLayout();host.invalidate()
     }
     private fun chooseFolder(id:String,anchor:AppTileView){
         val scale=host.scale
         val names=launcherApps.folderNames()
         fun assign(name:String){launcherApps.moveToFolder(id,name);host.refreshApps();host.focusFirst()}
-        val rows=android.widget.LinearLayout(context).apply{orientation=android.widget.LinearLayout.VERTICAL}
         var picker:android.app.AlertDialog?=null
         fun back(){picker?.dismiss();show(anchor)}
+        val pendingRows=mutableListOf<com.tvbridge.browserui.UnifiedList.Row>()
         fun addRow(title:String,glyph:String,action:()->Unit){
-            val row=android.widget.Button(context).apply{
-                text=title;isAllCaps=false;isSingleLine=true
-                gravity=Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding((20*scale).toInt(),0,(20*scale).toInt(),0)
-                NativeUi.textSize(this,30f);setTextColor(GlassUi.colors(context))
-                background=GlassUi.surface(this,16f,border=false,faint=true,plain=true)
-                if(android.os.Build.VERSION.SDK_INT>=21){backgroundTintList=null;stateListAnimator=null}
-                val size=(32*scale).toInt()
-                val icon=AppIcons.Vector(glyph){currentTextColor}.apply{setBounds(0,0,size,size)}
-                setCompoundDrawablesRelative(icon,null,null,null);compoundDrawablePadding=(16*scale).toInt()
-                setOnClickListener{picker?.dismiss();action()};NativeUi.touchClicks(this)
-            }
-            rows.addView(row,android.widget.LinearLayout.LayoutParams(-1,(76*scale).toInt()).apply{bottomMargin=(8*scale).toInt()})
+            pendingRows+=com.tvbridge.browserui.UnifiedList.Row(title,icon=glyph){picker?.dismiss();action()}
         }
         addRow("新建文件夹","plus"){
             val field=TvEditText(android.view.ContextThemeWrapper(context,R.style.FolderInput)).apply{
@@ -175,7 +156,7 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
                 filters=arrayOf(android.text.InputFilter.LengthFilter(20))
                 NativeUi.textSize(this,32f);setTextColor(GlassUi.ink(context))
                 setHintTextColor(GlassUi.ink(context) and 0x75ffffff)
-                background=GlassUi.surface(this,14f,faint=true,plain=true)
+                background=GlassUi.surface(this,14f,plain=true)
                 setPadding((20*scale).toInt(),(14*scale).toInt(),(20*scale).toInt(),(14*scale).toInt())
                 gravity=Gravity.CENTER_VERTICAL
                 minHeight=(80*scale).toInt()
@@ -190,10 +171,17 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
             }
         }
         names.forEach{name->addRow(name,"folder"){assign(name)}}
-        val scroll=android.widget.ScrollView(context).apply{isVerticalScrollBarEnabled=false;addView(rows)}
-        picker=NativeUi.show(android.app.AlertDialog.Builder(context).setTitle("移到文件夹").setView(scroll)
-            .setNegativeButton("返回"){_,_->back()},widthDp=220,anchor=anchor,initialFocus=rows.getChildAt(0))
-        picker.setOnCancelListener{show(anchor)}
+        val rows=com.tvbridge.browserui.UnifiedList(context,scale,com.tvbridge.browserui.UnifiedList.Style(
+            rowHeightDp=38,gapDp=4,paddingDp=0,iconSizeDp=16,panelBackground=false,rowPaddingDp=10,showCheck=false,
+            textColor=GlassUi.colors(context).defaultColor,
+            rowBackground={rowView,_,_->GlassUi.surface(rowView,16f,border=false,plain=true)},
+            iconDrawable={key,color->AppIcons.Vector(key){color}}
+        ))
+        rows.setRows(pendingRows,7)
+        picker=NativeUi.show(android.app.AlertDialog.Builder(context).setTitle("移到文件夹").setView(rows)
+            .setNegativeButton("返回"){_,_->back()},widthDp=220,anchor=anchor,initialFocus=rows.listView)
+        rows.post{rows.focusInitial()}
+        picker?.setOnCancelListener{show(anchor)}
     }
     private fun renameFolder(name:String){
         val scale=host.scale
@@ -207,7 +195,7 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
             }
             filters=arrayOf(android.text.InputFilter.LengthFilter(20))
             NativeUi.textSize(this,32f);setTextColor(GlassUi.ink(context))
-            background=GlassUi.surface(this,14f,faint=true,plain=true)
+            background=GlassUi.surface(this,14f,plain=true)
             setPadding((20*scale).toInt(),(14*scale).toInt(),(20*scale).toInt(),(14*scale).toInt())
             gravity=Gravity.CENTER_VERTICAL
             minHeight=(80*scale).toInt()
@@ -236,24 +224,5 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
         cornerRadius=18*host.scale
         setColor(if(selected)0x33ffffff else Color.TRANSPARENT)
         if(selected)setStroke((2*host.scale).toInt().coerceAtLeast(1),0xf0ffffff.toInt())
-    }
-    private fun styleMenuRow(row:android.widget.TextView,position:Int,selected:Boolean){
-        row.isSelected=selected
-        row.background=menuItemBackground(selected)
-        val destructive=choices.getOrNull(position)?.startsWith("卸载")==true
-        row.setTextColor(if(destructive)0xffffa3ad.toInt() else 0xffedf2fa.toInt())
-    }
-    private fun styleMenuRows(popup:android.widget.ListPopupWindow){
-        val list=popup.listView?:return
-        for(i in 0 until list.childCount){
-            val row=list.getChildAt(i) as? android.widget.TextView?:continue
-            val position=list.firstVisiblePosition+i
-            styleMenuRow(row,position,position==selection)
-        }
-    }
-    private fun selectMenuItem(popup:android.widget.ListPopupWindow,index:Int){
-        selection=index
-        popup.setSelection(index)
-        styleMenuRows(popup)
     }
 }

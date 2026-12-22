@@ -52,8 +52,13 @@ internal object DesktopPolicy {
         if(Build.VERSION.SDK_INT<21)return false
         return runCatching{(context.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager).checkOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,android.os.Process.myUid(),context.packageName)==android.app.AppOpsManager.MODE_ALLOWED}.getOrDefault(false)
     }
-    fun watchForeground(context:Context)=Build.VERSION.SDK_INT in 21..23||passKeys(context)||volumeFilterUnsafe(context)
     fun backOnPause(context:Context)=Build.VERSION.SDK_INT>=31&&installed(context,"com.mitv.tvhome")
+    fun watchDelay(guardNeeded:Boolean,settling:Boolean,watchForeground:Boolean,usageFallback:Boolean):Long = when{
+        !guardNeeded->5000L
+        settling||watchForeground->1000L
+        usageFallback->2000L
+        else->5000L
+    }
     fun standbyNeedsUnbind(model:String=Build.MODEL,sdk:Int=Build.VERSION.SDK_INT)=sdk==30&&model.equals("tc8000_ay30a2",true)
     fun dangbeiStandbyDisable(manufacturer:String=Build.MANUFACTURER,brand:String=Build.BRAND)=manufacturer.equals("dangbei",true)||brand.equals("dangbei",true)
     fun isJmgoInput(component: ComponentName) =

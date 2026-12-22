@@ -1,5 +1,7 @@
 package com.tvbridge.app.cast.airplay.protocol
 
+import com.tvbridge.app.cast.CastArbiter
+import com.tvbridge.app.cast.CastKind
 import com.tvbridge.app.cast.airplay.protocol.fairplay.FairPlay
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -15,7 +17,8 @@ import java.util.LinkedHashMap
 
 class AirPlayServer(
     private val configuration: ReceiverConfiguration,
-    private val listener: ReceiverListener
+    private val listener: ReceiverListener,
+    private val arbiter: CastArbiter = CastArbiter()
 ) {
 
     private val airPlayTxtRecord: ByteArray = MulticastDnsResponder.encodeTxtRecord(configuration.airPlayTxt())
@@ -135,6 +138,7 @@ class AirPlayServer(
         var mirrorReceiver: MirrorStreamReceiver? = null
         var audioReceiver: AudioStreamReceiver? = null
         var announcedClient = false
+        private var claim: CastArbiter.Claim? = null
         @Volatile
         var closed = false
 
@@ -144,15 +148,31 @@ class AirPlayServer(
                 val output: OutputStream = BufferedOutputStream(socket.getOutputStream())
                 while (!closed) {
                     socket.soTimeout = if (mirrorReceiver != null || audioReceiver != null) 0 else 30_000
-                    val request = ControlMessage.read(input) ?: break
+                    val request: ControlMessage
+                    try {
+                        request = ControlMessage.read(input) ?: break
+                    } catch (error: ControlMessage.BodyTooLargeException) {
+                        val rejected = ControlMessage.Response().status(413, "Payload Too Large")
+                        if (error.protocol.startsWith("RTSP")) {
+                            rejected.headers["Server"] = "AirTunes/" + ReceiverConfiguration.SOURCE_VERSION
+                            val sequence = error.cseq
+                            if (sequence != null) {
+                                rejected.headers["CSeq"] = sequence
+                            }
+                        }
+                        rejected.write(output, error.protocol)
+                        break
+                    }
                     val response = ControlMessage.Response()
                     try {
                         handle(request, response)
                     } catch (error: Exception) {
                         ReceiverLog.e(TAG, "Failed to handle " + request.method + " " + request.path, error)
+                        if (request.method == "SETUP") releaseClaimIfIdle()
                         response.status(500, "Internal Server Error")
                     } catch (error: OutOfMemoryError) {
                         ReceiverLog.e(TAG, "Failed to handle " + request.method + " " + request.path, error)
+                        if (request.method == "SETUP") releaseClaimIfIdle()
                         response.status(500, "Internal Server Error")
                     }
                     val rtsp = request.protocol.startsWith("RTSP")
@@ -195,6 +215,7 @@ class AirPlayServer(
             } catch (_: IOException) {
             }
             val wasStreaming = stopStreams()
+            releaseClaim()
             if (releaseStreaming(this) || wasStreaming) {
                 listener.onClientDisconnected()
             }
@@ -223,6 +244,30 @@ class AirPlayServer(
                 timingClient = null
             }
             return any
+        }
+
+        private fun acquireClaim(response: ControlMessage.Response): Boolean {
+            if (arbiter.isOwner(claim)) return true
+            val granted = arbiter.tryClaim(CastKind.AIRPLAY, this, pairing.isVerified())
+            if (granted == null) {
+                response.status(453, "Not Enough Bandwidth")
+                response.closeAfterSending = true
+                return false
+            }
+            claim = granted
+            claimStreaming(this)
+            return true
+        }
+
+        private fun releaseClaim() {
+            arbiter.release(claim)
+            claim = null
+        }
+
+        private fun releaseClaimIfIdle() {
+            synchronized(this) {
+                if (mirrorReceiver == null && audioReceiver == null) releaseClaim()
+            }
         }
 
         @Throws(Exception::class)
@@ -412,7 +457,7 @@ class AirPlayServer(
                 if (!fairPlay.isReady()) {
                     throw IllegalStateException("SETUP before FairPlay handshake")
                 }
-                claimStreaming(this)
+                if (!acquireClaim(response)) return
                 stopStreams()
                 val fairPlayKey = fairPlay.decryptAesKey(ekey)
                 sessionKey = MediaKeys.sessionKey(fairPlayKey, pairing.getSharedSecret())
@@ -438,7 +483,9 @@ class AirPlayServer(
             val streams = body["streams"]
             if (streams is List<*>) {
                 val key = sessionKey ?: throw IllegalStateException("Stream SETUP before session SETUP")
+                if (!acquireClaim(response)) return
                 val replyStreams = ArrayList<Any>()
+                var wantsScreen = false
                 for (item in streams) {
                     if (item !is Map<*, *>) continue
                     @Suppress("UNCHECKED_CAST")
@@ -446,13 +493,17 @@ class AirPlayServer(
                     val type = longValue(stream["type"])
                     val replyStream = LinkedHashMap<String, Any>()
                     if (type == 110L) {
+                        wantsScreen = true
                         val connectionIdentifier = longValue(stream["streamConnectionID"])
                         val decryptor = MediaKeys.MirrorDecryptor(key, connectionIdentifier)
                         synchronized(this) {
                             check(!closed) { "Connection already closed" }
                             val mirror = MirrorStreamReceiver(decryptor, listener, socket.inetAddress) { ended ->
                                 synchronized(this) {
-                                    if (mirrorReceiver === ended) stopStreams()
+                                    if (mirrorReceiver === ended) {
+                                        stopStreams()
+                                        releaseClaim()
+                                    }
                                 }
                             }
                             try {
@@ -473,6 +524,7 @@ class AirPlayServer(
                         require(samples in 0L..8192L) { "Invalid samples per frame" }
                         val samplesPerFrame = samples.toInt()
                         val usingScreen = true == stream["usingScreen"]
+                        if (usingScreen || compressionType == 8) wantsScreen = true
                         val clientControlPort = portValue(stream["controlPort"])
                         val reorderWindow = if (compressionType == 8) 6 else 24
                         val iv = audioInitializationVector ?: throw IllegalStateException("Audio SETUP before session SETUP")
@@ -500,6 +552,7 @@ class AirPlayServer(
                     }
                     replyStreams.add(replyStream)
                 }
+                if (!wantsScreen && mirrorReceiver == null) releaseClaim()
                 reply["streams"] = replyStreams
             }
             response.body("application/x-apple-binary-plist", BinaryPropertyList.write(reply))
@@ -553,6 +606,9 @@ class AirPlayServer(
                 if (audioReceiver == null && mirrorReceiver == null && timing != null) {
                     timing.stop()
                     timingClient = null
+                }
+                if (audioReceiver == null && mirrorReceiver == null) {
+                    releaseClaim()
                 }
             }
         }

@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 object SystemCleaner {
     private val running = AtomicBoolean(false)
+    private var uiListener: (() -> Unit)? = null
 
     data class MemoryStats(val availBytes: Long, val totalBytes: Long)
     data class CleanResult(
@@ -180,12 +181,6 @@ object SystemCleaner {
         }
 
         val deepViaAdb = runCatching { Hub.adb.cleanSystem(killBackground = true, trimCaches = true) }.getOrDefault(false)
-        var deepViaShizuku = false
-        if (!deepViaAdb && ShizukuBridge.isReady()) {
-            deepViaShizuku = runCatching { ShizukuBridge.exec("am kill-all", 4000L) != null }.getOrDefault(false)
-            val trimmed = runCatching { ShizukuBridge.exec("pm trim-caches 9999999999", 8000L) != null }.getOrDefault(false)
-            deepViaShizuku = deepViaShizuku || trimmed
-        }
 
         runCatching { Thread.sleep(300L) }
         val afterMem = memoryStats(appContext).availBytes
@@ -197,7 +192,7 @@ object SystemCleaner {
         return CleanResult(
             freedMemBytes = freedMem,
             freedCacheBytes = freedCache,
-            deepMode = deepViaAdb || deepViaShizuku,
+            deepMode = deepViaAdb,
             availMemBytes = afterMem,
             availStorageBytes = afterStorage
         )
@@ -212,7 +207,7 @@ object SystemCleaner {
         }
 
         fun statusLabel() = TextView(activity).apply {
-            NativeUi.textSize(this, 28f)
+            NativeUi.textSize(this, 30f)
             setTextColor(GlassUi.ink(activity))
         }
         val memoryView = statusLabel()
@@ -257,22 +252,32 @@ object SystemCleaner {
                 elevation = 0f
             }
             if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
-            background = GlassUi.surface(this, 18f, faint = true)
-            NativeUi.textSize(this, 28f)
+            background = GlassUi.surface(this, 18f)
+            NativeUi.textSize(this, 30f)
             setTextColor(GlassUi.colors(activity))
             setPadding(dp(16), 0, dp(16), 0)
             NativeUi.touchClicks(this)
         }
         body.addView(cleanBtn, LinearLayout.LayoutParams(-2, dp(40)))
+        fun syncCleanButton() {
+            val active = running.get()
+            cleanBtn.isEnabled = !active
+            cleanBtn.text = if (active) "正在清理…" else "立即清理"
+        }
+        syncCleanButton()
+        val listener: () -> Unit = {
+            syncCleanButton()
+            refresh()
+        }
+        uiListener = listener
         cleanBtn.setOnClickListener {
             if (!running.compareAndSet(false, true)) return@setOnClickListener
-            cleanBtn.isEnabled = false
-            cleanBtn.text = "正在清理…"
+            syncCleanButton()
             AppThreads.onIo(onRejected = {
                 running.set(false)
                 activity.runOnUiThread {
-                    cleanBtn.isEnabled = true
-                    cleanBtn.text = "立即清理"
+                    syncCleanButton()
+                    if (uiListener !== listener) uiListener?.invoke()
                     NativeUi.notice(activity, "任务繁忙，请稍后重试")
                 }
             }) {
@@ -280,11 +285,11 @@ object SystemCleaner {
                 running.set(false)
                 activity.runOnUiThread {
                     if (activity.isFinishing || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)) return@runOnUiThread
-                    cleanBtn.isEnabled = true
-                    cleanBtn.text = "立即清理"
+                    syncCleanButton()
+                    if (uiListener !== listener) uiListener?.invoke()
                     if (result != null) {
                         NativeUi.notice(activity, formatResult(result))
-                        refresh()
+                        if (uiListener === listener || uiListener == null) refresh()
                     } else {
                         NativeUi.notice(activity, "清理失败，请稍后重试")
                     }
@@ -293,12 +298,16 @@ object SystemCleaner {
         }
 
         refresh()
-        NativeUi.show(
+        val dialog = NativeUi.show(
             AlertDialog.Builder(activity)
                 .setTitle("一键清理")
                 .setView(body),
             widthDp = 360,
             initialFocus = cleanBtn
         )
+        dialog.setOnDismissListener {
+            NativeUi.handleExternalDismiss(dialog)
+            if (uiListener === listener) uiListener = null
+        }
     }
 }

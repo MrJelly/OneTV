@@ -34,6 +34,10 @@ internal fun roundedRectPath(l:Float,t:Float,r:Float,b:Float,radius:Float,p:Path
 }
 
 class AppTileView(context:Context):View(context) {
+    private companion object {
+        val RIM_COLORS = intArrayOf(0xa0ffffff.toInt(), 0x10ffffff, 0x10ffffff, 0x66ffffff)
+        val RIM_STOPS = floatArrayOf(0f, 0.36f, 0.64f, 1f)
+    }
     var title=""
     var role=""
     var sortKey=0
@@ -58,6 +62,11 @@ class AppTileView(context:Context):View(context) {
     private val innerIconClipPath = Path()
     private val plateBounds=RectF()
     private val rimRect = RectF()
+    private val arcRect = RectF()
+    private var glyphLabel = ""
+    private var glyphLabelTitle: String? = null
+    private var glyphLabelWidth = 0f
+    private var glyphLabelTextSize = 0f
     private var rimRadius = 0f
     private var fallbackShader:LinearGradient?=null
     private var cachedW = 0
@@ -144,8 +153,7 @@ class AppTileView(context:Context):View(context) {
         fallbackShader=LinearGradient(0f,0f,0f,h,0xffaebfd0.toInt(),0xff71859a.toInt(),Shader.TileMode.CLAMP)
         val radius = cornerRadius
 
-        clipPath.reset()
-        clipPath.addPath(roundedRectPath(0f, 0f, w, h, radius))
+        roundedRectPath(0f, 0f, w, h, radius, clipPath, arcRect)
 
         rimStroke = (1.4f * resources.displayMetrics.density).coerceIn(1.5f, 3.2f)
         val rim = rimStroke / 2f
@@ -155,20 +163,19 @@ class AppTileView(context:Context):View(context) {
         val badgeSize = h * 0.62f
         val bl = w / 2f - badgeSize / 2f
         val bt = h * 0.50f - badgeSize / 2f
-        badgeClipPath.reset()
-        badgeClipPath.addPath(roundedRectPath(bl, bt, bl + badgeSize, bt + badgeSize, badgeSize * 0.24f))
+        roundedRectPath(bl, bt, bl + badgeSize, bt + badgeSize, badgeSize * 0.24f, badgeClipPath, arcRect)
 
         val iconSize = h * 0.56f
         val iconLeft = (w - iconSize) / 2f
         val iconTop = (h - iconSize) / 2f
-        roundedRectPath(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize, iconSize * 0.08f, innerIconClipPath)
+        roundedRectPath(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize, iconSize * 0.08f, innerIconClipPath, arcRect)
 
         glossShader = LinearGradient(0f, 0f, 0f, h * 0.55f, 0x59ffffff, 0x00ffffff, Shader.TileMode.CLAMP)
         bottomShader = LinearGradient(0f, h, 0f, h * 0.5f, 0x30ffffff, 0x00ffffff, Shader.TileMode.CLAMP)
         rimShader = LinearGradient(
             0f, 0f, 0f, h,
-            intArrayOf(0xa0ffffff.toInt(), 0x10ffffff, 0x10ffffff, 0x66ffffff),
-            floatArrayOf(0f, 0.36f, 0.64f, 1f),
+            RIM_COLORS,
+            RIM_STOPS,
             Shader.TileMode.CLAMP
         )
         fillShader = null
@@ -258,8 +265,13 @@ class AppTileView(context:Context):View(context) {
             paint.textSize = maxOf(h * .15f, NativeUi.BODY_TEXT_SIZE * NativeUi.scale(context))
             paint.typeface = Typeface.DEFAULT_BOLD
             paint.setShadowLayer(h * .03f, 0f, h * .012f, 0x99000000.toInt())
-            val label = TextUtils.ellipsize(title, paint, w * .88f, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(label, (w - paint.measureText(label)) / 2f, h * .90f, paint)
+            if (glyphLabelTitle != title || glyphLabelWidth != w || glyphLabelTextSize != paint.textSize) {
+                glyphLabelTitle = title
+                glyphLabelWidth = w
+                glyphLabelTextSize = paint.textSize
+                glyphLabel = TextUtils.ellipsize(title, paint, w * .88f, TextUtils.TruncateAt.END).toString()
+            }
+            canvas.drawText(glyphLabel, (w - paint.measureText(glyphLabel)) / 2f, h * .90f, paint)
             paint.clearShadowLayer()
         }
 

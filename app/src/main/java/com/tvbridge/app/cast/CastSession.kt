@@ -7,6 +7,11 @@ enum class TransportState { NO_MEDIA_PRESENT, TRANSITIONING, PLAYING, PAUSED_PLA
 
 interface PlayerPort {
     fun prepareAndPlay(uri: String)
+
+    fun prepareAndPlay(uri: String, startPositionMs: Long) {
+        prepareAndPlay(uri)
+        if (startPositionMs > 0L) seekTo(startPositionMs)
+    }
     fun play()
     fun pause()
     fun seekTo(ms: Long)
@@ -36,6 +41,7 @@ fun interface SpeedSink {
 class CastSession(
     private val port: PlayerPort,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val arbiter: CastArbiter = CastArbiter(),
 ) {
 
     fun interface Listener {
@@ -77,12 +83,27 @@ class CastSession(
     @Volatile var endedNaturally: Boolean = false
         private set
 
+    private var claim: CastArbiter.Claim? = null
     private var generation: Long = 0L
+    private var pendingSeekMs: Long? = null
+    private var speedFromUpnp = false
 
     private var elapsedAccumulatedMs = 0L
     private var elapsedRunningSinceMs: Long? = null
 
     fun mediaGeneration(): Long = synchronized(lock) { generation }
+
+    private fun claimLocked(): Boolean {
+        if (arbiter.isOwner(claim)) return true
+        val granted = arbiter.tryClaim(CastKind.DLNA, this) ?: return false
+        claim = granted
+        return true
+    }
+
+    private fun releaseClaimLocked() {
+        arbiter.release(claim)
+        claim = null
+    }
 
     fun isLive(): Boolean = port.isLive()
 
@@ -115,15 +136,18 @@ class CastSession(
     }
 
     @JvmOverloads
-    fun setUri(uri: String?, metaData: String?, senderHost: String? = null) {
+    fun setUri(uri: String?, metaData: String?, senderHost: String? = null): Boolean {
         val next = synchronized(lock) {
+            val normalizedSender = LoopbackUriRewriter.normalizeSenderHost(senderHost)
+            val resolvedUri = LoopbackUriRewriter.rewrite(uri, normalizedSender)?.takeIf { it.isNotEmpty() }
+            if (resolvedUri != null && !claimLocked()) return false
+            if (resolvedUri == null) releaseClaimLocked()
             if (state != TransportState.NO_MEDIA_PRESENT && state != TransportState.STOPPED) {
                 port.stop()
             }
             generation++
+            pendingSeekMs = null
             nextMedia = null
-            val normalizedSender = LoopbackUriRewriter.normalizeSenderHost(senderHost)
-            val resolvedUri = LoopbackUriRewriter.rewrite(uri, normalizedSender)?.takeIf { it.isNotEmpty() }
             currentUri = resolvedUri
             currentSenderHost = resolvedUri?.let { normalizedSender }
             currentMetaData = currentUri?.let { metaData }
@@ -136,27 +160,39 @@ class CastSession(
             state
         }
         notifyListeners(next)
+        return true
     }
 
-    fun setNextUri(uri: String?, metadata: String?, senderHost: String?) = synchronized(lock) {
+    fun setNextUri(uri: String?, metadata: String?, senderHost: String?): Boolean = synchronized(lock) {
         val sender = LoopbackUriRewriter.normalizeSenderHost(senderHost)
-        nextMedia = LoopbackUriRewriter.rewrite(uri, sender)?.takeIf { it.isNotEmpty() }?.let { QueuedMedia(it, metadata, sender) }
+        val resolved = LoopbackUriRewriter.rewrite(uri, sender)?.takeIf { it.isNotEmpty() }
+        if (resolved != null && arbiter.ownerKind() == CastKind.AIRPLAY) return false
+        nextMedia = resolved?.let { QueuedMedia(it, metadata, sender) }
+        true
     }
 
-    fun play() {
+    fun play(): Boolean {
         val next: TransportState? = synchronized(lock) {
             when (state) {
                 TransportState.PAUSED_PLAYBACK -> {
+                    if (!claimLocked()) return false
                     port.play()
                     markElapsedRunningLocked()
                     state = TransportState.PLAYING
                     state
                 }
-                TransportState.PLAYING, TransportState.TRANSITIONING -> null
+                TransportState.PLAYING, TransportState.TRANSITIONING -> {
+                    if (arbiter.ownerKind() == CastKind.AIRPLAY) return false
+                    null
+                }
                 else -> {
-                    val uri = currentUri ?: return
+                    val uri = currentUri ?: return true
+                    if (!claimLocked()) return false
                     lastError = null
-                    port.prepareAndPlay(uri)
+                    endedNaturally = false
+                    val startPositionMs = pendingSeekMs ?: 0L
+                    pendingSeekMs = null
+                    port.prepareAndPlay(uri, startPositionMs)
                     resetElapsedLocked()
                     markElapsedRunningLocked()
                     state = TransportState.TRANSITIONING
@@ -165,6 +201,7 @@ class CastSession(
             }
         }
         next?.let(::notifyListeners)
+        return true
     }
 
     fun pause() {
@@ -182,30 +219,7 @@ class CastSession(
         next?.let(::notifyListeners)
     }
 
-    fun resume() {
-        val next: TransportState? = synchronized(lock) {
-            when (state) {
-                TransportState.PAUSED_PLAYBACK -> {
-                    port.play()
-                    markElapsedRunningLocked()
-                    state = TransportState.PLAYING
-                    state
-                }
-                TransportState.TRANSITIONING -> null
-                TransportState.PLAYING -> null
-                else -> {
-                    val uri = currentUri ?: return
-                    lastError = null
-                    port.prepareAndPlay(uri)
-                    resetElapsedLocked()
-                    markElapsedRunningLocked()
-                    state = TransportState.TRANSITIONING
-                    state
-                }
-            }
-        }
-        next?.let(::notifyListeners)
-    }
+    fun resume(): Boolean = play()
 
     private var announcedGeneration = -1L
 
@@ -238,7 +252,10 @@ class CastSession(
                     else -> return
                 }
             }
+            generation++
+            pendingSeekMs = null
             nextMedia = null
+            releaseClaimLocked()
             port.stop()
             resetElapsedLocked()
             endedNaturally = false
@@ -250,12 +267,17 @@ class CastSession(
 
     fun seekTo(ms: Long) {
         synchronized(lock) {
-
             if (isLive()) return
+            val targetMs = ms.coerceAtLeast(0L)
             when (state) {
-                TransportState.PLAYING, TransportState.PAUSED_PLAYBACK, TransportState.TRANSITIONING ->
-                    port.seekTo(ms)
-                else -> Unit
+                TransportState.PLAYING, TransportState.PAUSED_PLAYBACK -> {
+                    pendingSeekMs = null
+                    port.seekTo(targetMs)
+                }
+                TransportState.TRANSITIONING -> pendingSeekMs = targetMs
+                TransportState.STOPPED, TransportState.NO_MEDIA_PRESENT -> {
+                    if (currentUri != null) pendingSeekMs = targetMs
+                }
             }
         }
     }
@@ -265,6 +287,7 @@ class CastSession(
             if (!canAdjustSpeedLocked()) return null
             val candidate = PlaybackSpeedPolicy.nextSpeed(playbackSpeed)
             playbackSpeed = candidate
+            speedFromUpnp = false
             port.setPlaybackSpeed(candidate)
             candidate
         }
@@ -272,12 +295,14 @@ class CastSession(
         return next
     }
 
-    fun setPlaybackSpeed(speed: Float): Boolean {
+    fun setPlaybackSpeed(speed: Float, fromUpnp: Boolean = false): Boolean {
         val applied = synchronized(lock) {
             if (!canAdjustSpeedLocked()) return false
             val matched = PlaybackSpeedPolicy.STEPS.firstOrNull { kotlin.math.abs(it - speed) < 0.001f }
                 ?: return false
+            if (fromUpnp && matched == PlaybackSpeedPolicy.DEFAULT_SPEED && !speedFromUpnp) return true
             playbackSpeed = matched
+            speedFromUpnp = fromUpnp && matched != PlaybackSpeedPolicy.DEFAULT_SPEED
             port.setPlaybackSpeed(matched)
             matched
         }
@@ -295,6 +320,7 @@ class CastSession(
 
     private fun resetPlaybackSpeedLocked() {
         playbackSpeed = PlaybackSpeedPolicy.DEFAULT_SPEED
+        speedFromUpnp = false
         port.setPlaybackSpeed(PlaybackSpeedPolicy.DEFAULT_SPEED)
     }
 
@@ -307,6 +333,9 @@ class CastSession(
                 resetPlaybackSpeedLocked()
             }
             if (state == TransportState.TRANSITIONING) {
+                val pending = pendingSeekMs
+                pendingSeekMs = null
+                if (pending != null && !isLive()) port.seekTo(pending)
                 state = TransportState.PLAYING
                 state
             } else {
@@ -325,7 +354,8 @@ class CastSession(
                 resetElapsedLocked()
                 val queued = nextMedia
                 nextMedia = null
-                if (queued != null) {
+                pendingSeekMs = null
+                if (queued != null && claimLocked()) {
                     generation++
                     currentUri = queued.uri
                     currentMetaData = queued.metadata
@@ -338,6 +368,8 @@ class CastSession(
                     markElapsedRunningLocked()
                     port.prepareAndPlay(queued.uri)
                 } else {
+                    generation++
+                    releaseClaimLocked()
                     endedNaturally = true
                     state = TransportState.STOPPED
                 }
@@ -353,16 +385,16 @@ class CastSession(
     fun onPlayerError(expectedGeneration: Long? = null, reason: String? = null) {
         val next: TransportState? = synchronized(lock) {
             if (expectedGeneration != null && expectedGeneration != generation) return
+            if (state == TransportState.STOPPED || state == TransportState.NO_MEDIA_PRESENT) return
+            generation++
+            pendingSeekMs = null
+            releaseClaimLocked()
             lastError = reason?.takeIf { it.isNotBlank() } ?: "PLAYBACK_ERROR"
             endedNaturally = false
-            if (state != TransportState.STOPPED) {
-                port.stop()
-                resetElapsedLocked()
-                state = TransportState.STOPPED
-                state
-            } else {
-                null
-            }
+            port.stop()
+            resetElapsedLocked()
+            state = TransportState.STOPPED
+            state
         }
         next?.let(::notifyListeners)
     }

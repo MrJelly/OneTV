@@ -42,6 +42,7 @@ object PlaybackErrorClassifier {
         val code: String,
         val endpoint: String? = null,
         val isLoopback: Boolean = false,
+        val httpStatusCode: Int? = null,
     )
 
     private const val MAX_CAUSE_DEPTH = 16
@@ -49,6 +50,8 @@ object PlaybackErrorClassifier {
     private const val ENDPOINT_SEPARATOR = " · "
 
     private val CONN_REFUSED_RETRY_DELAYS_MS = longArrayOf(400L, 800L)
+
+    private val PLAYBACK_RETRY_DELAYS_MS = longArrayOf(1000L, 2000L, 4000L)
 
     private val CONNECT_TO_COLON_PORT = Regex(
         """connect to\s+([^\s/()]+)?/([0-9a-fA-F.:]+):(\d+)""",
@@ -87,7 +90,7 @@ object PlaybackErrorClassifier {
         uri: String? = null,
     ): Classification {
         if (httpStatusCode != null && httpStatusCode > 0) {
-            return Classification(Kind.HTTP, "HTTP $httpStatusCode")
+            return Classification(Kind.HTTP, "HTTP $httpStatusCode", httpStatusCode = httpStatusCode)
         }
 
         val normalizedCode = errorCodeName?.trim()?.uppercase(Locale.US).orEmpty()
@@ -142,6 +145,17 @@ object PlaybackErrorClassifier {
         if (classification.kind != Kind.CONN_REFUSED) return null
         if (classification.isLoopback) return null
         return CONN_REFUSED_RETRY_DELAYS_MS.getOrNull(attempt)
+    }
+
+    fun playbackRetryDelayMs(classification: Classification, attempt: Int): Long? {
+        if (classification.kind == Kind.CONN_REFUSED && classification.isLoopback) return null
+        val transient = when (classification.kind) {
+            Kind.TIMEOUT, Kind.CONN_RESET, Kind.NETWORK, Kind.UNREACHABLE, Kind.CONN_REFUSED -> true
+            Kind.HTTP -> (classification.httpStatusCode ?: 0) in 500..599
+            else -> false
+        }
+        if (!transient) return null
+        return PLAYBACK_RETRY_DELAYS_MS.getOrNull(attempt)
     }
 
     fun kindOf(code: String?): Kind {

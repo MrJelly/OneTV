@@ -2,6 +2,7 @@ package com.tvbridge.app.gecko
 
 import android.app.Activity
 import com.tvbridge.app.BrowserNavigation
+import com.tvbridge.app.GeckoLaunch
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -32,7 +33,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
-import android.widget.Toast
 import com.tvbridge.browserui.PlaybackButtonStyle
 import com.tvbridge.browserui.PlaybackSpeedList
 import org.json.JSONObject
@@ -65,10 +65,10 @@ class GeckoBrowserActivity : Activity() {
     )
 
     companion object {
-        const val EXTRA_URL = "extra_url"
-        const val EXTRA_DESKTOP = "extra_desktop"
-        const val EXTRA_AUTO_TAKEOVER = "extra_auto_takeover"
-        private const val EXTRA_HOST_PACKAGE = "extra_host_package"
+        const val EXTRA_URL = GeckoLaunch.EXTRA_URL
+        const val EXTRA_DESKTOP = GeckoLaunch.EXTRA_DESKTOP
+        const val EXTRA_AUTO_TAKEOVER = GeckoLaunch.EXTRA_AUTO_TAKEOVER
+        private const val EXTRA_HOST_PACKAGE = GeckoLaunch.EXTRA_HOST_PACKAGE
         private const val DEFAULT_HOST_PACKAGE = "com.tvbridge.app"
         private const val HOST_BROWSER_ACTIVITY = "com.tvbridge.app.BrowserActivity"
         private const val ACTION_PLAY_SNIFFED = "com.tvbridge.app.action.PLAY_SNIFFED_VIDEO"
@@ -213,6 +213,21 @@ class GeckoBrowserActivity : Activity() {
     private var domState = DomVideoState()
     private var pageEpoch = pageSequence.incrementAndGet()
     private var navigating = false
+    private var loadWatchdogToken = 0
+    private var loadWatchdogRetried = false
+    private fun armLoadWatchdog(url: String) {
+        val token = ++loadWatchdogToken
+        root.postDelayed({
+            if (!GeckoLaunch.watchdogShouldRetry(token == loadWatchdogToken, isFinishing, exiting, loadWatchdogRetried, navigating, currentUrl == url)) return@postDelayed
+            loadWatchdogRetried = true
+            openSession(url, recovery = true)
+            setToolbarVisible(false)
+        }, 4000L)
+    }
+    private fun disarmLoadWatchdog() {
+        loadWatchdogToken++
+        loadWatchdogRetried = false
+    }
     private var fullscreenRequest = 0
     private var fullscreenPending = false
     private val fullscreenTimeout = Runnable { onFullscreenResult(fullscreenRequest, false) }
@@ -224,6 +239,9 @@ class GeckoBrowserActivity : Activity() {
     private var autoFullscreenEpoch = -1
     private var autoTakeoverEnabled = true
     private var toolsPopup: android.widget.PopupWindow? = null
+    private var buttonHint: android.widget.PopupWindow? = null
+    private var noticeView: TextView? = null
+    private var noticeDismiss: Runnable? = null
     private var bookmarkButton: android.widget.ImageButton? = null
     private var searchEngine = "bing"
     private var directFocusMode = false
@@ -240,7 +258,7 @@ class GeckoBrowserActivity : Activity() {
     private var swallowVideoTouch = false
 
     private var videoBarView: LinearLayout? = null
-    private var speedRow: LinearLayout? = null
+    private var speedRow: com.tvbridge.browserui.UnifiedList? = null
     private var barPlay: Button? = null
     private var barSeek: SeekBar? = null
     private var barTime: TextView? = null
@@ -249,6 +267,8 @@ class GeckoBrowserActivity : Activity() {
     private var playlistButton: Button? = null
     private var playlistAnchor: View? = null
     private var playlistPopup: android.widget.PopupWindow? = null
+    private var listPopupWindow: android.widget.PopupWindow? = null
+    private var listPopupView: com.tvbridge.browserui.UnifiedList? = null
     private var playlistScanAt = 0L
     private var lastBarFocus: View? = null
     private var seekEditing = false
@@ -310,7 +330,7 @@ class GeckoBrowserActivity : Activity() {
         root.addView(geckoView, FrameLayout.LayoutParams(-1, -1))
         loadingView = android.widget.TextView(this).apply {
             text = "正在启动浏览器…"
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * uiScale())
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             setBackgroundColor(Color.BLACK)
@@ -327,14 +347,13 @@ class GeckoBrowserActivity : Activity() {
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
-        val initialUrl = webUrl(intent.getStringExtra(EXTRA_URL))
-            ?: webUrl(savedInstanceState?.getString(EXTRA_URL))
-            .orEmpty()
+        val initialUrl = GeckoLaunch.initialUrl(intent.getStringExtra(EXTRA_URL), savedInstanceState?.getString(EXTRA_URL))
         root.post { if (!isFinishing && !exiting && session == null) openSession(initialUrl) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        exiting = false
         setIntent(intent)
         val previousHost = hostComponent
         val previousDesktop = desktopMode
@@ -344,25 +363,24 @@ class GeckoBrowserActivity : Activity() {
             previousPointer?.send(0, Bundle().apply { putString("operation", "detach") })
             attachRemote()
         }
-        val url = webUrl(intent.getStringExtra(EXTRA_URL)).orEmpty()
-        if (previousHost != hostComponent || desktopMode != previousDesktop) {
-            resetPageMediaState()
-            openSession(url.ifEmpty { currentUrl })
-        } else if (url.isNotEmpty() && url != currentUrl) {
-            loadPage(url)
+        val url = GeckoLaunch.webUrl(intent.getStringExtra(EXTRA_URL)).orEmpty()
+        val optionsChanged = previousHost != hostComponent || desktopMode != previousDesktop
+        when (GeckoLaunch.newIntentAction(url, session?.isOpen == true, session != null && geckoView.session === session, optionsChanged)) {
+            GeckoLaunch.Action.OPEN_SESSION -> {
+                resetPageMediaState()
+                openSession(url.ifEmpty { currentUrl })
+            }
+            GeckoLaunch.Action.LOAD_PAGE -> loadPage(url)
+            GeckoLaunch.Action.OPEN_CURRENT -> openSession(currentUrl)
+            GeckoLaunch.Action.NONE -> Unit
         }
-    }
-
-    private fun webUrl(value: String?): String? = value?.trim()?.takeIf { url ->
-        val uri = android.net.Uri.parse(url)
-        (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) && !uri.host.isNullOrBlank()
     }
 
     private fun updateLaunchOptions(intent: Intent) {
         desktopMode = intent.getBooleanExtra(EXTRA_DESKTOP, true)
-        intent.getStringExtra("extra_search_engine")?.takeIf { it in BrowserNavigation.engines }?.let { searchEngine = it }
+        intent.getStringExtra(GeckoLaunch.EXTRA_SEARCH_ENGINE)?.takeIf { it in BrowserNavigation.engines }?.let { searchEngine = it }
         autoTakeoverEnabled = intent.getBooleanExtra(EXTRA_AUTO_TAKEOVER, true)
-        pointer = intent.getParcelableExtra("extra_pointer")
+        pointer = intent.getParcelableExtra(GeckoLaunch.EXTRA_POINTER)
         val host = intent.getStringExtra(EXTRA_HOST_PACKAGE) ?: DEFAULT_HOST_PACKAGE
         hostComponent = if (host != packageName && packageManager.checkSignatures(packageName, host) == PackageManager.SIGNATURE_MATCH) {
             ComponentName(host, HOST_BROWSER_ACTIVITY)
@@ -394,6 +412,7 @@ class GeckoBrowserActivity : Activity() {
                 setImageDrawable(com.tvbridge.browserui.BrowserToolbarGlyph(kind) {
                     if (isActivated) 0xffb17b35.toInt() else Color.WHITE
                 })
+                setOnLongClickListener { showButtonHint(this, desc); true }
                 setOnClickListener { action() }
                 PlaybackButtonStyle.enableSingleTap(this)
             }
@@ -466,7 +485,10 @@ class GeckoBrowserActivity : Activity() {
             alpha = 0.5f
         }
         bar.addView(takeoverBtn, slot())
-        bookmarkButton = iconBtn("star", "收藏网页") { toggleBookmark() }.also { bar.addView(it, slot()) }
+        bookmarkButton = iconBtn("star", "收藏网页") { toggleBookmark() }.apply {
+            isEnabled = false
+            alpha = 0.5f
+        }.also { bar.addView(it, slot()) }
         bar.addView(iconBtn("history-back", "后退") {
             setToolbarVisible(false)
             if (canGoBack) session?.goBack() else releaseMemoryAndExit(150L)
@@ -521,8 +543,8 @@ class GeckoBrowserActivity : Activity() {
             clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
         }.getOrNull().orEmpty()
         if (paste.isEmpty() && addressInput.text.isEmpty()) return
-        showListPopup(addressInput, 240) { row ->
-            if (paste.isNotEmpty()) row("粘贴", null) {
+        showListPopup(addressInput, 240, title = "编辑") { row ->
+            if (paste.isNotEmpty()) row.row("粘贴", icon = "plus") {
                 val start = addressInput.selectionStart.takeIf { it >= 0 } ?: addressInput.length()
                 val end = addressInput.selectionEnd.takeIf { it >= 0 } ?: start
                 val from = minOf(start, end)
@@ -530,12 +552,16 @@ class GeckoBrowserActivity : Activity() {
                 addressInput.setSelection(from + paste.length)
             }
             if (addressInput.text.isNotEmpty()) {
-                row("复制", null) {
-                    runCatching { clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OneTV", addressInput.text.toString())) }
+                row.row("复制", icon = "layers") {
+                    val start = addressInput.selectionStart.takeIf { it >= 0 } ?: 0
+                    val end = addressInput.selectionEnd.takeIf { it >= 0 } ?: start
+                    val selected = if (end > start) addressInput.text.subSequence(start, end).toString() else addressInput.text.toString()
+                    if (selected.isNotEmpty()) runCatching { clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OneTV", selected)) }
                 }
-                row("全选", null) { addressInput.requestFocus(); addressInput.selectAll() }
-                row("清空", null) { addressInput.setText("") }
+                row.row("全选", icon = "check") { addressInput.requestFocus(); addressInput.selectAll() }
+                row.row("清空", icon = "trash") { addressInput.setText("") }
             }
+            row.row("取消", dialogButton = true) {}
         }
     }
 
@@ -548,7 +574,7 @@ class GeckoBrowserActivity : Activity() {
         lastNavigateAt = now
         val target = BrowserNavigation.resolve(raw, searchEngine)
         if (target == null) {
-            Toast.makeText(this, "请输入有效的网址或搜索关键词", Toast.LENGTH_SHORT).show()
+            notice("请输入有效的网址或搜索关键词")
             return
         }
         (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
@@ -560,7 +586,7 @@ class GeckoBrowserActivity : Activity() {
         val current = session
         resetPageMediaState()
         addressInput.setText(url)
-        if (current == null || !current.isOpen) {
+        if (current == null || GeckoLaunch.loadPageNeedsSession(current.isOpen, geckoView.session === current)) {
             openSession(url)
             return
         }
@@ -569,7 +595,10 @@ class GeckoBrowserActivity : Activity() {
         updateBookmarkButton()
         recoveredSession = false
         failedSession = null
+        loadWatchdogRetried = false
+        current.setActive(true)
         current.loadUri(url)
+        armLoadWatchdog(url)
         setToolbarVisible(false)
     }
 
@@ -590,7 +619,7 @@ class GeckoBrowserActivity : Activity() {
                 "FULL" -> "收藏已满"
                 else -> "请先打开网页"
             }
-            Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
+            notice(label)
             updateBookmarkButton()
         }
     }
@@ -598,6 +627,64 @@ class GeckoBrowserActivity : Activity() {
     private fun View.setControlEnabled(enabled: Boolean) {
         isEnabled = enabled
         alpha = if (enabled) 1f else 0.5f
+    }
+
+    private fun notice(message: String, long: Boolean = false) {
+        runOnUiThread {
+            if (isFinishing || !::root.isInitialized) return@runOnUiThread
+            noticeDismiss?.let { root.removeCallbacks(it) }
+            noticeView?.let { old ->
+                old.animate().cancel()
+                (old.parent as? android.view.ViewGroup)?.removeView(old)
+            }
+            val unit = uiScale()
+            val label = TextView(this).apply {
+                text = message
+                gravity = Gravity.CENTER
+                maxLines = 3
+                setTextColor(Color.WHITE)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * unit)
+                setPadding((24 * unit).toInt(), (16 * unit).toInt(), (24 * unit).toInt(), (16 * unit).toInt())
+                background = PlaybackButtonStyle.panelBackground(unit, 18f)
+                isFocusable = false
+                isClickable = false
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                alpha = 0f
+                translationY = -24 * unit
+            }
+            root.addView(label, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = (28 * unit).toInt()
+                leftMargin = (32 * unit).toInt()
+                rightMargin = (32 * unit).toInt()
+            })
+            label.bringToFront()
+            noticeView = label
+            label.animate().alpha(1f).translationY(0f).setDuration(160).start()
+            val dismiss = Runnable {
+                noticeDismiss = null
+                label.animate().alpha(0f).translationY(-20 * unit).setDuration(160)
+                    .withEndAction { (label.parent as? android.view.ViewGroup)?.removeView(label) }.start()
+            }
+            noticeDismiss = dismiss
+            root.postDelayed(dismiss, if (long) 3500L else 1840L)
+        }
+    }
+
+    private fun showButtonHint(anchor: View, title: String) {
+        buttonHint?.dismiss()
+        if (!anchor.isShown || isFinishing) return
+        val label = TextView(this).apply {
+            text = title
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setPadding(toolbarPx(10), toolbarPx(5), toolbarPx(10), toolbarPx(5))
+            background = PlaybackButtonStyle.popupBackground(uiScale(), 12f)
+        }
+        buttonHint = android.widget.PopupWindow(label, -2, -2, false).apply {
+            isTouchable = false
+            showAsDropDown(anchor, 0, toolbarPx(4))
+        }
+        label.postDelayed({ buttonHint?.takeIf { it.contentView === label }?.dismiss() }, 1000L)
     }
 
     private fun updateBookmarkButton() {
@@ -608,7 +695,9 @@ class GeckoBrowserActivity : Activity() {
         fun mark(checked: Boolean) {
             bookmarkButton?.apply {
                 isActivated = checked
-                contentDescription = if (checked) "取消收藏" else "收藏网页"
+                isSelected = checked
+                contentDescription = if (checked) "取消收藏网页" else "收藏网页"
+                invalidate()
             }
         }
         if (enabled) hostRequest("isBookmarked", url) { if (url == currentUrl) mark(it.getBoolean("checked")) }
@@ -628,16 +717,31 @@ class GeckoBrowserActivity : Activity() {
         if (toolsPopup?.isShowing == true) { toolsPopup?.dismiss(); return }
         fun show(items: org.json.JSONArray) {
             if (isFinishing || !anchor.isShown || toolsPopup != null) return
-            showListPopup(anchor, 232) { row ->
+            if (items.length() == 0) {
+                notice(if (history) "暂无历史记录" else "暂无收藏")
+                return
+            }
+            showListPopup(anchor, if (history) 176 else 232) { row ->
                 for (i in 0 until items.length()) {
                     val item = items.optJSONObject(i) ?: continue
                     val url = item.optString("url")
-                    row(item.optString("title").ifBlank { url }, null) { loadPage(url) }
+                    row.row(item.optString("title").ifBlank { url }, actionLabel = "×", onAction = {
+                        if (history) {
+                            localHistory.remove(url)
+                            hostRequest("removeHistory", url)
+                        } else {
+                            hostRequest("removeBookmark", url)
+                            updateBookmarkButton()
+                        }
+                        toolsPopup?.dismiss()
+                        toolsPopup = null
+                        showSavedPages(anchor, history)
+                    }) { loadPage(url) }
                 }
-                if (items.length() == 0) row(if (history) "暂无历史记录" else "暂无收藏", null) {}
-                if (history && items.length() > 0) row("清空全部", null) {
+                if (history) row.row("清空全部", footer = true) {
                     localHistory.clear()
                     hostRequest("clearHistory")
+                    notice("已清空历史记录")
                 }
             }
         }
@@ -659,57 +763,73 @@ class GeckoBrowserActivity : Activity() {
             return
         }
         showListPopup(anchor, 200, toggleOnAnchor = true) { row ->
-            row("适配屏幕宽度", null) { sendWebCmd("fitWidth"); setToolbarVisible(false) }
-            row("原始比例", null) { sendWebCmd("originalScale"); setToolbarVisible(false) }
-            row("站点过滤", if (siteFilter) "开" else "关") {
+            row.row("适配屏幕宽度", null) { sendWebCmd("fitWidth"); setToolbarVisible(false) }
+            row.row("原始比例", null) { sendWebCmd("originalScale"); setToolbarVisible(false) }
+            row.row("站点过滤", if (siteFilter) "开" else "关") {
                 hostRequest("setSiteFilter", enabled = !siteFilter) {
                     siteFilter = !siteFilter
                     sendSiteFilter()
                     reloadPage()
                 }
             }
-            row("方向键模式", if (directFocusMode) "直达焦点" else "虚拟光标") {
+            row.row("方向键模式", if (directFocusMode) "直达焦点" else "虚拟光标") {
                 directFocusMode = !directFocusMode
                 hostRequest("setDirectFocus", enabled = directFocusMode)
                 cursor.visibility = if (directFocusMode) View.GONE else View.VISIBLE
             }
-            row("Gecko 插件", "开 ›") {
+            row.row("Gecko 插件", "开 ›") {
                 showListPopup(anchor, 200, toggleOnAnchor = true) { choice ->
-                    choice("管理插件", null) {
+                    choice.row("管理插件", null) {
                         if (pointer == null) {
-                            Toast.makeText(this, "请从 One 浏览器打开插件管理", Toast.LENGTH_SHORT).show()
+                            notice("请从 One 浏览器打开插件管理")
                         }
                         hostRequest("managePlugin") {
-                            if (!it.getBoolean("opened")) Toast.makeText(this, "无法打开插件管理", Toast.LENGTH_SHORT).show()
+                            if (!it.getBoolean("opened")) notice("无法打开插件管理")
                         }
                     }
-                    if (pointer != null) choice("切换到系统 WebView", null) {
+                    if (pointer != null) choice.row("切换到系统 WebView", null) {
                         hostRequest("disableGecko") { releaseMemoryAndExit(150L) }
                     }
                 }
             }
-            row("桌面网页", if (desktopMode) "开" else "关") {
+            row.row("桌面网页", if (desktopMode) "开" else "关") {
                 desktopMode = !desktopMode
                 resetPageMediaState()
                 openSession(currentUrl)
                 setToolbarVisible(false)
             }
-            row("自动全屏", if (autoTakeoverEnabled) "开" else "关") {
+            row.row("自动全屏", if (autoTakeoverEnabled) "开" else "关") {
                 autoTakeoverEnabled = !autoTakeoverEnabled
                 hostRequest("setAutoFullscreen", enabled = autoTakeoverEnabled)
                 if (autoTakeoverEnabled) autoFullscreenEpoch = -1
             }
-            row("搜索引擎", engines[searchEngine] + " ›") {
+            row.row("搜索引擎", engines[searchEngine] + " ›") {
                 showListPopup(anchor, 200, toggleOnAnchor = true) { choice ->
                     engines.forEach { (id, label) ->
-                        choice(label, if (searchEngine == id) "✓" else null) {
+                        choice.row(label, checked = searchEngine == id) {
                             hostRequest("setEngine", id) { searchEngine = id }
                         }
                     }
                 }
             }
-            row("频道／选集", null) { requestPlaylist(anchor) }
+            row.row("频道／选集", null) { requestPlaylist(anchor) }
         }
+    }
+
+    private inner class ListRows(
+        private val add: (String, String?, String?, Boolean, Boolean, String?, Boolean, (() -> Unit)?, () -> Unit) -> Unit
+    ) {
+        fun row(
+            label: String,
+            value: String? = null,
+            actionLabel: String? = null,
+            footer: Boolean = false,
+            dialogButton: Boolean = false,
+            icon: String? = null,
+            checked: Boolean = false,
+            onAction: (() -> Unit)? = null,
+            action: () -> Unit
+        ) = add(label, value, actionLabel, footer, dialogButton, icon, checked, onAction, action)
     }
 
     private fun showListPopup(
@@ -717,61 +837,38 @@ class GeckoBrowserActivity : Activity() {
         width: Int,
         playlist: Boolean = false,
         toggleOnAnchor: Boolean = false,
-        fill: ((String, String?, () -> Unit) -> Unit) -> Unit
+        title: String? = null,
+        fill: (ListRows) -> Unit
     ) {
         if (!anchor.isAttachedToWindow) return
+        if (anchor !== addressInput && addressInput.hasFocus()) {
+            addressInput.clearFocus()
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .hideSoftInputFromWindow(addressInput.windowToken, 0)
+        }
         val above = playlist && anchor === playlistButton
         val existing = if (playlist) playlistPopup else toolsPopup
         existing?.let { it.dismiss(); return }
         var activePopup: android.widget.PopupWindow? = null
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(videoBarSize(8), videoBarSize(8), videoBarSize(8), videoBarSize(8))
-            background = PlaybackButtonStyle.panelBackground(uiScale(), 18f)
-        }
-        fun row(label: String, value: String? = null, action: () -> Unit) {
-            val item = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(videoBarSize(10), 0, videoBarSize(10), 0)
-                isFocusable = true
-                isFocusableInTouchMode = true
-            }
-            val title = TextView(this).apply {
-                text = label
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setTextColor(Color.WHITE)
-            }
-            item.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-            if (value != null) item.addView(TextView(this).apply {
-                text = value
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
-                setTextColor(0xCCFFFFFF.toInt())
-            }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = videoBarSize(8) })
-            fun style(focused: Boolean) {
-                item.background = PlaybackButtonStyle.listRow(uiScale(), 16f, focused)
-                title.setTypeface(null, if (focused) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
-            }
-            style(false)
-            item.setOnFocusChangeListener { _, focused -> style(focused) }
-            item.setOnClickListener { activePopup?.dismiss(); action() }
-            PlaybackButtonStyle.enableSingleTap(item)
-            panel.addView(item, LinearLayout.LayoutParams(-1, videoBarSize(40)))
-        }
-        fill(::row)
-        val viewport = android.widget.FrameLayout(this).apply {
-            background = panel.background
-            setPadding(videoBarSize(8), videoBarSize(8), videoBarSize(8), videoBarSize(8))
-        }
-        panel.background = null
-        panel.setPadding(0, 0, 0, 0)
-        val scroll = android.widget.ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            addView(panel)
-        }
-        viewport.addView(scroll, android.widget.FrameLayout.LayoutParams(-1, -1))
+        val rows = mutableListOf<com.tvbridge.browserui.UnifiedList.Row>()
+        fill(ListRows { label, value, actionLabel, footer, dialogButton, icon, checked, onAction, action ->
+            rows += com.tvbridge.browserui.UnifiedList.Row(
+                label, value, checked, footer = footer, dialogButton = dialogButton, icon = icon,
+                actionLabel = actionLabel,
+                onAction = onAction?.let { handler -> { activePopup?.dismiss(); handler() } },
+                onClick = action
+            )
+        })
+        val unified = com.tvbridge.browserui.UnifiedList(
+            this,
+            uiScale(),
+            com.tvbridge.browserui.UnifiedList.Style(
+                paddingDp = if (title != null) 0 else 8,
+                panelBackground = title == null,
+                iconDrawable = { key, color -> com.tvbridge.browserui.BrowserToolbarGlyph(key) { color } }
+            )
+        )
+        unified.onBeforeActivate = { activePopup?.dismiss() }
         val frame = Rect()
         anchor.getWindowVisibleDisplayFrame(frame)
         val location = IntArray(2)
@@ -781,11 +878,38 @@ class GeckoBrowserActivity : Activity() {
         val maxHeight = (resources.displayMetrics.heightPixels * .60f).toInt()
         val available = if (above) location[1] - frame.top - clearance else frame.bottom - location[1] - anchor.height - clearance
         val rowHeight = videoBarSize(40)
-        val padding = videoBarSize(16)
-        val visibleRows = ((minOf(maxHeight, available) - padding) / rowHeight).coerceIn(1, panel.childCount.coerceAtLeast(1))
-        val popupHeight = visibleRows * rowHeight + padding
+        val padding = if (title != null) videoBarSize(28) else videoBarSize(16)
+        val header = if (title != null) (42f * uiScale()).toInt() + videoBarSize(12) else 0
+        val rowCount = rows.size
+        val visibleRows = ((minOf(maxHeight, available) - padding - header + videoBarSize(6)) / (rowHeight + videoBarSize(6))).coerceIn(1, rowCount.coerceAtLeast(1))
+        unified.setRows(rows, visibleRows)
+        val popupHeight = unified.contentHeight(visibleRows) + if (title != null) padding + header else 0
+        val viewport = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            if (title != null) {
+                background = PlaybackButtonStyle.panelBackground(uiScale(), 18f)
+                setPadding(videoBarSize(16), videoBarSize(14), videoBarSize(16), videoBarSize(14))
+                addView(TextView(this@GeckoBrowserActivity).apply {
+                    text = title
+                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 34f * uiScale())
+                    setTextColor(Color.WHITE)
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = videoBarSize(12) })
+            }
+            addView(unified, LinearLayout.LayoutParams(-1, -2))
+        }
+        val shell = object : android.widget.FrameLayout(this) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_MENU) {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) activePopup?.dismiss()
+                    return true
+                }
+                return unified.handleKey(event) || super.dispatchKeyEvent(event)
+            }
+        }
+        shell.addView(viewport, android.widget.FrameLayout.LayoutParams(-1, -1))
         val popupWidth = minOf(videoBarSize(width.coerceAtLeast(176)), (frame.width() - videoBarSize(24)).coerceAtLeast(1))
-        val popup = android.widget.PopupWindow(viewport, popupWidth, popupHeight, true)
+        val popup = android.widget.PopupWindow(shell, popupWidth, popupHeight, true)
         activePopup = popup
         popup.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         popup.isOutsideTouchable = true
@@ -799,15 +923,25 @@ class GeckoBrowserActivity : Activity() {
             }
         }
         popup.setOnDismissListener {
+            if (listPopupWindow === popup) {
+                listPopupWindow = null
+                listPopupView = null
+            }
             if (playlistPopup === popup) {
                 playlistPopup = null
-                anchor.requestFocus()
                 if (above) showVideoBar()
             } else if (toolsPopup === popup) {
                 toolsPopup = null
-                if (toggleOnAnchor) anchor.requestFocus()
+            }
+            if (anchor !== addressInput) {
+                if (addressInput.hasFocus()) addressInput.clearFocus()
+                (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                    .hideSoftInputFromWindow(anchor.windowToken, 0)
+                if (anchor.isAttachedToWindow && anchor.isShown) anchor.requestFocus()
             }
         }
+        listPopupWindow = popup
+        listPopupView = unified
         if (playlist) playlistPopup = popup else toolsPopup = popup
         if (above) {
             val x = (location[0] + anchor.width - popupWidth).coerceIn(frame.left, (frame.right - popupWidth).coerceAtLeast(frame.left))
@@ -817,7 +951,15 @@ class GeckoBrowserActivity : Activity() {
         } else {
             popup.showAsDropDown(anchor, anchor.width - popupWidth, gap)
         }
-        panel.post { if (popup.isShowing) panel.getChildAt(0)?.requestFocusFromTouch() }
+        viewport.post { if (popup.isShowing) unified.focusInitial() }
+    }
+
+    private fun clearAddressFocus() {
+        if (::addressInput.isInitialized && addressInput.hasFocus()) addressInput.clearFocus()
+        if (::addressInput.isInitialized) {
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .hideSoftInputFromWindow(addressInput.windowToken, 0)
+        }
     }
 
     private fun setToolbarVisible(show: Boolean) {
@@ -841,6 +983,7 @@ class GeckoBrowserActivity : Activity() {
             }
         } else {
             toolbar.visibility = View.GONE
+            clearAddressFocus()
             toolbar.clearFocus()
             if (cursor.cy >= 0f && cursor.cy < dp(48)) {
                 cursor.cy = dp(56).toFloat()
@@ -925,7 +1068,7 @@ class GeckoBrowserActivity : Activity() {
             }
             else -> {
                 sendWebCmd("detect")
-                Toast.makeText(this, "当前网页暂无可播放视频", Toast.LENGTH_SHORT).show()
+                notice("当前网页暂无可播放视频")
             }
         }
     }
@@ -966,7 +1109,7 @@ class GeckoBrowserActivity : Activity() {
             showVideoBar()
         } else {
             sendWebCmd("exitFullscreen")
-            Toast.makeText(this, "网页未能进入全屏", Toast.LENGTH_SHORT).show()
+            notice("网页未能进入全屏")
         }
         publishRemoteState()
     }
@@ -1006,7 +1149,7 @@ class GeckoBrowserActivity : Activity() {
         isAllCaps = false
         includeFontPadding = false
         maxLines = 1
-        setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
+        setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * uiScale())
         setTextColor(Color.WHITE)
         gravity = Gravity.CENTER
         minWidth = 0
@@ -1022,7 +1165,7 @@ class GeckoBrowserActivity : Activity() {
         setPadding(videoBarSize(14), 0, videoBarSize(14), 0)
         isFocusable = true
         isFocusableInTouchMode = true
-        background = PlaybackButtonStyle.buttonBackground(uiScale(), 24f, activateAsFocused = true)
+        background = PlaybackButtonStyle.buttonBackground(uiScale(), 24f)
         setOnKeyListener { view, key, event ->
             if (event.action == KeyEvent.ACTION_DOWN && (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)) {
                 moveBarFocus(view, key == KeyEvent.KEYCODE_DPAD_LEFT)
@@ -1094,7 +1237,7 @@ class GeckoBrowserActivity : Activity() {
                     canvas.drawCircle(thumbX, center, videoBarSize(10).coerceAtLeast(2).toFloat(), paint)
                     paint.color = Color.WHITE
                 }
-                canvas.drawCircle(thumbX, center, videoBarSize(if (active) 7 else 5).coerceAtLeast(1).toFloat(), paint)
+                canvas.drawCircle(thumbX, center, (if (active) 14f * uiScale() else 11f * uiScale()).coerceAtLeast(1f), paint)
             }
         }.apply {
             thumb = null
@@ -1118,7 +1261,7 @@ class GeckoBrowserActivity : Activity() {
                         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                             seekEditing = !seekEditing
                             isActivated = seekEditing
-                            if (seekEditing) Toast.makeText(this@GeckoBrowserActivity, "左右键调整进度，再按确认结束", Toast.LENGTH_SHORT).show()
+                            if (seekEditing) notice("左右键调整进度，再按确认结束")
                         }
                         true
                     }
@@ -1154,7 +1297,7 @@ class GeckoBrowserActivity : Activity() {
         barTime = TextView(this).apply {
             text = "0:00 / --:--"
             setTextColor(Color.WHITE)
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 28f * uiScale())
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * uiScale())
             gravity = Gravity.CENTER_VERTICAL
             isFocusable = false
             setSingleLine()
@@ -1201,7 +1344,7 @@ class GeckoBrowserActivity : Activity() {
             playlistScanAt = 0L
             if (isFinishing) return@runOnUiThread
             if (groups.length() == 0) {
-                Toast.makeText(this, "尚未识别到频道或选集，请在原网页展开列表后重试", Toast.LENGTH_SHORT).show()
+                notice("尚未识别到频道或选集，请在原网页展开列表后重试")
                 return@runOnUiThread
             }
             val anchor = playlistAnchor?.takeIf { it.isAttachedToWindow && it.isShown }
@@ -1216,7 +1359,7 @@ class GeckoBrowserActivity : Activity() {
         runOnUiThread {
             if (isFinishing) return@runOnUiThread
             if (!ok) {
-                Toast.makeText(this, "列表已变化，请刷新后再选", Toast.LENGTH_SHORT).show()
+                notice("列表已变化，请刷新后再选")
             } else {
                 autoFullscreenEpoch = -1
                 sendWebCmd("detect")
@@ -1231,7 +1374,7 @@ class GeckoBrowserActivity : Activity() {
         val group = groups.optJSONObject(groupIndex) ?: return
         val items = group.optJSONArray("items") ?: return
 
-        data class MenuRow(val label: String, val value: String? = null, val onClick: () -> Unit)
+        data class MenuRow(val label: String, val value: String? = null, val checked: Boolean = false, val onClick: () -> Unit)
         val rows = mutableListOf<MenuRow>()
         if (groups.length() > 1) {
             rows += MenuRow(group.optString("label", "列表"), "${groupIndex + 1}/${groups.length()}") {
@@ -1257,7 +1400,7 @@ class GeckoBrowserActivity : Activity() {
         for (i in start until end) {
             val row = items.optJSONObject(i) ?: continue
             val selected = row.optBoolean("selected", false)
-            rows += MenuRow((if (selected) "● " else "") + row.optString("label", "")) { activateItem(i) }
+            rows += MenuRow(row.optString("label", ""), checked = selected) { activateItem(i) }
         }
         if (start > 0) rows += MenuRow("上一页") { showPlaylistPopup(anchor, groups, groupIndex, (start - 40).coerceAtLeast(0)) }
         if (end < items.length()) rows += MenuRow("下一页") { showPlaylistPopup(anchor, groups, groupIndex, end) }
@@ -1268,7 +1411,7 @@ class GeckoBrowserActivity : Activity() {
         }
 
         showListPopup(anchor, 232, playlist = true) { add ->
-            rows.forEach { add(it.label, it.value, it.onClick) }
+            rows.forEach { add.row(it.label, it.value, checked = it.checked, action = it.onClick) }
         }
     }
 
@@ -1372,8 +1515,7 @@ class GeckoBrowserActivity : Activity() {
             bottomMargin = bar.height + videoBarSize(4)
             marginEnd = (bar.width - (speedButton?.right ?: bar.width)).coerceAtLeast(videoBarSize(12))
         })
-        val idx = videoSpeeds.indexOfFirst { kotlin.math.abs(it - videoSpeed) < 0.01f }.coerceAtLeast(0)
-        row.getChildAt(idx)?.let { target -> target.post { target.requestFocusFromTouch() } }
+        row.post { row.focusInitial() }
         root.removeCallbacks(barHide)
     }
 
@@ -1393,7 +1535,7 @@ class GeckoBrowserActivity : Activity() {
     private fun toggleLoop() {
         loopVideo = !loopVideo
         sendWebPayload(JSONObject().put("cmd", "setLoop").put("loop", loopVideo))
-        Toast.makeText(this, if (loopVideo) "已开启单曲循环" else "已关闭单曲循环", Toast.LENGTH_SHORT).show()
+        notice(if (loopVideo) "已开启单曲循环" else "已关闭单曲循环")
         showVideoBar()
     }
 
@@ -1414,7 +1556,7 @@ class GeckoBrowserActivity : Activity() {
 
     private fun handoffToNativePlayer(stream: SniffedStream) {
         val host = hostComponent ?: run {
-            Toast.makeText(this, "未检测到主程序，无法接管播放", Toast.LENGTH_SHORT).show()
+            notice("未检测到主程序，无法接管播放")
             return
         }
         val intent = Intent(ACTION_PLAY_SNIFFED).apply {
@@ -1433,7 +1575,7 @@ class GeckoBrowserActivity : Activity() {
                 releaseMemoryAndExit(250L)
             }
             .onFailure {
-                Toast.makeText(this, "无法启动原生播放器", Toast.LENGTH_SHORT).show()
+                notice("无法启动原生播放器")
             }
     }
 
@@ -1458,6 +1600,8 @@ class GeckoBrowserActivity : Activity() {
         playlistPopup = null
         toolsPopup?.dismiss()
         toolsPopup = null
+        buttonHint?.dismiss()
+        buttonHint = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         runCatching { geckoView.releaseSession() }
         runCatching {
@@ -1483,14 +1627,16 @@ class GeckoBrowserActivity : Activity() {
         if (recoveredSession || currentUrl.isEmpty()) {
             hostRequest("recoveryFailed", reason)
             setToolbarVisible(true)
-            Toast.makeText(this, "网页进程已停止，请刷新网页", Toast.LENGTH_LONG).show()
+            notice("网页进程已停止，请刷新网页", true)
             return
         }
         resetPageMediaState()
         openSession(currentUrl, recovery = true)
     }
 
-    private fun openSession(url: String, recovery: Boolean = false) {
+    private fun openSession(requestedUrl: String, recovery: Boolean = false) {
+        val url = requestedUrl.ifEmpty { currentUrl }
+        if (!recovery) loadWatchdogRetried = false
         recoveredSession = recovery
         failedSession = null
         val previous = session
@@ -1521,6 +1667,7 @@ class GeckoBrowserActivity : Activity() {
         next.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (session !== this@GeckoBrowserActivity.session) return
+                if (url != "about:blank") disarmLoadWatchdog()
                 if (url == "about:blank" && currentUrl.isNotBlank() && currentUrl != "about:blank") return
                 if (url != "about:blank") pageLocationSeen = true
                 if (!navigating) resetPageMediaState()
@@ -1626,7 +1773,7 @@ class GeckoBrowserActivity : Activity() {
                 geckoView.setSession(previous)
             }
             runOnUiThread { loadingView?.visibility = View.GONE }
-            Toast.makeText(this, "浏览引擎启动失败，请重试或切回系统内核", Toast.LENGTH_LONG).show()
+            notice("浏览引擎启动失败，请重试或切回系统内核", true)
             return
         }
         session = next
@@ -1638,6 +1785,7 @@ class GeckoBrowserActivity : Activity() {
             currentUrl = url
             addressInput.setText(url)
             next.loadUri(url)
+            armLoadWatchdog(url)
             root.postDelayed({ loadingView?.visibility = View.GONE }, 8000L)
         } else {
             runOnUiThread {
@@ -1734,6 +1882,9 @@ class GeckoBrowserActivity : Activity() {
                 }
             }
             return true
+        }
+        if (speedRow != null && event.keyCode in intArrayOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)) {
+            return speedRow!!.handleKey(event)
         }
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
@@ -1833,6 +1984,53 @@ class GeckoBrowserActivity : Activity() {
     private fun clickLocalPointer() {
         cursor.visibility = View.VISIBLE
         cursor.moveBy(0f, 0f)
+        val popup = listPopupWindow
+        val list = listPopupView
+        if (popup?.isShowing == true && list != null) {
+            val origin = IntArray(2)
+            root.getLocationOnScreen(origin)
+            val loc = IntArray(2)
+            list.getLocationOnScreen(loc)
+            val x = cursor.cx + origin[0] - loc[0]
+            val y = cursor.cy + origin[1] - loc[1]
+            if (x < 0f || y < 0f || x >= list.width || y >= list.height) {
+                popup.dismiss()
+            } else {
+                val now = SystemClock.uptimeMillis()
+                for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(now, now + if (action == MotionEvent.ACTION_UP) 40 else 0, action, x, y, 0)
+                    try {
+                        list.dispatchTouchEvent(event)
+                    } finally {
+                        event.recycle()
+                    }
+                }
+            }
+            return
+        }
+        val speed = speedRow
+        if (speed != null && speed.visibility == View.VISIBLE) {
+            val origin = IntArray(2)
+            root.getLocationOnScreen(origin)
+            val loc = IntArray(2)
+            speed.getLocationOnScreen(loc)
+            val x = cursor.cx + origin[0] - loc[0]
+            val y = cursor.cy + origin[1] - loc[1]
+            if (x < 0f || y < 0f || x >= speed.width || y >= speed.height) {
+                closeSpeedRow()
+            } else {
+                val now = SystemClock.uptimeMillis()
+                for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(now, now + if (action == MotionEvent.ACTION_UP) 40 else 0, action, x, y, 0)
+                    try {
+                        speed.dispatchTouchEvent(event)
+                    } finally {
+                        event.recycle()
+                    }
+                }
+            }
+            return
+        }
         val onToolbar = toolbar.visibility == View.VISIBLE && cursor.cy in toolbar.top.toFloat()..toolbar.bottom.toFloat()
         val origin = IntArray(2)
         root.getLocationOnScreen(origin)
@@ -1870,6 +2068,7 @@ class GeckoBrowserActivity : Activity() {
         override fun onReceiveResult(code: Int, data: Bundle?) {
             if (activeActivity !== this@GeckoBrowserActivity || isFinishing || data == null) return
             val value = data.getString("value").orEmpty()
+            if (data.getString("command") in setOf("browserInspect", "browserChooseVideo", "browserChooseItem", "browserPageTools", "browserPlaylist", "browserSpeed", "browserLoop")) clearAddressFocus()
             when (data.getString("command")) {
                 "browserOpen" -> setToolbarVisible(true)
                 "browserHome" -> { setToolbarVisible(true); showSavedPages(toolbar.getChildAt(2), false) }
@@ -1925,7 +2124,9 @@ class GeckoBrowserActivity : Activity() {
                     val dx = parts.getOrNull(0)?.toFloatOrNull()
                     val dy = parts.getOrNull(1)?.toFloatOrNull()
                     if (dx != null && dy != null && dx.isFinite() && dy.isFinite()) {
-                        if (data.getString("command") == "browserTouchScroll") scrollGecko(cursor.cx, cursor.cy, -dy / 40f)
+                        if (data.getString("command") == "browserTouchScroll") {
+                            if (listPopupWindow?.isShowing != true && speedRow == null) scrollGecko(cursor.cx, cursor.cy, -dy / 40f)
+                        }
                         else {
                             cursor.visibility = View.VISIBLE
                             cursor.moveBy(dx, dy)
@@ -1944,8 +2145,9 @@ class GeckoBrowserActivity : Activity() {
                         "menu" -> KeyEvent.KEYCODE_MENU
                         else -> return
                     }
-                    val popup = toolsPopup?.contentView
-                    if (popup != null && popup.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))) {
+                    val popup = listPopupWindow?.takeIf { it.isShowing }?.contentView
+                    if (popup != null) {
+                        popup.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
                         popup.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
                     } else {
                         dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
@@ -2038,6 +2240,12 @@ class GeckoBrowserActivity : Activity() {
         refreshHostSettings(updateAuto = false)
         updateBookmarkButton()
         failedSession?.let { (session, reason) -> recoverSession(session, reason) }
+        if (GeckoLaunch.resumeNeedsSession(session?.isOpen == true, session != null && geckoView.session === session, currentUrl) && !isFinishing) {
+            exiting = false
+            openSession(currentUrl)
+        } else if (addressInput.text.isEmpty() && currentUrl.isNotEmpty()) {
+            addressInput.setText(currentUrl)
+        }
         session?.setActive(true)
     }
 

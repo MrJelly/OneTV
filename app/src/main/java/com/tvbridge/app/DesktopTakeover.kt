@@ -19,10 +19,35 @@ object DesktopTakeover {
     @Volatile private var setupPending=false
     @Volatile private var setupStep:String?=null
     private val setupSkipped=mutableSetOf<String>()
+    @Volatile private var setupLoaded=false
+    private fun loadSetup(context:Context){
+        if(setupLoaded||!unlocked(context))return
+        val stored=prefs(context)
+        setupPending=stored.getBoolean("setup_pending",false)
+        setupStep=stored.getString("setup_step",null)
+        synchronized(setupSkipped){
+            setupSkipped.clear()
+            setupSkipped.addAll(stored.getStringSet("setup_skipped",emptySet()).orEmpty())
+        }
+        setupLoaded=true
+    }
+    private fun persistSetup(context:Context){
+        if(!unlocked(context))return
+        val skipped=synchronized(setupSkipped){setupSkipped.toSet()}
+        prefs(context).edit().putBoolean("setup_pending",setupPending)
+            .putString("setup_step",setupStep).putStringSet("setup_skipped",skipped).apply()
+    }
+    private fun clearSetup(context:Context){
+        setupPending=false
+        setupStep=null
+        synchronized(setupSkipped){setupSkipped.clear()}
+        persistSetup(context)
+    }
     private var enabledObserver: ContentObserver? = null
     private var lastWatchWrite = -60000L
     @Volatile private var homesCache:Set<ComponentName>?=null
     @Volatile private var homesCacheAt=0L
+    @Volatile private var homesGeneration=0L
     private val refreshingHomes=java.util.concurrent.atomic.AtomicBoolean()
     @Volatile private var defaultHomeCache:ComponentName?=null
     @Volatile private var defaultHomeCacheAt=0L
@@ -193,41 +218,17 @@ object DesktopTakeover {
         recovery.postDelayed(poll,2000)
     }
     fun reopenAdb(context:Context){
-        if(!wanted(context))return
         if(androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.WRITE_SECURE_SETTINGS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return
         runCatching{
             val resolver=context.contentResolver
             if(Settings.Global.getInt(resolver,Settings.Global.ADB_ENABLED,0)!=1)Settings.Global.putInt(resolver,Settings.Global.ADB_ENABLED,1)
         }
     }
-    private var adbObserver: ContentObserver? = null
-    private fun watchAdb(context: Context) {
-        val app = context.applicationContext
-        if (!wanted(app)) {
-            val prev = synchronized(stateLock) { adbObserver.also { adbObserver = null } }
-            prev?.let { runCatching { app.contentResolver.unregisterContentObserver(it) } }
-            return
-        }
-        val reopen = Runnable { reopenAdb(app) }
-        val obs = object : ContentObserver(recovery) {
-            override fun onChange(selfChange: Boolean) {
-                recovery.removeCallbacks(reopen)
-                recovery.postDelayed(reopen, 1500)
-            }
-        }
-        synchronized(stateLock) {
-            if (adbObserver != null) return
-            if (runCatching { app.contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ADB_ENABLED), false, obs) }.isSuccess) {
-                adbObserver = obs
-            }
-        }
-    }
     fun recover(context: Context) {
         val app = context.applicationContext
         DeviceProfile.warm(app)
         if (!unlocked(app)) { afterUnlock(app); return }
-        reopenAdb(app)
-        watchAdb(app)
+        loadSetup(app)
         if (!wanted(app)) return
         if (standbyOut) return
         if(DesktopPolicy.stockHomeMustRemainDefault(app)&&!DesktopPolicy.stockHomeBackgroundAllowed(app)){
@@ -235,6 +236,7 @@ object DesktopTakeover {
             if(!p.getBoolean("miui_home_setup_offered",false)){
                 p.edit().putBoolean("miui_home_setup_offered",true).apply()
                 setupPending=true
+                persistSetup(app)
             }
         }
         restoreHomeEntry(app)
@@ -435,6 +437,7 @@ object DesktopTakeover {
     }
 
     fun settings(activity:Activity,changed:()->Unit){
+        loadSetup(activity)
         val preferences=prefs(activity)
         fun guarding()=preferences.getBoolean("desktop_guard",false)
         fun guardLabel()=when{
@@ -466,6 +469,8 @@ object DesktopTakeover {
                 preferences.edit().putBoolean("boot",true).putBoolean("desktop_guard",true).apply()
                 syncLockedBootFallback(activity)
                 setupPending=true;setupStep=null;synchronized(setupSkipped){setupSkipped.clear()}
+                persistSetup(activity)
+                Hub.adb.clearAuthReport()
                 handover(activity){finishSetup(activity,::refresh)}
                 refresh()
             }
@@ -479,6 +484,7 @@ object DesktopTakeover {
         dialog.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener{focused->if(focused&&dialog.isShowing)refresh()}
     }
     fun finishSetup(activity:Activity,changed:()->Unit){
+        loadSetup(activity)
         if(handoverRunning.get()||!setupPending)return
         ensureGuard(activity)
         val ready=DesktopGuardService.connected||(accessibilityEnabled(activity)&&enabled(activity))
@@ -488,13 +494,14 @@ object DesktopTakeover {
             fun skip(){
                 synchronized(setupSkipped){setupSkipped+=step}
                 setupStep=null
+                persistSetup(activity)
                 finishSetup(activity,changed)
             }
             if(intent.resolveActivity(activity.packageManager)==null){skip();return}
-            if(setupStep==step){
-                setupPending=false;setupStep=null;NativeUi.notice(activity,"授权尚未完成，可再次设置桌面");return
-            }
-            setupStep=step;NativeUi.notice(activity,message)
+            if(setupStep==step){skip();return}
+            setupStep=step
+            persistSetup(activity)
+            NativeUi.notice(activity,message)
             try{if(step=="home")activity.startActivityForResult(intent,7043) else activity.startActivity(intent)}catch(_:RuntimeException){
                 if(step=="home"&&intent.action!=Settings.ACTION_HOME_SETTINGS){
                     try{activity.startActivityForResult(Intent(Settings.ACTION_HOME_SETTINGS),7043)}catch(_:RuntimeException){skip()}
@@ -518,19 +525,44 @@ object DesktopTakeover {
         }else if(Build.VERSION.SDK_INT>=21&&!DesktopPolicy.usageAllowed(activity)&&"usage" !in skipped){
             request("usage",Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS),"请开启 One 的使用情况访问，用于前台检测兜底")
         }else {
-            setupPending=false;setupStep=null
+            val stepLabels=mapOf(
+                "accessibility" to "无障碍接管",
+                "miui_background" to "后台弹出界面",
+                "home" to "默认桌面",
+                "usage" to "使用情况访问"
+            )
+            val missing=linkedSetOf<String>()
+            for(step in skipped)stepLabels[step]?.let{missing+=it}
+            for((label,ok) in Hub.adb.authReport)if(!ok){
+                val nowOk=when(label){
+                    "使用情况访问"->DesktopPolicy.usageAllowed(activity)
+                    "后台弹出界面"->DesktopPolicy.stockHomeBackgroundAllowed(activity)
+                    "无障碍接管"->ready
+                    "通知监听"->DesktopRecovery.listenerEnabled(activity)
+                    else->false
+                }
+                if(!nowOk)missing+=label
+            }
+            clearSetup(activity)
             recover(activity)
             if (!homeIsOne && !DesktopGuardService.connected && ready) reportUnboundGuard(activity)
-            NativeUi.notice(activity,when{
-                homeIsOne->"One 已是系统默认桌面"
-                DesktopGuardService.connected->"兼容接管已开启"
-                "accessibility" in skipped->"此设备未提供无障碍设置页，请用手机或电脑通过 ADB 交接开启接管"
-                else->"正在连接桌面守护"
-            })
-            DesktopRecovery.offer(activity)
+            if(missing.isEmpty()){
+                NativeUi.notice(activity,when{
+                    homeIsOne->"One 已是系统默认桌面"
+                    DesktopGuardService.connected->"兼容接管已开启"
+                    else->"正在连接桌面守护"
+                })
+                DesktopRecovery.offer(activity)
+            }else{
+                NativeUi.show(AlertDialog.Builder(activity).setTitle("桌面设置未全部完成")
+                    .setMessage("还缺：${missing.joinToString("、")}。\n\n已跳过未完成的步骤，其余设置已生效；补齐时再点一次「一键设置桌面」即可。"+if("accessibility" in skipped)"此设备若没有无障碍设置页，可用手机或电脑通过 ADB 交接开启。" else "")
+                    .setPositiveButton("知道了"){_,_->DesktopRecovery.offer(activity)})
+            }
         }
     }
     private fun restore(activity:Activity,changed:()->Unit){
+        loadSetup(activity)
+        clearSetup(activity)
         reopenAdb(activity)
         val target=originalHome(activity)
         if(Hub.adb.vendorHomePending()){
@@ -550,8 +582,6 @@ object DesktopTakeover {
         }
         prefs(activity).edit().putBoolean("boot",false).putBoolean("desktop_guard",false).apply()
         syncLockedBootFallback(activity)
-        setupPending=false;setupStep=null;synchronized(setupSkipped){setupSkipped.clear()}
-        watchAdb(activity)
         cancel(activity);DesktopGuardService.allowStockLauncher()
         activity.packageManager.clearPackagePreferredActivities(activity.packageName)
         homeEntry(activity,false)
@@ -581,16 +611,13 @@ object DesktopTakeover {
         if (!wanted(context)) {
             val prevStandby: BroadcastReceiver?
             val prevEnabled: ContentObserver?
-            val prevAdb: ContentObserver?
             synchronized(stateLock) {
                 standbyOut = false
                 prevStandby = standbyWatch; standbyWatch = null
                 prevEnabled = enabledObserver; enabledObserver = null
-                prevAdb = adbObserver; adbObserver = null
             }
             prevStandby?.let { runCatching { context.applicationContext.unregisterReceiver(it) } }
             prevEnabled?.let { runCatching { context.applicationContext.contentResolver.unregisterContentObserver(it) } }
-            prevAdb?.let { runCatching { context.applicationContext.contentResolver.unregisterContentObserver(it) } }
             removeGuard(context)
             DesktopRecovery.stop(context)
         }
@@ -630,8 +657,14 @@ object DesktopTakeover {
         if(step+1<delays.size)scheduleStep(context,token,step+1)else p.edit().remove("boot_token").putString("boot_status","launch_blocked").apply()
     }
     fun isStockHome(context:Context,component:ComponentName)=homes(context).contains(component)
+    fun invalidateHomeCaches(){
+        homesGeneration++
+        homesCache=null;homesCacheAt=0L
+        defaultHomeCache=null;defaultHomeCacheAt=0L;defaultHomeCached=false
+    }
     fun homes(context:Context):Set<ComponentName> {
         val now=SystemClock.elapsedRealtime()
+        val generation=homesGeneration
         homesCache?.let { cached ->
             if (now-homesCacheAt<30000) return cached
             if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -639,8 +672,11 @@ object DesktopTakeover {
                 if (refreshingHomes.compareAndSet(false, true)) {
                     AppThreads.onIo(onRejected = { refreshingHomes.set(false) }) {
                         try {
-                            homesCache=computeHomes(app)
-                            homesCacheAt=SystemClock.elapsedRealtime()
+                            val found=computeHomes(app)
+                            if(generation==homesGeneration){
+                                homesCache=found
+                                homesCacheAt=SystemClock.elapsedRealtime()
+                            }
                         } finally { refreshingHomes.set(false) }
                     }
                 }
@@ -648,7 +684,9 @@ object DesktopTakeover {
             }
         }
         val found=computeHomes(context)
-        homesCache=found;homesCacheAt=now
+        if(generation==homesGeneration){
+            homesCache=found;homesCacheAt=now
+        }
         return found
     }
     private fun computeHomes(context:Context):Set<ComponentName> {

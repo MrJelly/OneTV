@@ -145,6 +145,7 @@ class BrowserActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        ApkInstaller.of(this).restore(state)
         observedAutoFullscreen = stores.settings.autoFullscreen()
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         if (Build.VERSION.SDK_INT >= 28) {
@@ -169,6 +170,7 @@ class BrowserActivity : Activity() {
             override val videoBarView: View? get() = videoController.videoBarView
             override val speedRowView: View? get() = videoController.speedRowView
             override val videoActive: Boolean get() = videoController.isVideoActive
+            override fun closeSpeedRow() = videoController.closeSpeedRow()
             override fun onVideoTap(x: Float, y: Float) = videoController.handleTouchDown(x, y)
             override fun onTopEdge() {}
             override fun onLeaveTopEdge() {}
@@ -198,7 +200,7 @@ class BrowserActivity : Activity() {
             override val page: WebView get() = web
             override fun valid() = !destroyed && webInstance != null && active === this@BrowserActivity && ::homepage.isInitialized && homepage.visibility != View.VISIBLE
             override fun playSelectedVideo() = videoController.playSelectedWebVideo()
-            override fun beforePageAction() { videoController.exitVideo(); sniffer.clear(); updateVideoAvailability(0) }
+            override fun beforePageAction() { clearAddressFocus(); videoController.exitVideo(); sniffer.clear(); updateVideoAvailability(0) }
             override fun pageActionFinished() { showTools(false); schedulePageScale(); autoFullscreenEpoch = -1; scheduleAutoFullscreen() }
             override fun fitPage() = fitPageWidth()
             override fun originalScale() = originalPageScale()
@@ -350,7 +352,7 @@ class BrowserActivity : Activity() {
         }.apply {
             setSingleLine()
             hint = "网址或关键词 · ${BrowserNavigation.engines[stores.settings.engine()]}"
-            NativeUi.textSize(this, 28f)
+            NativeUi.textSize(this, 30f)
             minWidth = 0
             minimumWidth = 0
             setHorizontallyScrolling(true)
@@ -398,7 +400,7 @@ class BrowserActivity : Activity() {
             }
         }.apply {
             isEnabled = false
-            alpha = 0.35f
+            alpha = 0.5f
             setOnLongClickListener {
                 pageTools.menu(toolsButton)
                 true
@@ -406,7 +408,7 @@ class BrowserActivity : Activity() {
         }
         bookmarkButton = addButton(toolbar, "收藏网页") { toggleBookmark() }.apply {
             isEnabled = false
-            alpha = 0.35f
+            alpha = 0.5f
         }
         addButton(toolbar, "后退") {
             navigateHistory(-1)
@@ -671,7 +673,7 @@ class BrowserActivity : Activity() {
                     val dialog=NativeUi.show(android.app.AlertDialog.Builder(this@BrowserActivity)
                         .setMessage("允许 ${request.origin.host.orEmpty()} 播放受保护内容？")
                         .setPositiveButton("允许"){_,_->resolved=true;runCatching{if(!destroyed&&page===webInstance&&epoch==pageEpoch)request.grant(arrayOf(protectedResource))else request.deny()}}
-                        .setNegativeButton("取消"){_,_->resolved=true;runCatching{request.deny()}})
+                        .setNegativeButton("取消"){_,_->resolved=true;runCatching{request.deny()}},browserStyle=true)
                     dialog.setOnDismissListener{NativeUi.handleExternalDismiss(dialog);if(!resolved){resolved=true;runCatching{request.deny()}};if(mediaPermissionToken===request){cancelMediaPermission=null;mediaPermissionToken=null}}
                     cancelMediaPermission={canceled->if(canceled)resolved=true;dialog.dismiss()}
                 }
@@ -736,12 +738,18 @@ class BrowserActivity : Activity() {
         address.setText("")
     }
 
-    private fun finishAddressEditing() {
+    private fun clearAddressFocus() {
         editingAddress = false
-        if (address.hasFocus()) {
+        if (::address.isInitialized && address.hasFocus()) address.clearFocus()
+        if (::address.isInitialized) {
             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(address.windowToken, 0)
         }
-        root.requestFocus()
+    }
+
+    private fun finishAddressEditing() {
+        clearAddressFocus()
+        if (::homepage.isInitialized && homepage.visibility == View.VISIBLE) homepage.requestFocus()
+        else webInstance?.requestFocus() ?: root.requestFocus()
     }
 
     private fun navigateHistory(offset: Int): Boolean {
@@ -822,7 +830,7 @@ class BrowserActivity : Activity() {
                 val card = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = GlassUi.surface(this, faint = true, plain = true)
+                    background = GlassUi.surface(this, plain = true)
                     setPadding(dp(16), 0, dp(4), 0)
                 }
                 val label = LinearLayout(this).apply {
@@ -864,7 +872,7 @@ class BrowserActivity : Activity() {
                     }
                     setPadding(0, 0, 0, 0)
                     setTextColor(GlassUi.ink(this@BrowserActivity))
-                    background = GlassUi.surface(this, GlassUi.CIRCLE_RADIUS, faint = true)
+                    background = null
                     setOnClickListener {
                         stores.bookmarks.remove(item.url)
                         renderBookmarks()
@@ -872,7 +880,10 @@ class BrowserActivity : Activity() {
                     }
                     NativeUi.touchClicks(this)
                 }
-                card.addView(remove, LinearLayout.LayoutParams(dp(40), dp(44)))
+                label.setOnFocusChangeListener { _, focused ->
+                    remove.setTypeface(null, if (focused) Typeface.BOLD else Typeface.NORMAL)
+                }
+                card.addView(remove, LinearLayout.LayoutParams(dp(40), dp(40)))
                 row.addView(card, LinearLayout.LayoutParams(cardWidth, -1).apply { if (index > 0) leftMargin = dp(12) })
             }
         }
@@ -1099,10 +1110,14 @@ class BrowserActivity : Activity() {
         cursor.visibility = if (GlobalPointer.enabled) View.GONE else View.VISIBLE
         cursor.bringToFront()
         if (show) {
-            if (!editingAddress) address.setText(webInstance?.url.orEmpty())
-            root.requestFocus()
-        } else if (!homeVisible) {
-            webInstance?.requestFocus()
+            if (!editingAddress) {
+                address.setText(webInstance?.url.orEmpty())
+                if (address.hasFocus()) clearAddressFocus()
+                toolbar.getChildAt(0)?.requestFocus()
+            }
+        } else {
+            if (address.hasFocus()) clearAddressFocus()
+            if (!homeVisible) webInstance?.requestFocus()
         }
     }
 
@@ -1216,6 +1231,7 @@ class BrowserActivity : Activity() {
     }
     override fun onSaveInstanceState(state: Bundle) {
         super.onSaveInstanceState(state)
+        ApkInstaller.attached(this)?.save(state)
         if (parkedHistory != null) {
             state.putBundle("one.parkedHistory", parkedHistory)
             state.putInt("one.parkedHistoryIndex", parkedHistoryIndex)
@@ -1246,6 +1262,12 @@ class BrowserActivity : Activity() {
     }
 
     fun remoteCommand(command: String, value: String = ""): Boolean {
+        if (NativeUi.isDialogShowing() && command in setOf("up", "down", "left", "right", "ok", "back", "menu")) {
+            NativeUi.dialogCommand(command)
+            return true
+        }
+        if (NativeUi.isDialogShowing() && command in setOf("browserTouchMove", "browserTouchScroll", "touchMove", "touchScroll")) return true
+        if (command in setOf("browserInspect", "browserChooseVideo", "browserChooseItem", "browserPageTools", "browserPlaylist", "browserSpeed", "browserLoop", "browserSelectSource")) clearAddressFocus()
         if (command.startsWith("browserTouch") && GlobalPointer.enabled) GlobalPointer.hide()
         if (command == "browserFullscreen" && !videoController.isVideoActive) { playDetectedVideo {}; return true }
         videoController.handleRemoteCommand(command, value)?.let { return it }
@@ -1363,6 +1385,7 @@ class BrowserActivity : Activity() {
     }
 
     override fun onPause() {
+        ApkInstaller.attached(this)?.onPause()
         cancelUnresponsiveCheck()
         pageTools.dismiss()
         cancelPageScale()
@@ -1379,12 +1402,19 @@ class BrowserActivity : Activity() {
     override fun onResume() {
         super.onResume()
         active = this
+        ApkInstaller.of(this).apply { onResume(); checkInstallStatus() }
         if (webInstance != null && homepage.visibility != View.VISIBLE) web.onResume()
         if (::videoController.isInitialized) videoController.onActivityResume()
         if (webInstance != null && homepage.visibility != View.VISIBLE) scheduleAutoFullscreen()
     }
 
+    override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        super.onActivityResult(request, result, data)
+        ApkInstaller.attached(this)?.onResult(request)
+    }
+
     override fun onDestroy() {
+        ApkInstaller.attached(this)?.destroy()
         NativeUi.dismissDialogs(this)
         if (active === this) active = null
         BrowserDropdown.visibilityListener = null
@@ -1395,7 +1425,6 @@ class BrowserActivity : Activity() {
             destroyed = true
             if (::videoController.isInitialized) videoController.exitVideo()
             disposePage()
-            Runtime.getRuntime().gc()
         }
         super.onDestroy()
     }

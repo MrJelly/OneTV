@@ -49,8 +49,11 @@ internal class BrowserToolbarGlyph(private val key: String, private val tint: ()
             "plus"->{line(12f,5f,12f,19f);line(5f,12f,19f,12f)}
             "minus"->line(5f,12f,19f,12f)
             "home"->{line(3f,11f,12f,3f,21f,11f);line(5f,10f,5f,21f,19f,21f,19f,10f);line(10f,21f,10f,15f,14f,15f,14f,21f)}
-            "list"->{for(y in listOf(6f,12f,18f)){line(9f,y,21f,y);c.drawCircle(4f,y,.7f,paint)}}
+            "list"->{for(y in 6..18 step 6){val yf=y.toFloat();line(9f,yf,21f,yf);c.drawCircle(4f,yf,.7f,paint)}}
             "play"->line(8f,5f,19f,12f,8f,19f,8f,5f)
+            "check"->line(5f,12f,10f,17f,20f,7f)
+            "layers"->{line(3f,7f,12f,2f,21f,7f,12f,12f,3f,7f);line(3f,12f,12f,17f,21f,12f);line(3f,17f,12f,22f,21f,17f)}
+            "trash"->{line(4f,7f,20f,7f);line(9f,7f,9f,4f,15f,4f,15f,7f);line(6f,8f,7f,20f,17f,20f,18f,8f);line(10f,11f,10.5f,17f);line(14f,11f,13.5f,17f)}
         }
         c.restore()
     }

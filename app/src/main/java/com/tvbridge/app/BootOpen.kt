@@ -85,9 +85,4 @@ internal object BootOpen {
         thisProcessFinished=true
         prefs(context).edit().putInt("boot_open_phase",DONE).apply()
     }
-    @Synchronized fun label(context:Context)=if(LauncherApps(context).bootApp()==null)"未设置" else when(sync(context)){
-        PENDING->"待打开"
-        DONE->"已完成"
-        else->"本次未安排"
-    }
 }

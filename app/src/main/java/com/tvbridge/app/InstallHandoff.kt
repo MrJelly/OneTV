@@ -8,7 +8,7 @@ internal object InstallHandoff {
     private const val RETURN="self_update_return_pending"
     private fun prefs(context:Context)=context.getSharedPreferences("startup",0)
     fun begin(context:Context){DesktopTakeover.cancel(context);prefs(context).edit().putLong(KEY,System.currentTimeMillis()).remove(LEFT).remove(RETURN).commit()}
-    fun opened(context:Context){if(active(context))prefs(context).edit().putBoolean(LEFT,true).commit()}
+    fun opened(context:Context){if(active(context))prefs(context).edit().putLong(KEY,System.currentTimeMillis()).putBoolean(LEFT,true).commit()}
     fun returnedToStock(context:Context,stockInFront:Boolean):Boolean {
         if(!stockInFront||!active(context)||!prefs(context).getBoolean(LEFT,false))return false
         val updated=try{context.packageManager.getPackageInfo(context.packageName,0).lastUpdateTime}catch(_:Exception){return false}

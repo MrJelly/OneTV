@@ -19,7 +19,7 @@ internal object LegacyTls {
     fun install(context: android.content.Context) {
         if (!needsLegacyTls() || installed) return
         try {
-            roots = runCatching { context.assets.open("legacy-ca.pem").use { it.readBytes() } }.getOrNull()
+            roots = runCatching { context.assets.open("legacy-ca.der").use { it.readBytes() } }.getOrNull()
             if (Build.VERSION.SDK_INT >= 21 && roots == null) return
             HttpsURLConnection.setDefaultSSLSocketFactory(factory)
             installed = true
@@ -60,10 +60,29 @@ internal object LegacyTls {
         val platform = manager(null)
         val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
         val parser = CertificateFactory.getInstance("X.509")
-        val certificates = Regex("-----BEGIN CERTIFICATE-----[\\s\\S]+?-----END CERTIFICATE-----")
-            .findAll(bundle.toString(Charsets.US_ASCII))
-            .map { parser.generateCertificate(it.value.byteInputStream(Charsets.US_ASCII)) }
-            .toList()
+        val certificates = mutableListOf<java.security.cert.Certificate>()
+        var offset = 0
+        while (offset < bundle.size) {
+            require(bundle[offset] == 0x30.toByte()) { "根证书包格式错误" }
+            val lengthByte = bundle[offset + 1].toInt() and 0xff
+            val headerSize: Int
+            val length: Int
+            if (lengthByte < 0x80) {
+                headerSize = 2
+                length = lengthByte
+            } else {
+                val lengthBytes = lengthByte and 0x7f
+                require(lengthBytes in 1..3) { "根证书包格式错误" }
+                headerSize = 2 + lengthBytes
+                length = (0 until lengthBytes).fold(0) { acc, i ->
+                    (acc shl 8) or (bundle[offset + 2 + i].toInt() and 0xff)
+                }
+            }
+            val total = headerSize + length
+            require(offset + total <= bundle.size) { "根证书包格式错误" }
+            certificates += parser.generateCertificate(bundle.copyOfRange(offset, offset + total).inputStream())
+            offset += total
+        }
         require(certificates.isNotEmpty()) { "缺少公共根证书" }
         certificates.forEachIndexed { i, cert ->
             require((cert as X509Certificate).basicConstraints >= 0)

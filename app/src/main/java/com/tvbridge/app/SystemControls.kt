@@ -184,7 +184,7 @@ object SystemControls {
         val body=android.widget.FrameLayout(activity)
         val loading=android.widget.TextView(activity).apply{text="正在读取信号源…";gravity=android.view.Gravity.CENTER;NativeUi.textSize(this,30f);setTextColor(GlassUi.ink(activity));setPadding(0,dp(16),0,dp(16))}
 
-        val list=android.widget.ListView(activity).apply{divider=null;dividerHeight=0;isVerticalScrollBarEnabled=false;visibility=android.view.View.INVISIBLE;selector=GlassUi.selectedBorder(this,18f)}
+        val list=com.tvbridge.browserui.UnifiedList(activity,unit,com.tvbridge.browserui.UnifiedList.Style(rowHeightDp=38,gapDp=0,paddingDp=0,panelBackground=false,fillHeight=true,rowPaddingDp=12,showCheck=false,textColor=GlassUi.ink(activity),valueColor=GlassUi.ink(activity),rowBackground={rowView,_,_->GlassUi.selectedBorder(rowView,18f)},iconDrawable={key,color->AppIcons.Vector(key){color}})).apply{visibility=android.view.View.INVISIBLE}
         val inSettings=activity.window.decorView.findViewWithTag<View>(NativeUi.CONTROL_DETAIL)?.height?.let{it>0}==true
         body.addView(list,android.widget.FrameLayout.LayoutParams(-1,if(inSettings)0 else dp(250)))
         body.addView(loading,android.widget.FrameLayout.LayoutParams(-1,if(inSettings)0 else -2,Gravity.CENTER))
@@ -194,57 +194,33 @@ object SystemControls {
             if(!dialog.isShowing||activity.isFinishing||activity.isDestroyed)return@runOnUiThread
             if(inputs.isEmpty()){dialog.dismiss();inputPanel(activity);return@runOnUiThread}
             loading.visibility=android.view.View.GONE;list.visibility=android.view.View.VISIBLE
-            list.adapter=object:ArrayAdapter<String>(activity,android.R.layout.simple_list_item_1,inputs.map{it.label}+"信号源设置"){
-                override fun getView(position:Int,convert:View?,parent:ViewGroup):View {
-                    val input=inputs.getOrNull(position)
-                    return LinearLayout(activity).apply{
-                        gravity=Gravity.CENTER_VERTICAL
-                        setPadding(dp(12),0,dp(12),0)
-                        minimumHeight=dp(38)
-                        addView(TextView(activity).apply{
-                            text=getItem(position)
-                            NativeUi.textSize(this,30f)
-                            setTextColor(GlassUi.ink(activity))
-                            maxLines=1
-                            ellipsize=android.text.TextUtils.TruncateAt.END
-                            val icon=when(input?.kind){
-                                Kind.Hdmi,Kind.DisplayPort->"input_hdmi"
-                                Kind.Tuner->"input_tuner"
-                                Kind.Av->"input_av"
-                                Kind.Other,Kind.Usb->"monitor"
-                                null->"settings"
-                            }
-                            setCompoundDrawablesRelative(AppIcons.Vector(icon){currentTextColor}.apply{setBounds(0,0,dp(18),dp(18))},null,null,null)
-                            compoundDrawablePadding=dp(8)
-                        },LinearLayout.LayoutParams(0,-2,1f))
-                        val status=input?.deviceName?:if(input?.connected==true)"已连接"else null
-                        if(status!=null)addView(TextView(activity).apply{
-                            text=status
-                            setPadding(dp(8),0,0,0)
-                            maxWidth=dp(95)
-                            maxLines=1
-                            ellipsize=android.text.TextUtils.TruncateAt.END
-                            NativeUi.textSize(this,NativeUi.BODY_TEXT_SIZE)
-                            setTextColor(GlassUi.ink(activity))
-                        },LinearLayout.LayoutParams(-2,-2))
+            list.setRows((inputs.map{it.label}+"信号源设置").mapIndexed{index,label->
+                val input=inputs.getOrNull(index)
+                val icon=when(input?.kind){
+                    Kind.Hdmi,Kind.DisplayPort->"input_hdmi"
+                    Kind.Tuner->"input_tuner"
+                    Kind.Av->"input_av"
+                    Kind.Other,Kind.Usb->"monitor"
+                    null->"settings"
+                }
+                com.tvbridge.browserui.UnifiedList.Row(label,value=input?.deviceName?:if(input?.connected==true)"已连接" else null,icon=icon){
+                    if(index==inputs.size){DesktopGuardService.sourceSwitchStarted();dialog.dismiss();inputPanel(activity)}
+                    else{
+                        DesktopGuardService.sourceSwitchStarted()
+                        dialog.dismiss()
+                        val intent=inputs[index].intent
+                        val jmgoHome=intent.component==ComponentName("com.jmgo.tv","com.jmgo.tv.MainActivity")&&intent.hasExtra("inputSrc")
+                        if(jmgoHome)DesktopGuardService.allowStockLauncher()
+                        val haierDroidlogic=inputs[index].id.startsWith("com.droidlogic.tvinput/")
+                        val haierHdmi=haierDroidlogic&&openHaierHdmi(activity,inputs[index])
+                        if(!haierHdmi&&!VendorSources.openBroadcast(activity,intent)&&!open(activity,listOf(intent),false)){
+                            if(jmgoHome)DesktopGuardService.allowStockLauncher(false)
+                            if(haierDroidlogic||!openHaierHdmi(activity,inputs[index]))inputPanel(activity)
+                        }
                     }
                 }
-            }
-            list.setOnItemClickListener{_,_,index,_->
-                if(index==inputs.size){DesktopGuardService.sourceSwitchStarted();dialog.dismiss();inputPanel(activity);return@setOnItemClickListener}
-                DesktopGuardService.sourceSwitchStarted()
-                dialog.dismiss()
-                val intent=inputs[index].intent
-                val jmgoHome=intent.component==ComponentName("com.jmgo.tv","com.jmgo.tv.MainActivity")&&intent.hasExtra("inputSrc")
-                if(jmgoHome)DesktopGuardService.allowStockLauncher()
-                val haierDroidlogic=inputs[index].id.startsWith("com.droidlogic.tvinput/")
-                val haierHdmi=haierDroidlogic&&openHaierHdmi(activity,inputs[index])
-                if(!haierHdmi&&!VendorSources.openBroadcast(activity,intent)&&!open(activity,listOf(intent),false)){
-                    if(jmgoHome)DesktopGuardService.allowStockLauncher(false)
-                    if(haierDroidlogic||!openHaierHdmi(activity,inputs[index]))inputPanel(activity)
-                }
-            }
-            list.setSelection(0);list.requestFocus()
+            })
+            list.post{list.focusInitial()}
         }}
     }
     private fun openHaierHdmi(context: Context, input: Input): Boolean {
@@ -335,7 +311,7 @@ object SystemControls {
                 NativeUi.textSize(this,NativeUi.BODY_TEXT_SIZE);gravity=Gravity.CENTER;includeFontPadding=false
                 setPadding(dp(10),0,dp(10),0);maxLines=1;setTextColor(GlassUi.colors(activity))
                 if(Build.VERSION.SDK_INT>=21){backgroundTintList=null;stateListAnimator=null}
-                background=GlassUi.surface(this,20f,faint=true)
+                background=GlassUi.surface(this,20f)
                 val image=AppIcons.Vector(icon){currentTextColor}.apply{setBounds(0,0,iconSize,iconSize)}
                 setCompoundDrawablesRelative(image,null,null,null);compoundDrawablePadding=dp(6)
                 val inset=((buttonWidth-paint.measureText(title)-iconSize-compoundDrawablePadding)/2).toInt().coerceAtLeast(0)
