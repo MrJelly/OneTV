@@ -39,4 +39,74 @@ internal object GeckoLaunch {
         navigating: Boolean,
         urlCurrent: Boolean
     ): Boolean = tokenCurrent && !finishing && !exiting && !alreadyRetried && navigating && urlCurrent
+
+    fun paintWatchdogShouldRetry(
+        tokenCurrent: Boolean,
+        finishing: Boolean,
+        exiting: Boolean,
+        alreadyRetried: Boolean,
+        painted: Boolean,
+        urlCurrent: Boolean
+    ): Boolean = tokenCurrent && !finishing && !exiting && !alreadyRetried && !painted && urlCurrent
+
+    fun loadErrorShouldRetry(
+        finishing: Boolean,
+        exiting: Boolean,
+        alreadyRetried: Boolean,
+        urlCurrent: Boolean
+    ): Boolean = !finishing && !exiting && !alreadyRetried && urlCurrent
+
+    fun manualLoadNeedsFreshSession(sameUrl: Boolean, painted: Boolean, hasSession: Boolean): Boolean =
+        hasSession && sameUrl && !painted
+
+    enum class LoadAction { NONE, DEFER, RETRY, FINAL }
+
+    class Navigation(val epoch: Int, val url: String, private val previousUrl: String, alreadyRetried: Boolean = false) {
+        var started = false
+            private set
+        var painted = false
+            private set
+        var retried = alreadyRetried
+        var location = url
+            private set
+
+        fun onStart(candidate: String): Boolean {
+            if (candidate.isEmpty() || candidate == "about:blank" || painted) return false
+            if (!started && candidate != url && candidate == previousUrl) return false
+            started = true
+            location = candidate
+            return true
+        }
+
+        fun onLocation(candidate: String): Boolean {
+            if (candidate.isEmpty() || candidate == "about:blank" || painted) return false
+            if (!started && candidate != url && candidate == previousUrl) return false
+            started = true
+            location = candidate
+            return true
+        }
+
+        fun onPaint(): Boolean {
+            if (!started || painted) return false
+            painted = true
+            return true
+        }
+
+        fun errorMatches(uri: String?): Boolean =
+            !uri.isNullOrEmpty() && (uri == url || uri == location)
+
+        fun watchdogAction(paintPhase: Boolean, resumed: Boolean, finishing: Boolean, exiting: Boolean): LoadAction = when {
+            painted || retried || finishing || exiting -> LoadAction.NONE
+            !paintPhase && started -> LoadAction.NONE
+            !resumed -> LoadAction.DEFER
+            else -> LoadAction.RETRY
+        }
+
+        fun loadErrorAction(uri: String?, resumed: Boolean, finishing: Boolean, exiting: Boolean): LoadAction = when {
+            !errorMatches(uri) || finishing || exiting -> LoadAction.NONE
+            !resumed -> LoadAction.DEFER
+            retried -> LoadAction.FINAL
+            else -> LoadAction.RETRY
+        }
+    }
 }

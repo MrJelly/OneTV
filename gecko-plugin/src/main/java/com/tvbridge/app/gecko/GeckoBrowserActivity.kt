@@ -213,20 +213,41 @@ class GeckoBrowserActivity : Activity() {
     private var domState = DomVideoState()
     private var pageEpoch = pageSequence.incrementAndGet()
     private var navigating = false
-    private var loadWatchdogToken = 0
-    private var loadWatchdogRetried = false
-    private fun armLoadWatchdog(url: String) {
-        val token = ++loadWatchdogToken
-        root.postDelayed({
-            if (!GeckoLaunch.watchdogShouldRetry(token == loadWatchdogToken, isFinishing, exiting, loadWatchdogRetried, navigating, currentUrl == url)) return@postDelayed
-            loadWatchdogRetried = true
-            openSession(url, recovery = true)
-            setToolbarVisible(false)
-        }, 4000L)
+    private var navigation: GeckoLaunch.Navigation? = null
+    private var navigationSequence = 0
+    private var resumed = false
+    private fun beginNavigation(url: String, alreadyRetried: Boolean = false): GeckoLaunch.Navigation {
+        val nav = GeckoLaunch.Navigation(++navigationSequence, url, currentUrl, alreadyRetried)
+        navigation = nav
+        return nav
     }
-    private fun disarmLoadWatchdog() {
-        loadWatchdogToken++
-        loadWatchdogRetried = false
+    private fun armLoadWatchdog(nav: GeckoLaunch.Navigation) {
+        scheduleLoadWatchdog(nav, paintPhase = false, delayMs = 4000L)
+        scheduleLoadWatchdog(nav, paintPhase = true, delayMs = 12000L)
+    }
+    private fun scheduleLoadWatchdog(nav: GeckoLaunch.Navigation, paintPhase: Boolean, delayMs: Long) {
+        root.postDelayed({
+            if (navigation !== nav) return@postDelayed
+            when (nav.watchdogAction(paintPhase, resumed && activeActivity === this, isFinishing, exiting)) {
+                GeckoLaunch.LoadAction.DEFER -> scheduleLoadWatchdog(nav, paintPhase, 2000L)
+                GeckoLaunch.LoadAction.RETRY -> {
+                    nav.retried = true
+                    hostRequest("loadSignal", if (paintPhase) "paint_timeout" else "start_timeout")
+                    openSession(nav.url, recovery = true, alreadyRetried = true)
+                    setToolbarVisible(false)
+                }
+                else -> Unit
+            }
+        }, delayMs)
+    }
+    private fun showLoading() {
+        loadingView?.let {
+            it.text = "正在打开网页…"
+            it.visibility = View.VISIBLE
+        }
+    }
+    private fun hideLoading() {
+        loadingView?.visibility = View.GONE
     }
     private var fullscreenRequest = 0
     private var fullscreenPending = false
@@ -333,9 +354,12 @@ class GeckoBrowserActivity : Activity() {
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * uiScale())
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.BLACK)
+            setPadding((28 * uiScale()).toInt(), (14 * uiScale()).toInt(), (28 * uiScale()).toInt(), (14 * uiScale()).toInt())
+            background = PlaybackButtonStyle.panelBackground(uiScale(), 18f)
         }
-        root.addView(loadingView, FrameLayout.LayoutParams(-1, -1))
+        root.addView(loadingView, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = (36 * uiScale()).toInt()
+        })
 
         toolbar = buildToolbar()
         toolbar.visibility = View.GONE
@@ -584,30 +608,37 @@ class GeckoBrowserActivity : Activity() {
 
     private fun loadPage(url: String) {
         val current = session
+        val freshForBlank = GeckoLaunch.manualLoadNeedsFreshSession(url == currentUrl, navigation?.painted == true, current != null)
         resetPageMediaState()
         addressInput.setText(url)
-        if (current == null || GeckoLaunch.loadPageNeedsSession(current.isOpen, geckoView.session === current)) {
+        if (current == null || freshForBlank || GeckoLaunch.loadPageNeedsSession(current.isOpen, geckoView.session === current)) {
             openSession(url)
+            setToolbarVisible(false)
             return
         }
         navigating = true
+        val nav = beginNavigation(url)
         currentUrl = url
         updateBookmarkButton()
         recoveredSession = false
         failedSession = null
-        loadWatchdogRetried = false
         current.setActive(true)
+        showLoading()
         current.loadUri(url)
-        armLoadWatchdog(url)
+        armLoadWatchdog(nav)
         setToolbarVisible(false)
     }
 
     private fun reloadPage() {
         val current = session
-        if (current == null || !current.isOpen || recoveredSession) {
+        if (current == null || !current.isOpen || recoveredSession || navigation?.painted != true) {
             openSession(currentUrl)
         } else {
+            val nav = beginNavigation(currentUrl)
+            navigating = true
+            showLoading()
             current.reload()
+            armLoadWatchdog(nav)
         }
     }
 
@@ -1634,9 +1665,32 @@ class GeckoBrowserActivity : Activity() {
         openSession(currentUrl, recovery = true)
     }
 
-    private fun openSession(requestedUrl: String, recovery: Boolean = false) {
+    private fun handleLoadError(failed: GeckoSession, uri: String?, category: Int, code: Int) {
+        if (failed !== session) return
+        val nav = navigation ?: return
+        when (nav.loadErrorAction(uri, resumed && activeActivity === this, isFinishing, exiting)) {
+            GeckoLaunch.LoadAction.DEFER -> root.postDelayed({
+                if (navigation === nav && failed === session) handleLoadError(failed, uri, category, code)
+            }, 2000L)
+            GeckoLaunch.LoadAction.RETRY -> {
+                nav.retried = true
+                hostRequest("loadSignal", "load_error_retry")
+                openSession(nav.url, recovery = true, alreadyRetried = true)
+                setToolbarVisible(false)
+            }
+            GeckoLaunch.LoadAction.FINAL -> {
+                hostRequest("loadSignal", "load_error_final")
+                navigating = false
+                hideLoading()
+                setToolbarVisible(true)
+                notice("网页加载失败，请检查网络后重试（类别 $category，代码 $code）", true)
+            }
+            GeckoLaunch.LoadAction.NONE -> Unit
+        }
+    }
+
+    private fun openSession(requestedUrl: String, recovery: Boolean = false, alreadyRetried: Boolean = recovery) {
         val url = requestedUrl.ifEmpty { currentUrl }
-        if (!recovery) loadWatchdogRetried = false
         recoveredSession = recovery
         failedSession = null
         val previous = session
@@ -1667,16 +1721,30 @@ class GeckoBrowserActivity : Activity() {
         next.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (session !== this@GeckoBrowserActivity.session) return
-                if (url != "about:blank") disarmLoadWatchdog()
-                if (url == "about:blank" && currentUrl.isNotBlank() && currentUrl != "about:blank") return
-                if (url != "about:blank") pageLocationSeen = true
-                if (!navigating) resetPageMediaState()
-                navigating = true
+                if (url == "about:blank") return
+                runOnUiThread {
+                    if (session !== this@GeckoBrowserActivity.session) return@runOnUiThread
+                    val existing = navigation
+                    if (existing == null || existing.painted) {
+                        if (existing != null && url.substringBefore('#') == existing.location.substringBefore('#')) return@runOnUiThread
+                        val nav = beginNavigation(url)
+                        nav.onStart(url)
+                        pageLocationSeen = true
+                        if (!navigating) resetPageMediaState()
+                        navigating = true
+                        showLoading()
+                        armLoadWatchdog(nav)
+                    } else if (existing.onStart(url)) {
+                        pageLocationSeen = true
+                        if (!navigating) resetPageMediaState()
+                        navigating = true
+                    }
+                }
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 if (session !== this@GeckoBrowserActivity.session) return
-                if (pageLocationSeen) runOnUiThread { loadingView?.visibility = View.GONE }
+                if (pageLocationSeen && navigation?.painted == true) runOnUiThread { hideLoading() }
                 if (!navigating) return
                 if (!pageLocationSeen && currentUrl.isNotBlank() && currentUrl != "about:blank") return
                 navigating = false
@@ -1686,10 +1754,12 @@ class GeckoBrowserActivity : Activity() {
         next.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>) {
                 if (!url.isNullOrEmpty()) {
-                    if (url == "about:blank" && currentUrl.isNotBlank() && currentUrl != "about:blank") return
-                    if (url != "about:blank") pageLocationSeen = true
+                    if (url == "about:blank") return
                     runOnUiThread {
                         if (session !== this@GeckoBrowserActivity.session) return@runOnUiThread
+                        val existing = navigation
+                        if (existing != null && !existing.painted && !existing.onLocation(url)) return@runOnUiThread
+                        pageLocationSeen = true
                         if (!navigating && url.substringBefore('#') != currentUrl.substringBefore('#')) resetPageMediaState()
                         currentUrl = url
                         navigating = false
@@ -1704,10 +1774,7 @@ class GeckoBrowserActivity : Activity() {
             }
             override fun onLoadError(session: GeckoSession, uri: String?, error: org.mozilla.geckoview.WebRequestError): GeckoResult<String>? {
                 if (session === this@GeckoBrowserActivity.session) {
-                    runOnUiThread {
-                        loadingView?.visibility = View.GONE
-                        setToolbarVisible(true)
-                    }
+                    runOnUiThread { handleLoadError(session, uri, error.category, error.code) }
                 }
                 return null
             }
@@ -1720,8 +1787,11 @@ class GeckoBrowserActivity : Activity() {
         }
         next.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onFirstContentfulPaint(session: GeckoSession) {
-                if (session === this@GeckoBrowserActivity.session && pageLocationSeen) {
-                    runOnUiThread { loadingView?.visibility = View.GONE }
+                if (session === this@GeckoBrowserActivity.session) {
+                    runOnUiThread {
+                        if (session !== this@GeckoBrowserActivity.session) return@runOnUiThread
+                        if (navigation?.onPaint() == true) hideLoading()
+                    }
                 }
             }
             override fun onCrash(session: GeckoSession) = recoverSession(session, "crash")
@@ -1782,11 +1852,12 @@ class GeckoBrowserActivity : Activity() {
         runCatching { previous?.close() }
         if (url.isNotEmpty()) {
             navigating = true
+            val nav = beginNavigation(url, alreadyRetried)
             currentUrl = url
             addressInput.setText(url)
+            showLoading()
             next.loadUri(url)
-            armLoadWatchdog(url)
-            root.postDelayed({ loadingView?.visibility = View.GONE }, 8000L)
+            armLoadWatchdog(nav)
         } else {
             runOnUiThread {
                 loadingView?.visibility = View.GONE
@@ -2209,6 +2280,7 @@ class GeckoBrowserActivity : Activity() {
     }
 
     override fun onPause() {
+        resumed = false
         super.onPause()
         root.removeCallbacks(remoteHeartbeat)
         pointer?.send(0, Bundle().apply { putString("operation", "detach") })
@@ -2234,6 +2306,7 @@ class GeckoBrowserActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         lifecycleHandler.removeCallbacks(releaseInBackground)
         activeActivity = this
         attachRemote()

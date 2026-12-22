@@ -52,6 +52,11 @@ jobs:
           echo "PLUGIN_VERSION=$version" >> "$GITHUB_ENV"
           echo "PLUGIN_MIN_SDK=$min_sdk" >> "$GITHUB_ENV"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+      - name: Unit tests
+        run: |
+          if [ -d app/src/test ]; then
+            ./gradlew :app:testReleaseUnitTest --tests 'com.tvbridge.app.GeckoLaunchTest'
+          fi
       - name: Build signed GeckoView plugin APKs
         env:
           KEY_DATA: ${{ secrets.ONE_KEYSTORE_BASE64 }}
