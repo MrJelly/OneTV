@@ -55,7 +55,7 @@ jobs:
       - name: Unit tests
         run: |
           if [ -d app/src/test ]; then
-            ./gradlew :app:testReleaseUnitTest --tests 'com.tvbridge.app.GeckoLaunchTest'
+            ./gradlew :app:testReleaseUnitTest --tests 'com.tvbridge.app.GeckoLaunchTest' --tests 'com.tvbridge.app.RemoteKeyRepeatTest'
           fi
       - name: Build signed GeckoView plugin APKs
         env:

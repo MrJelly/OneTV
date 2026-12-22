@@ -1993,7 +1993,7 @@ class GeckoBrowserActivity : Activity() {
                 if (bridge != null) {
                     val key = event.keyCode
                     val repeat = event.repeatCount
-                    val step = if (repeat > 6) 28f else 12f
+                    val step = com.tvbridge.browserui.RemoteKeyRepeat.cursorStep(repeat)
                     val reply = object : ResultReceiver(Handler(Looper.getMainLooper())) {
                         override fun onReceiveResult(code: Int, data: Bundle?) {
                             if (isFinishing || toolbar.visibility == View.VISIBLE) return
@@ -2041,7 +2041,7 @@ class GeckoBrowserActivity : Activity() {
         if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER) {
             if (repeat == 0) clickLocalPointer()
         } else {
-            val step = (if (repeat > 6) 28f else 12f) * resources.displayMetrics.density
+            val step = com.tvbridge.browserui.RemoteKeyRepeat.cursorStep(repeat) * resources.displayMetrics.density
             cursor.bringToFront()
             val edge = cursor.move(key, step)
             if (toolbar.visibility == View.VISIBLE && key == KeyEvent.KEYCODE_DPAD_DOWN && cursor.cy > toolbar.bottom) {
@@ -2135,6 +2135,13 @@ class GeckoBrowserActivity : Activity() {
         ev.recycle()
     }
 
+    private fun remoteRepeatMovesCursor(globalCursor: Boolean): Boolean {
+        if (listPopupWindow?.isShowing == true || speedRow != null) return false
+        if (toolbar.visibility == View.VISIBLE) return !directFocusMode && !addressInput.hasFocus()
+        if (isVideoFullscreen) return videoBarView?.visibility != View.VISIBLE && !directFocusMode
+        return !directFocusMode || globalCursor
+    }
+
     private val remoteReceiver = object : ResultReceiver(Handler(Looper.getMainLooper())) {
         override fun onReceiveResult(code: Int, data: Bundle?) {
             if (activeActivity !== this@GeckoBrowserActivity || isFinishing || data == null) return
@@ -2216,13 +2223,20 @@ class GeckoBrowserActivity : Activity() {
                         "menu" -> KeyEvent.KEYCODE_MENU
                         else -> return
                     }
+                    val repeat = com.tvbridge.browserui.RemoteKeyRepeat.count(value)
+                    if (repeat > 0 && !com.tvbridge.browserui.RemoteKeyRepeat.allows(
+                            data.getString("command").orEmpty(), repeat,
+                            remoteRepeatMovesCursor(com.tvbridge.browserui.RemoteKeyRepeat.globalCursor(value))
+                        )
+                    ) return
+                    val now = android.os.SystemClock.uptimeMillis()
                     val popup = listPopupWindow?.takeIf { it.isShowing }?.contentView
                     if (popup != null) {
-                        popup.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
-                        popup.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+                        popup.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, key, repeat))
+                        popup.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, key, repeat))
                     } else {
-                        dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
-                        dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+                        dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, key, repeat))
+                        dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, key, repeat))
                     }
                 }
             }
