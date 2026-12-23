@@ -15,8 +15,8 @@ import kotlin.math.roundToInt
 internal object PlaybackButtonStyle {
     const val DEEP_PANEL_COLOR = 0xe0101216.toInt()
     const val BUTTON_REST_COLOR = 0xb81c2028.toInt()
-    const val ROW_REST_COLOR = 0x8c1c2028.toInt()
-    const val ROW_FOCUS_COLOR = 0xd83a4250.toInt()
+    const val ROW_FILL_COLOR = 0x4b22262d
+    const val ROW_FOCUS_FILL_COLOR = 0x6e22262d
     const val PANEL_COLOR = 0xb222262d.toInt()
     const val FOCUS_STROKE_COLOR = 0xd8ffffff.toInt()
     const val CURRENT_STROKE_COLOR = 0xff81c4d6.toInt()
@@ -110,7 +110,7 @@ internal object PlaybackButtonStyle {
 
     fun listRow(scale: Float, radius: Float = 16f, highlighted: Boolean = false, selected: Boolean = false) = GradientDrawable().apply {
         cornerRadius = radius * scale
-        setColor(PANEL_COLOR)
+        setColor(if (highlighted) ROW_FOCUS_FILL_COLOR else ROW_FILL_COLOR)
         setStroke(
             ((if (highlighted) 1.8f else if (selected) 2f else 1.2f) * scale).roundToInt().coerceAtLeast(1),
             listRowStrokeColor(highlighted, selected)
@@ -119,7 +119,7 @@ internal object PlaybackButtonStyle {
 
     fun listRowLegacy(scale: Float, radius: Float = 16f, highlighted: Boolean = false, selected: Boolean = false) = GradientDrawable().apply {
         cornerRadius = radius * scale
-        setColor(if (highlighted) ROW_FOCUS_COLOR else ROW_REST_COLOR)
+        setColor(if (highlighted) ROW_FOCUS_FILL_COLOR else ROW_FILL_COLOR)
         setStroke(
             ((if (highlighted) 1.8f else if (selected) 2f else 1.2f) * scale).roundToInt().coerceAtLeast(1),
             listRowStrokeColor(highlighted, selected)

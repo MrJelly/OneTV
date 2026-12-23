@@ -18,14 +18,14 @@
         android:allowBackup="false"
         android:usesCleartextTraffic="true"
         android:hardwareAccelerated="true"
-        android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+        android:theme="@style/GeckoTheme">
         <activity
             android:name=".GeckoBrowserActivity"
             android:exported="true"
             android:permission="com.tvbridge.app.permission.GECKO_PLUGIN"
             android:launchMode="singleTask"
             android:screenOrientation="landscape"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|colorMode|touchscreen|mcc|mnc">
             <intent-filter>
                 <action android:name="com.tvbridge.app.action.OPEN_GECKO_BROWSER" />
                 <category android:name="android.intent.category.DEFAULT" />

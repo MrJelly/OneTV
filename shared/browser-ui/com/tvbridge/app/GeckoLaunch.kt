@@ -8,7 +8,7 @@ internal object GeckoLaunch {
     const val EXTRA_SEARCH_ENGINE = "extra_search_engine"
     const val EXTRA_POINTER = "extra_pointer"
 
-    enum class Action { LOAD_PAGE, OPEN_SESSION, OPEN_CURRENT, NONE }
+    enum class Action { LOAD_PAGE, OPEN_SESSION, OPEN_CURRENT, REATTACH, NONE }
 
     fun webUrl(value: String?): String? = value?.trim()?.takeIf { url ->
         url.none { it.isWhitespace() || it.isISOControl() } &&
@@ -21,15 +21,19 @@ internal object GeckoLaunch {
     fun newIntentAction(url: String, sessionOpen: Boolean, sessionMounted: Boolean, optionsChanged: Boolean): Action = when {
         optionsChanged -> Action.OPEN_SESSION
         url.isNotEmpty() -> Action.LOAD_PAGE
-        !sessionOpen || !sessionMounted -> Action.OPEN_CURRENT
+        sessionOpen && !sessionMounted -> Action.REATTACH
+        !sessionOpen -> Action.OPEN_CURRENT
         else -> Action.NONE
     }
 
     fun loadPageNeedsSession(sessionOpen: Boolean, sessionMounted: Boolean): Boolean =
-        !sessionOpen || !sessionMounted
+        !sessionOpen
+
+    fun resumeReattaches(sessionOpen: Boolean, sessionMounted: Boolean): Boolean =
+        sessionOpen && !sessionMounted
 
     fun resumeNeedsSession(sessionOpen: Boolean, sessionMounted: Boolean, currentUrl: String): Boolean =
-        (!sessionOpen || !sessionMounted) && currentUrl.isNotEmpty()
+        !sessionOpen && currentUrl.isNotEmpty()
 
     fun watchdogShouldRetry(
         tokenCurrent: Boolean,
@@ -60,6 +64,16 @@ internal object GeckoLaunch {
         hasSession && sameUrl && !painted
 
     enum class LoadAction { NONE, DEFER, RETRY, FINAL }
+
+    fun loadErrorMessage(category: Int, code: Int): String = when {
+        category == 6 && code == 38 -> "网页打不开：电视的网络代理拒绝了连接，请关闭代理或检查代理设置后重试"
+        category == 6 -> "网页打不开：电视的网络代理有问题，请关闭代理或检查代理设置后重试"
+        code == 37 -> "网页打不开：找不到这个网站地址，请检查网址或网络后重试"
+        code == 53 -> "网页打不开：网址格式不对，请检查后重试"
+        category == 2 -> "网页打不开：网站安全证书有问题，请检查电视系统时间后重试"
+        category == 3 -> "网页打不开：网络连接中断或超时，请检查网络后重试"
+        else -> "网页加载失败，请检查网络后重试（类别 $category，代码 $code）"
+    }
 
     class Navigation(val epoch: Int, val url: String, private val previousUrl: String, alreadyRetried: Boolean = false) {
         var started = false
