@@ -222,6 +222,9 @@ internal class BrowserVideoSniffer {
         val result = LinkedHashMap<String, String>()
         if (referer != null) result["Referer"] = referer
         if (origin != null) result["Origin"] = origin
+        val cookie = runCatching { android.webkit.CookieManager.getInstance().getCookie(url) }.getOrNull()
+            ?: pageUrl?.let { runCatching { android.webkit.CookieManager.getInstance().getCookie(it) }.getOrNull() }
+        if (!cookie.isNullOrBlank()) result["Cookie"] = cookie
         return result
     }
 

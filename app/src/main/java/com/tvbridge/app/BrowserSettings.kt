@@ -25,5 +25,7 @@ internal class BrowserSettings(context: Context) {
         prefs.edit().putString("search_engine", engine).apply(); return true
     }
     fun setAutoFullscreen(enabled: Boolean) { prefs.edit().putBoolean("auto_fullscreen", enabled).apply() }
+    fun playbackNative() = prefs.getString("playback_global", "web") == "native"
+    fun setPlaybackNative(native: Boolean) { prefs.edit().putString("playback_global", if (native) "native" else "web").apply() }
     fun snapshot() = JSONObject().put("searchEngine", engine()).put("autoFullscreen", autoFullscreen())
 }

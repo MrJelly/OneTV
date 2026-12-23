@@ -72,6 +72,9 @@ internal class BrowserVideoController(
     val isBusyOrActive: Boolean
         get() = isVideoActive || playbackPhase == "searching" || playbackPhase == "loading"
 
+    val isVideoControllable: Boolean
+        get() = isVideoActive || webVideoControllable
+
     private val prefs = activity.getSharedPreferences("browser-video-prefs", Activity.MODE_PRIVATE)
     private var manualSoftwareDecode: Boolean = prefs.getBoolean("software_decode", false)
     private var aspectMode: Int = prefs.getInt("aspect_mode", 0).coerceIn(0, 2)
@@ -90,12 +93,14 @@ internal class BrowserVideoController(
     private var loopButton: Button? = null
     private var playlistButton: Button? = null
     private var barPlay: Button? = null
+    private var barExit: Button? = null
     private var lastBarFocus: View? = null
     private var barSeek: SeekBar? = null
     private var barTime: TextView? = null
     private var barSeeking = false
     private var barPolling = false
     private var webVideoActive = false
+    private var webVideoControllable = false
     private var webExpanded = false
     private var seekEditing = false
     private var pageGestureAt = -10_000L
@@ -157,7 +162,7 @@ internal class BrowserVideoController(
             player.pause()
             return
         }
-        if (webVideoActive) {
+        if (webVideoActive || webVideoControllable) {
             resumeWebOnForeground = playbackPhase == "playing"
             host.webView.evaluateJavascript(jsVideo("v.pause();return true;"), null)
         } else if (playbackPhase == "searching" || playbackPhase == "loading") {
@@ -179,7 +184,7 @@ internal class BrowserVideoController(
             refreshVideoBar()
             return
         }
-        if (webVideoActive) {
+        if (webVideoActive || webVideoControllable) {
             if (resumeWebOnForeground) {
                 host.webView.evaluateJavascript(jsVideo("var p=v.play();if(p&&p.catch)p.catch(function(){});return true;"), null)
             }
@@ -212,6 +217,7 @@ internal class BrowserVideoController(
             return
         }
         webVideoActive = true
+        webVideoControllable = true
         host.showTools(false)
         customView = view
         customCallback = callback
@@ -227,11 +233,36 @@ internal class BrowserVideoController(
     }
 
     fun onHideCustomView() {
-        exitVideo()
+        exitWebFullscreen()
     }
+
+    private fun exitWebFullscreen(): Boolean {
+        if (pagePlayer != null) return false
+        if (customView == null && !webExpanded) return false
+        if (webExpanded) host.page?.evaluateJavascript(RESTORE_VIDEO_JS, null)
+        webExpanded = false
+        webVideoActive = false
+        webVideoControllable = false
+        val callback = customCallback
+        customCallback = null
+        customView?.let { root.removeView(it) }
+        customView = null
+        callback?.onCustomViewHidden()
+        host.page?.visibility = View.VISIBLE
+        host.cursor.visibility = if (GlobalPointer.enabled) View.GONE else View.VISIBLE
+        host.toolbar.visibility = if (host.isToolsCollapsed()) View.GONE else View.VISIBLE
+        hideVideoBar()
+        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        publishPlayback("idle")
+        host.page?.requestFocus()
+        return true
+    }
+
+    val isNativePlaying: Boolean get() = pagePlayer != null
 
     fun playDetectedVideo(done: (Boolean) -> Unit) {
         if (playbackPhase == "searching" || playbackPhase == "loading") {
+            NativeUi.notice(activity, "正在检测视频")
             done(true)
             return
         }
@@ -251,85 +282,63 @@ internal class BrowserVideoController(
             done(false)
             return
         }
+        publishPlayback("searching")
+        fallbackWebVideo { found ->
+            if (!found) {
+                publishPlayback("failed")
+                NativeUi.notice(activity, "当前网页暂无可播放视频")
+            }
+            done(found)
+        }
+    }
+
+    fun switchToNativePlayback(auto: Boolean = false) {
+        if (pagePlayer != null) {
+            NativeUi.notice(activity, "已是原生播放")
+            return
+        }
+        if (host.isHomepageVisible()) {
+            NativeUi.notice(activity, "请先打开网页")
+            return
+        }
         val page = host.webView
         val address = page.url
         val generation = ++videoGeneration
+        val seekToMs = webVideoPositionMs
         publishPlayback("searching")
-        var completed = false
-        var claimedGeneration = generation
-        fun finish(found: Boolean) {
-            if (completed) return
-            completed = true
-            if (!found && generation == videoGeneration && pagePlayer == null && !webVideoActive &&
-                (playbackPhase == "searching" || playbackPhase == "loading")
-            ) {
-                videoGeneration++
-                clearVideoDeadline()
-                publishPlayback("failed")
-            }
-            done(found && claimedGeneration == videoGeneration)
-        }
-        root.postDelayed({ finish(false) }, 4800L)
-        fun tryWeb() {
-            fallbackWebVideo { found ->
-                if (!found && generation == videoGeneration) publishPlayback("failed")
-                finish(found)
-            }
-        }
-
-        if (sniffer.sitePolicy(address) == BrowserVideoSniffer.SitePolicy.WEB_ONLY) {
-            tryWeb()
-            return
-        }
-
-        videoDeadline = Runnable {
-            if (videoGeneration == generation && playbackPhase == "searching") {
-                val sniffedOnly = sniffer.mergeCandidates(null, null, emptyList(), SystemClock.uptimeMillis())
-                if (sniffedOnly.isNotEmpty()) {
-                    claimedGeneration = ++videoGeneration
-                    playNativeCandidates(sniffedOnly, claimedGeneration)
-                    finish(true)
-                } else {
-                    videoGeneration++
-                    publishPlayback("failed")
-                    finish(false)
-                }
-            }
-        }.also { root.postDelayed(it, 4000L) }
-
         page.evaluateJavascript(BrowserVideoSniffer.DOM_DETECT_JS) { result ->
             if (host.isDestroyed() || !host.isActive() || host.isHomepageVisible() || page !== host.webView ||
-                page.url != address || customView != null || videoGeneration != generation
-            ) {
-                finish(false)
-                return@evaluateJavascript
-            }
-            clearVideoDeadline()
+                page.url != address || videoGeneration != generation
+            ) return@evaluateJavascript
             val payload = parseDomPayload(result)
-
             val domActiveUrl = payload?.optString("activeUrl")?.takeIf { it.isNotBlank() }
             val domFallbackUrl = payload?.optString("fallbackUrl")?.takeIf { it.isNotBlank() }
-            if(payload?.optBoolean("hasBlob")==true&&domActiveUrl==null&&payload.optBoolean("playingLarge")){
-                tryWeb()
-                return@evaluateJavascript
-            }
             val jsUrls = payload?.optJSONArray("jsUrls")?.let { arr ->
                 (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
             } ?: emptyList()
-
-            val playable = sniffer.mergeCandidates(
-                domActiveUrl = domActiveUrl,
-                domFallbackUrl = domFallbackUrl,
-                jsUrls = jsUrls,
-                nowMs = SystemClock.uptimeMillis()
-            )
+            val playable = sniffer.mergeCandidates(domActiveUrl, domFallbackUrl, jsUrls, SystemClock.uptimeMillis())
             if (playable.isEmpty()) {
-                tryWeb()
+                if (auto) {
+                    fallbackWebVideo { if (!it) publishPlayback("idle") }
+                } else {
+                    publishPlayback(if (webVideoControllable) "playing" else "idle")
+                    NativeUi.notice(activity, "原生播放暂无可用视频源，已保留网页播放")
+                }
                 return@evaluateJavascript
             }
-            playNativeCandidates(playable, generation)
-            finish(true)
+            if (webExpanded) page.evaluateJavascript(RESTORE_VIDEO_JS, null)
+            webExpanded = false
+            webVideoActive = false
+            playNativeCandidates(playable, generation, seekToMs = seekToMs)
         }
+    }
+
+    fun switchToWebPlayback() {
+        if (pagePlayer == null) {
+            playDetectedVideo {}
+            return
+        }
+        switchToWebPlayer()
     }
 
     fun playSelectedWebVideo() {
@@ -375,7 +384,7 @@ internal class BrowserVideoController(
                         CrashReporter.signal(activity, CrashReporter.Signal.BROWSER_PLAYBACK_ERROR, lastCode,
                             "stage=$failureStage candidates=${urls.size} fallback=web_failed")
                         publishPlayback("failed")
-                        NativeUi.notice(activity, "这个网页视频无法直接播放")
+                        NativeUi.notice(activity, "原生播放失败，已保留网页播放")
                     }
                 }
                 return
@@ -814,6 +823,7 @@ internal class BrowserVideoController(
     private fun showExpandedVideo() {
         webExpanded = true
         webVideoActive = true
+        webVideoControllable = true
         host.toolbar.visibility = View.GONE
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         showVideoBar()
@@ -841,6 +851,22 @@ internal class BrowserVideoController(
         playNativeCandidates(listOf(url), ++videoGeneration)
     }
 
+    fun playExternalStreams(urls: List<String>, headers: Map<String, String>, userAgent: String? = null, referer: String? = null, seekToMs: Long = 0L, onExit: ((Boolean) -> Unit)? = null) {
+        val clean = urls.filter { it.startsWith("http") }.distinct().take(6)
+        if (clean.isEmpty()) { onExit?.invoke(false); return }
+        onExternalExit = null
+        exitVideo()
+        sniffer.clear()
+        externalRendered = false
+        externalUserAgent = userAgent
+        externalReferer = referer
+        onExternalExit = onExit
+        clean.forEach { sniffer.record(it, headers, sniffer.generation, SystemClock.uptimeMillis()) }
+        host.page?.let { runCatching { it.onPause() } }
+        webPausedForNative = true
+        playNativeCandidates(clean, ++videoGeneration, seekToMs = seekToMs)
+    }
+
     fun exitVideo(keepSubtitles: Boolean = false) {
         val exitCallback = onExternalExit
         val didRender = externalRendered
@@ -864,11 +890,12 @@ internal class BrowserVideoController(
         if (webExpanded) page?.evaluateJavascript(RESTORE_VIDEO_JS, null)
         webExpanded = false
         webVideoActive = false
+        webVideoControllable = false
         hideVideoBar()
         sessionSources = emptyList()
         sourceIndex = 0
         nativeSurface?.player = null
-        pagePlayer?.release()
+        pagePlayer?.let { runCatching { it.pause() }; runCatching { it.stop() }; it.release() }
         pagePlayer = null
         nativeSurface = null
         stopBarPoll()
@@ -894,14 +921,11 @@ internal class BrowserVideoController(
     }
 
     fun exitVideoBar() {
-        if (customView != null || pagePlayer != null || playbackPhase == "searching") {
+        if (pagePlayer != null || playbackPhase == "searching") {
             exitVideo()
             return
         }
-        if (webVideoActive) {
-            host.webView.evaluateJavascript(jsVideo("v.pause();return true;"), null)
-            webVideoActive = false
-        }
+        if (exitWebFullscreen()) return
         exitVideo()
     }
 
@@ -911,24 +935,24 @@ internal class BrowserVideoController(
     }
 
     fun handleTouchDown(rawX: Float, rawY: Float) {
-        if (!isVideoActive) return
+        if (!isVideoControllable) return
         val bar = videoBarView
         if (bar != null && bar.visibility == View.VISIBLE) {
             if (containsControls(rawX,rawY)) showVideoBar() else hideVideoBar()
-        } else showVideoBar()
+        } else if (isVideoActive) showVideoBar()
     }
 
     fun handleKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY || event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                if (isVideoActive) toggleVideoPlay() else if (!host.isHomepageVisible()) host.selectPageVideo()
+                if (isVideoControllable) toggleVideoPlay() else if (!host.isHomepageVisible()) host.selectPageVideo()
             }
             return true
         }
-        if (speedRow != null && event.keyCode in intArrayOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)) {
+        if (speedRow != null && event.keyCode in intArrayOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)) {
             return speedRow!!.handleKey(event)
         }
-        if (isVideoActive && event.keyCode in DPAD_KEYS) {
+        if (isVideoControllable && event.keyCode in DPAD_KEYS) {
             if (videoBarView?.visibility != View.VISIBLE) {
                 if (event.action == KeyEvent.ACTION_DOWN) showVideoBar()
                 return true
@@ -937,7 +961,7 @@ internal class BrowserVideoController(
             if (speedRow == null) root.postDelayed(barHide, BAR_AUTO_HIDE_MS)
             return false
         }
-        if (event.keyCode == KeyEvent.KEYCODE_MENU && isVideoActive) {
+        if (event.keyCode == KeyEvent.KEYCODE_MENU && isVideoControllable) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 if (videoBarView?.visibility == View.VISIBLE) hideVideoBar() else showVideoBar()
             }
@@ -982,14 +1006,14 @@ internal class BrowserVideoController(
             }
             "browserSeek" -> {
                 val ms = value.toLongOrNull()?.takeIf { it >= 0 } ?: return false
-                if (pagePlayer?.isCurrentMediaItemSeekable != true && (!webVideoActive || webVideoDurationMs <= 0)) {
+                if (pagePlayer?.isCurrentMediaItemSeekable != true && (!(webVideoActive || webVideoControllable) || webVideoDurationMs <= 0)) {
                     return false
                 }
                 seekVideoTo(ms)
                 true
             }
             "browserRewind", "browserFastForward" -> {
-                if (pagePlayer?.isCurrentMediaItemSeekable != true && (!webVideoActive || webVideoDurationMs <= 0)) {
+                if (pagePlayer?.isCurrentMediaItemSeekable != true && (!(webVideoActive || webVideoControllable) || webVideoDurationMs <= 0)) {
                     return false
                 }
                 seekVideoBy(if (command == "browserRewind") -10_000L else 10_000L)
@@ -1013,7 +1037,7 @@ internal class BrowserVideoController(
             "browserSpeed" -> setVideoSpeed(value.toFloatOrNull() ?: return false)
             "browserLoop" -> {
                 loopVideo = !loopVideo
-                loopButton?.isActivated = loopVideo
+                loopButton?.isSelected = loopVideo
                 pagePlayer?.let {
                     it.repeatMode = if (loopVideo) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 }
@@ -1079,7 +1103,7 @@ internal class BrowserVideoController(
         val rewindButton = videoBarButton("快退") { seekVideoBy(-10_000) }.apply { contentDescription = "快退 10 秒" }
         val playButton = videoBarButton("播放") { toggleVideoPlay() }
         val forwardButton = videoBarButton("快进") { seekVideoBy(10_000) }.apply { contentDescription = "快进 10 秒" }
-        val exitButton = videoBarButton("退出全屏") { exitVideoBar() }
+        val exitButton = videoBarButton("退出全屏") { exitVideoBar() }.also { barExit = it }
         val widest = listOf(rewindButton, playButton, forwardButton, exitButton).maxOf {
             it.paint.measureText(it.text.toString()).toInt() + 1 + it.paddingLeft + it.paddingRight
         }
@@ -1197,17 +1221,18 @@ internal class BrowserVideoController(
     }
 
     fun showVideoBar() {
-        if (!isVideoActive) return
+        if (!isVideoControllable) return
         createVideoBar()
         val bar = videoBarView ?: return
         val opening = bar.visibility != View.VISIBLE
         bar.bringToFront()
         speedRow?.bringToFront()
         speedButton?.text = speedLabel(videoSpeed)
-        loopButton?.isActivated = loopVideo
+        loopButton?.isSelected = loopVideo
         bar.findViewWithTag<View>("native-settings")?.visibility = if (pagePlayer!=null) View.VISIBLE else View.GONE
+        barExit?.text = "退出全屏"
         bar.visibility = View.VISIBLE
-        if (opening) {
+        if (opening || bar.findFocus() == null) {
             val target = lastBarFocus?.takeIf { it.isAttachedToWindow && it.visibility == View.VISIBLE && it.isFocusable } ?: barPlay
             target?.post { target.requestFocusFromTouch() }
         }
@@ -1225,7 +1250,7 @@ internal class BrowserVideoController(
         seekEditing = false
         barSeek?.isActivated = false
         root.removeCallbacks(barHide)
-        if (!isVideoActive) stopBarPoll()
+        if (!isVideoControllable) stopBarPoll()
         videoBarView?.visibility = View.GONE
         layoutSubtitleView()
     }
@@ -1244,7 +1269,7 @@ internal class BrowserVideoController(
 
     private fun pollVideoBar() {
         if (!barPolling) return
-        if (!isVideoActive) {
+        if (!isVideoControllable) {
             barPolling = false
             return
         }
@@ -1270,17 +1295,25 @@ internal class BrowserVideoController(
             updateBarProgress(position, duration)
             return
         }
-        if (!webVideoActive || webPollPending) return
+        if (!(webVideoActive || webVideoControllable) || webPollPending) return
         val generation = videoGeneration
         webPollPending = true
         host.webView.evaluateJavascript(
             jsVideo("if(v.error&&!v.paused)v.pause();var d=v.duration;if(!isFinite(d))d=0;return (v.paused?'1':'0')+'|'+v.currentTime+'|'+d+'|'+v.readyState+'|'+(v.error?v.error.code:0)+'|'+(v.ended?'1':'0');")
         ) { result ->
             if (generation == videoGeneration) webPollPending = false
-            if (host.isDestroyed() || !host.isActive() || generation != videoGeneration || !webVideoActive) {
+            if (host.isDestroyed() || !host.isActive() || generation != videoGeneration || !(webVideoActive || webVideoControllable)) {
                 return@evaluateJavascript
             }
-            val text = runCatching { JSONTokener(result).nextValue() as? String }.getOrNull() ?: return@evaluateJavascript
+            val text = runCatching { JSONTokener(result).nextValue() as? String }.getOrNull()
+            if (text == null) {
+                if (!webVideoActive && customView == null && webVideoControllable) {
+                    webVideoControllable = false
+                    hideVideoBar()
+                    publishPlayback("idle")
+                }
+                return@evaluateJavascript
+            }
             val parts = text.split('|')
             if (parts.size != 6) return@evaluateJavascript
             val paused = parts[0] == "1"
@@ -1382,7 +1415,7 @@ internal class BrowserVideoController(
             showVideoBar()
             return
         }
-        if (customView != null || webVideoActive) {
+        if (customView != null || webVideoActive || webVideoControllable) {
             host.webView.evaluateJavascript(jsVideo("if(v.paused){v.play();}else{v.pause();}return true;"), null)
             showVideoBar()
             return
@@ -1420,7 +1453,7 @@ internal class BrowserVideoController(
 
     private fun setVideoSpeed(rate: Float): Boolean {
         if (rate !in videoSpeeds || host.isHomepageVisible()) return false
-        if (!isVideoActive) return false
+        if (!isVideoControllable) return false
         videoSpeed = rate
         pagePlayer?.setPlaybackSpeed(rate)
         if (pagePlayer == null) {

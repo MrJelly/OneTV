@@ -100,7 +100,7 @@
     },
     activate: function (id, label) {
       var e = refs[id]; if (!connected(e) || text(e) !== label || !visible(e)) return false;
-      refs = []; delete window.__oneSelectedVideo; window.__onePageTools.blurEditable(); e.click(); return true;
+      refs = []; delete window.__oneSelectedVideo; window.__onePageTools.blurEditable(); e.click(); window.__onePageTools.blurEditable(); return true;
     }
   };
 })();

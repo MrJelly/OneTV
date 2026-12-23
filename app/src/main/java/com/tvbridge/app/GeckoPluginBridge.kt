@@ -123,7 +123,7 @@ object GeckoPluginBridge {
         return version
     }
 
-    fun launch(context: Context, url: String, desktop: Boolean, autoTakeover: Boolean = true): Boolean {
+    fun launch(context: Context, url: String, desktop: Boolean, autoTakeover: Boolean = true, resumePositionMs: Long = 0L): Boolean {
         val uri = android.net.Uri.parse(url.trim())
         if ((uri.scheme != "http" && uri.scheme != "https") || uri.host.isNullOrEmpty()) return false
         if (!isInstalled(context)) return false
@@ -134,6 +134,7 @@ object GeckoPluginBridge {
             putExtra(GeckoLaunch.EXTRA_SEARCH_ENGINE, BrowserStores(app).settings.engine())
             putExtra(EXTRA_DESKTOP, desktop)
             putExtra(EXTRA_AUTO_TAKEOVER, autoTakeover)
+            if (resumePositionMs > 0L) putExtra("extra_resume_position_ms", resumePositionMs)
             putExtra(EXTRA_HOST_PACKAGE, context.packageName)
             val receiver = object : ResultReceiver(Handler(Looper.getMainLooper())) {
                 override fun onReceiveResult(resultCode: Int, data: Bundle?) {
@@ -188,15 +189,20 @@ object GeckoPluginBridge {
                                 result.putBoolean("autoFullscreen", stores.settings.autoFullscreen())
                                 result.putBoolean("directFocus", stores.settings.directFocus())
                                 result.putBoolean("siteFilter", stores.settings.siteFilter(url))
+                                result.putBoolean("playbackNative", stores.settings.playbackNative())
                                 result.putStringArrayList("blockedHosts", ArrayList(BrowserAdFilter.blockedHosts))
                             }
                             "setDirectFocus" -> stores.settings.setDirectFocus(payload.getBoolean("enabled"))
                             "setSiteFilter" -> stores.settings.setSiteFilter(url, payload.getBoolean("enabled"))
                             "setEngine" -> stores.settings.setEngine(url)
                             "setAutoFullscreen" -> stores.settings.setAutoFullscreen(payload.getBoolean("enabled"))
+                            "setPlaybackNative" -> stores.settings.setPlaybackNative(payload.getBoolean("enabled"))
                             "disableGecko" -> stores.settings.setUseGeckoPlugin(false)
                             "recoveryFailed" -> if (url == "crash" || url == "killed") {
                                 CrashReporter.signal(app, CrashReporter.Signal.GECKO_RECOVERY_FAILED, detail = "reason=$url stage=session")
+                            }
+                            "loadSignal" -> if (url in setOf("start_timeout", "paint_timeout", "load_error_retry", "load_error_final")) {
+                                CrashReporter.signal(app, CrashReporter.Signal.GECKO_LOAD_ERROR, detail = "branch=$url stage=plugin")
                             }
                             else -> return
                         }

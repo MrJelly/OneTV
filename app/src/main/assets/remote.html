@@ -705,6 +705,7 @@ select,#panel-live #channelGroup,#browserEngine,#browserSpeedChoice,#browserSour
   color:var(--text);
   font-size:var(--control-text);
   font-weight:500!important;
+  line-height:calc(var(--control-height) - 2px);
   text-align:left;
   white-space:nowrap;
   overflow:hidden;
@@ -739,6 +740,7 @@ select,#panel-live #channelGroup,#browserEngine,#browserSpeedChoice,#browserSour
   background:transparent;
   color:var(--text);
   font-size:14px;
+  line-height:36px;
   text-align:left;
 }
 .engine-menu button[aria-selected=true]{
@@ -749,10 +751,17 @@ select,#panel-live #channelGroup,#browserEngine,#browserSpeedChoice,#browserSour
 .engine-menu{max-height:min(320px,60dvh);overflow-y:auto}
 .engine-menu button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .speed-menu{top:auto;bottom:calc(100% + 6px);width:156px}
+#browserControls .remote-action-grid #browserSpeedTrigger{display:flex;align-items:center;justify-content:center;height:var(--control-height);min-height:var(--control-height);padding:0 22px 0 6px;line-height:1;text-align:center;background-position:calc(100% - 14.5px) center,calc(100% - 10px) center}
+#browserControls .remote-action-grid #browserSpeedMenu{left:50%;transform:translateX(-50%);width:104px;max-height:none;padding:4px;background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur)}
+#browserControls .remote-action-grid #browserSpeedMenu button{display:flex;align-items:center;justify-content:center;height:36px;min-height:36px;padding:0 8px;line-height:1;text-align:center;background:transparent;border:0;border-radius:9px;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+#browserControls .remote-action-grid #browserSpeedMenu button[aria-selected=true]{background:rgba(0,122,255,.14)}
+#browserPlayer .remote-action-grid>button.secondary,#browserPlayer .remote-action-grid #browserSpeedTrigger{border-color:rgba(255,255,255,.98);box-shadow:inset 0 1px 0 #FFFFFF,0 0 0 .5px rgba(60,60,67,.10),0 2px 8px rgba(15,23,42,.05)}
+@media(prefers-color-scheme:dark){#browserPlayer .remote-action-grid>button.secondary,#browserPlayer .remote-action-grid #browserSpeedTrigger{border-color:rgba(255,255,255,.30);box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 2px 10px rgba(0,0,0,.28)}}
 .source-menu,.group-menu{width:min(280px,calc(100vw - 32px))}
 .remote-action-grid .engine-picker{min-width:0}
 .remote-action-grid .engine-trigger{height:var(--control-height);min-height:var(--control-height);padding:0 24px 0 10px;text-align:center}
 .channel-filters .engine-picker{flex:1;min-width:0}
+.channel-filters .engine-trigger{min-height:var(--control-height)}
 #browserSources{margin-top:10px}
 #browserSources .picker-label{display:block;margin-bottom:6px;font-size:14px;color:var(--muted)}
 #browserControls .browser-search-row{
@@ -767,7 +776,7 @@ select,#panel-live #channelGroup,#browserEngine,#browserSpeedChoice,#browserSour
 }
 #browserControls .browser-query{display:flex;align-items:stretch;gap:0;background:var(--strong);border:1px solid var(--border);border-radius:14px;box-shadow:inset 0 1px 2px rgba(15,23,42,.05),0 2px 10px rgba(15,23,42,.05)}
 #browserControls .browser-query .engine-picker{flex:0 0 auto;width:60px;border-right:1px solid var(--border)}
-#browserControls .browser-query .engine-trigger{padding:0 16px 0 8px;background-color:transparent;border:0;box-shadow:none;border-radius:0}
+#browserControls .browser-query .engine-trigger{padding:0 16px 0 8px;background-color:transparent;border:0;box-shadow:none;border-radius:0;line-height:var(--control-height)}
 #browserControls .browser-query input{background:transparent!important;border:0!important;box-shadow:none!important;border-radius:0;padding:0 36px 0 10px}
 #browserControls .browser-query input:focus{background:transparent!important;border-color:transparent!important;box-shadow:none!important}
 #browserControls .browser-query:focus-within{border-color:rgba(0,122,255,.55);box-shadow:0 0 0 3.5px rgba(0,122,255,.16)}
@@ -851,6 +860,7 @@ select,#panel-live #channelGroup,#browserEngine,#browserSpeedChoice,#browserSour
   #sourceList .split button:disabled{background:rgba(10,132,255,.20);color:#5AC8FA;border-color:rgba(10,132,255,.30)}
   #sourceList .split .text-button{background:rgba(255,69,58,.18);color:#FF453A}
 }
+#browserPlayer .remote-action-grid>button{white-space:nowrap;word-break:keep-all;padding-inline:0}
 </style></head><body data-page="remote">
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg"><defs>
 <symbol id="tabRemoteGlyph" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="12" cy="9" r="3"/><path d="M8 16h2m4 0h2"/></symbol>

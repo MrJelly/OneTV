@@ -23,6 +23,7 @@ internal object CrashReporter {
         WEBVIEW_HTTP_ERROR("browser.webview_http_error"),
         WEBVIEW_RENDERER_EXIT("browser.webview_renderer_exit"),
         GECKO_RECOVERY_FAILED("browser.gecko_recovery_failed"),
+        GECKO_LOAD_ERROR("browser.gecko_load_error"),
         BROWSER_PLAYBACK_ERROR("browser.playback_error"),
         LIVE_PLAYBACK_ERROR("live.playback_error"),
         WEATHER_FETCH_ERROR("weather.fetch_error"),

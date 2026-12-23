@@ -116,6 +116,11 @@ class BrowserActivity : Activity() {
             done(false)
             return
         }
+        if (stores.settings.playbackNative() && videoController.mode == BrowserVideoController.Mode.NONE) {
+            videoController.switchToNativePlayback()
+            done(true)
+            return
+        }
         videoController.playDetectedVideo(done)
     }
 
@@ -199,9 +204,26 @@ class BrowserActivity : Activity() {
         pageTools = BrowserPageTools(this, object : BrowserPageTools.Host {
             override val page: WebView get() = web
             override fun valid() = !destroyed && webInstance != null && active === this@BrowserActivity && ::homepage.isInitialized && homepage.visibility != View.VISIBLE
-            override fun playSelectedVideo() = videoController.playSelectedWebVideo()
-            override fun beforePageAction() { clearAddressFocus(); videoController.exitVideo(); sniffer.clear(); updateVideoAvailability(0) }
-            override fun pageActionFinished() { showTools(false); schedulePageScale(); autoFullscreenEpoch = -1; scheduleAutoFullscreen() }
+            override fun playSelectedVideo() {
+            if (stores.settings.playbackNative()) videoController.switchToNativePlayback(auto = true)
+            else videoController.playSelectedWebVideo()
+        }
+            override fun switchPlaybackMode(native: Boolean) {
+                if (native && !videoController.isNativePlaying && videoController.isVideoControllable) videoController.switchToNativePlayback()
+                else if (!native && videoController.isNativePlaying) videoController.switchToWebPlayback()
+            }
+            override fun beforePageAction() {
+                clearAddressFocus()
+                if (videoController.mode == BrowserVideoController.Mode.PAGE) videoController.exitVideo()
+                sniffer.clear()
+                updateVideoAvailability(0)
+            }
+            override fun pageActionFinished() {
+                if (!videoController.isVideoActive) showTools(false)
+                schedulePageScale()
+                autoFullscreenEpoch = -1
+                scheduleAutoFullscreen()
+            }
             override fun fitPage() = fitPageWidth()
             override fun originalScale() = originalPageScale()
             override fun desktopMode() = desktop
@@ -300,18 +322,27 @@ class BrowserActivity : Activity() {
         active = this
         root.post {
             if (!destroyed) {
-                videoController.playExternalStream(
-                    url = streamUrl,
+                val streamUrls = runCatching { org.json.JSONArray(intent.getStringExtra("extra_stream_urls").orEmpty()).let { arr -> (0 until arr.length()).map { arr.optString(it) } } }.getOrDefault(listOf(streamUrl))
+                videoController.playExternalStreams(
+                    urls = streamUrls.ifEmpty { listOf(streamUrl) },
+                    seekToMs = intent.getLongExtra("extra_position_ms", 0L),
                     headers = headers,
                     userAgent = ua.ifEmpty { null },
                     referer = referer.ifEmpty { null },
                     onExit = { didRender ->
                         if (!destroyed) {
                             if (!didRender && returnUrl.isNotEmpty()) {
-                                NativeUi.notice(this, "原生播放器无法解码该流，已切回网页播放")
-                                GeckoPluginBridge.launch(this, returnUrl, returnDesktop, autoTakeover = false)
+                                NativeUi.notice(this, "原生播放失败，已切回网页播放")
+                                val resumeMs = intent.getLongExtra("extra_return_position_ms", 0L)
+                                if (GeckoPluginBridge.launch(this, returnUrl, returnDesktop, autoTakeover = false, resumePositionMs = resumeMs)) {
+                                    finish()
+                                } else {
+                                    homepage.visibility = View.GONE
+                                    navigate(returnUrl)
+                                }
+                            } else {
+                                finish()
                             }
-                            finish()
                         }
                     }
                 )
@@ -323,11 +354,10 @@ class BrowserActivity : Activity() {
     private fun updateVideoAvailability(sniffedCount: Int) {
         lastSniffedCount = sniffedCount
         val onPage = ::homepage.isInitialized && homepage.visibility != View.VISIBLE
-        val hasVideo = onPage && sniffedCount > 0
         if (::playButton.isInitialized) {
             playButton.isEnabled = onPage
             playButton.alpha = if (onPage) 1f else 0.5f
-            playButton.contentDescription = if (hasVideo) "接管播放（已发现 $sniffedCount 路视频）" else "接管网页视频"
+            playButton.contentDescription = "全屏播放"
             playButton.invalidate()
         }
     }
@@ -361,6 +391,15 @@ class BrowserActivity : Activity() {
             setTextColor(Color.WHITE)
             setHintTextColor(0xffe0e5ea.toInt())
             setSelectAllOnFocus(true)
+            isFocusableInTouchMode = false
+            setOnClickListener {
+                if (!hasFocus()) {
+                    requestFocusFromTouch()
+                    selectAll()
+                    (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                        .showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
             setBackgroundColor(Color.TRANSPARENT)
             setPadding(toolbarPx(16), 0, toolbarPx(16), 0)
             setOnEditorActionListener { _, action, event ->
@@ -392,7 +431,7 @@ class BrowserActivity : Activity() {
             addressGroup.isActivated = focused || address.hasFocus()
         }
         addButton(toolbar, "主页") { showHomepage() }
-        playButton = addButton(toolbar, "接管播放") {
+        playButton = addButton(toolbar, "全屏播放") {
             if (homepage.visibility != View.VISIBLE) {
                 playDetectedVideo { ok ->
                     if (!ok) NativeUi.notice(this, "当前网页未检测到可播放视频")
@@ -469,6 +508,7 @@ class BrowserActivity : Activity() {
             }
         }.getOrNull() ?: return false
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
+        web.setBackgroundColor(0xff22262d.toInt())
         root.addView(web, 0, FrameLayout.LayoutParams(-1, -1))
         web.settings.apply {
             javaScriptEnabled = true
@@ -617,6 +657,7 @@ class BrowserActivity : Activity() {
                 if (view === webInstance && homepage.visibility != View.VISIBLE) {
                     currentPageUrl = url
                     updateBookmarkButton()
+                    updateVideoAvailability(lastSniffedCount)
                 }
                 if (view === webInstance && homepage.visibility != View.VISIBLE && url != "about:blank" && !editingAddress) {
                     address.setText(url)
@@ -966,7 +1007,10 @@ class BrowserActivity : Activity() {
     }
     fun onBrowserSettingsChanged() {
         directFocusMode = stores.settings.directFocus()
-        if (directFocusMode && ::cursor.isInitialized) cursor.visibility = View.GONE
+        if (::cursor.isInitialized) {
+            cursor.visibility = if (directFocusMode || GlobalPointer.enabled || videoController.isVideoActive) View.GONE else View.VISIBLE
+            if (cursor.visibility == View.VISIBLE) cursor.bringToFront()
+        }
         webInstance?.let{applySiteCompatibility(it,it.url)}
         if (::address.isInitialized) address.hint = "网址或关键词 · ${BrowserNavigation.engines[stores.settings.engine()]}"
         val enabled = stores.settings.autoFullscreen()
@@ -981,11 +1025,11 @@ class BrowserActivity : Activity() {
 
     private fun scheduleAutoFullscreen(attempt: Int = 0) {
         if (attempt>=6 || !stores.settings.autoFullscreen() || autoFullscreenEpoch == pageEpoch || webInstance == null ||
-            active !== this || homepage.visibility == View.VISIBLE || videoController.isBusyOrActive) return
+            active !== this || homepage.visibility == View.VISIBLE || videoController.isVideoControllable) return
         cancelAutoFullscreen()
         val epoch = pageEpoch
         autoFullscreenTask = Runnable {
-            if (epoch != pageEpoch || active !== this || webInstance == null || !stores.settings.autoFullscreen() || videoController.isBusyOrActive) return@Runnable
+            if (epoch != pageEpoch || active !== this || webInstance == null || !stores.settings.autoFullscreen() || videoController.isVideoControllable) return@Runnable
             pageTools.autoVideoProbe { found ->
                 if (epoch != pageEpoch) return@autoVideoProbe
                 if (found) autoFullscreenEpoch = epoch else scheduleAutoFullscreen(attempt + 1)
@@ -1041,7 +1085,7 @@ class BrowserActivity : Activity() {
                 "返回" -> "exit"
                 "打开" -> "search"
                 "主页" -> "home"
-                "接管播放" -> "play"
+                "接管播放", "网页播放", "全屏播放" -> "play"
                 "收藏网页" -> "star"
                 "后退" -> "history-back"
                 "前进" -> "history-forward"
@@ -1107,17 +1151,21 @@ class BrowserActivity : Activity() {
         toolbar.visibility = if (!videoController.isVideoActive && !toolsCollapsed) View.VISIBLE else View.GONE
         updateVideoAvailability(if (homeVisible) 0 else lastSniffedCount)
         updateInsets()
-        cursor.visibility = if (GlobalPointer.enabled) View.GONE else View.VISIBLE
+        cursor.visibility = if (GlobalPointer.enabled || directFocusMode) View.GONE else View.VISIBLE
         cursor.bringToFront()
         if (show) {
             if (!editingAddress) {
                 address.setText(webInstance?.url.orEmpty())
                 if (address.hasFocus()) clearAddressFocus()
-                toolbar.getChildAt(0)?.requestFocus()
+                if (directFocusMode && !GlobalPointer.enabled) toolbar.getChildAt(0)?.requestFocus()
+                else {
+                    toolbar.clearFocus()
+                    if (homeVisible) homepage.requestFocus() else webInstance?.requestFocus() ?: root.requestFocus()
+                }
             }
         } else {
             if (address.hasFocus()) clearAddressFocus()
-            if (!homeVisible) webInstance?.requestFocus()
+            if (homeVisible) homepage.requestFocus() else webInstance?.requestFocus()
         }
     }
 
@@ -1168,7 +1216,17 @@ class BrowserActivity : Activity() {
         if (BrowserDropdown.handleKey(event)) return true
         if (videoController.handleKeyEvent(event)) return true
         if(event.keyCode in DPAD_KEYS&&address.hasFocus())return super.dispatchKeyEvent(event)
-        if (videoController.isVideoActive && event.keyCode in DPAD_KEYS) {
+        if (videoController.isVideoControllable && event.keyCode in DPAD_KEYS) {
+            return super.dispatchKeyEvent(event)
+        }
+        if (directFocusMode && !GlobalPointer.enabled && toolbar.visibility == View.VISIBLE && event.keyCode in DPAD_KEYS) {
+            if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    setToolsCollapsed(true)
+                    showTools(false)
+                }
+                return true
+            }
             return super.dispatchKeyEvent(event)
         }
         if (event.keyCode == KeyEvent.KEYCODE_MENU) {
@@ -1269,7 +1327,7 @@ class BrowserActivity : Activity() {
         if (NativeUi.isDialogShowing() && command in setOf("browserTouchMove", "browserTouchScroll", "touchMove", "touchScroll")) return true
         if (command in setOf("browserInspect", "browserChooseVideo", "browserChooseItem", "browserPageTools", "browserPlaylist", "browserSpeed", "browserLoop", "browserSelectSource")) clearAddressFocus()
         if (command.startsWith("browserTouch") && GlobalPointer.enabled) GlobalPointer.hide()
-        if (command == "browserFullscreen" && !videoController.isVideoActive) { playDetectedVideo {}; return true }
+        if (command == "browserFullscreen" && !videoController.isVideoControllable) { playDetectedVideo {}; return true }
         videoController.handleRemoteCommand(command, value)?.let { return it }
         when (command) {
             "browserInspect" -> { pageTools.inspect(); return true }
@@ -1304,10 +1362,7 @@ class BrowserActivity : Activity() {
                 return true
             }
             "browserBack" -> {
-                if (videoController.isBusyOrActive) {
-                    videoController.exitVideoBar()
-                    return true
-                }
+                if (videoController.handleBackPressed()) return true
                 return navigateHistory(-1)
             }
             "browserForward" -> {

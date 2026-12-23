@@ -17,6 +17,7 @@ internal class BrowserPageTools(private val activity: Activity, private val host
         val page: WebView
         fun valid(): Boolean
         fun playSelectedVideo()
+        fun switchPlaybackMode(native: Boolean)
         fun beforePageAction()
         fun pageActionFinished()
         fun fitPage()
@@ -85,6 +86,13 @@ internal class BrowserPageTools(private val activity: Activity, private val host
                 else -> "关"
             }
             rows += BrowserDropdown.Row("Gecko 插件", value = "$status ›") { geckoMenu(anchor) }
+        }
+        rows += BrowserDropdown.Row("播放方式", value = (if (stores.settings.playbackNative()) "原生播放" else "网页播放") + " ›") {
+            val native = stores.settings.playbackNative()
+            BrowserDropdown.show(activity, anchor, 200, listOf(
+                BrowserDropdown.Row("网页播放", checked = !native) { stores.settings.setPlaybackNative(false); host.switchPlaybackMode(false) },
+                BrowserDropdown.Row("原生播放", checked = native) { stores.settings.setPlaybackNative(true); host.switchPlaybackMode(true) }
+            ))
         }
         rows += BrowserDropdown.Row("桌面网页", value = if (host.desktopMode()) "开" else "关") { host.setDesktopMode(!host.desktopMode()) }
         rows += BrowserDropdown.Row("自动全屏", value = if (stores.settings.autoFullscreen()) "开" else "关") { stores.settings.setAutoFullscreen(!stores.settings.autoFullscreen()); host.settingsChanged() }
@@ -222,7 +230,7 @@ internal class BrowserPageTools(private val activity: Activity, private val host
                 if (start + 40 < items.length()) rows += BrowserDropdown.Row("下一页") { showGroup(index, start + 40) }
                 rows += BrowserDropdown.Row("重新识别") { playlist(anchor) }
                 if (!anchor.isAttachedToWindow) return
-                BrowserDropdown.show(activity, anchor, 232, rows, outsideTouchable = false, showAbove = true)
+                BrowserDropdown.show(activity, anchor, 232, rows, showAbove = true)
             }
             showGroup(0)
         }
