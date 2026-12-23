@@ -282,6 +282,7 @@ class GeckoBrowserActivity : Activity() {
     }
     private fun hideLoading() {
         loadingView?.visibility = View.GONE
+        startupCover?.visibility = View.GONE
     }
     private var fullscreenRequest = 0
     private var fullscreenPending = false
@@ -301,8 +302,8 @@ class GeckoBrowserActivity : Activity() {
     private var searchEngine = "bing"
     private var directFocusMode = false
     private var siteFilter = false
-    private var playbackGlobal = com.tvbridge.browserui.PlaybackMode.GLOBAL_WEB
-    private var playbackSite = com.tvbridge.browserui.PlaybackMode.SITE_FOLLOW
+    private var playbackNative = false
+    private var startupCover: View? = null
     private var resumePositionMs = 0L
     private var blockedHosts = emptyList<String>()
     private var remoteDiscovery = JSONObject()
@@ -366,7 +367,7 @@ class GeckoBrowserActivity : Activity() {
     }
 
     private fun resetPageMediaState() {
-        if (webFullScreen || fullscreenPending) setWebFullScreen(false, markAutoConsumed = false, keepControllable = false)
+        if (webFullScreen || fullscreenPending) setWebFullScreen(false, markAutoConsumed = false)
         webVideoControllable = false
         hideVideoBar()
         pageEpoch = pageSequence.incrementAndGet()
@@ -389,8 +390,10 @@ class GeckoBrowserActivity : Activity() {
         updateLaunchOptions(intent)
         desktopMode = savedInstanceState?.getBoolean(EXTRA_DESKTOP, desktopMode) ?: desktopMode
         root = FrameLayout(this).apply { setBackgroundColor(0xff22262d.toInt()) }
-        geckoView = GeckoView(this).apply { setBackgroundColor(0xff22262d.toInt()) }
+        geckoView = GeckoView(this).apply { setBackgroundColor(0xff22262d.toInt()); coverUntilFirstPaint(0xff22262d.toInt()) }
         root.addView(geckoView, FrameLayout.LayoutParams(-1, -1))
+        startupCover = View(this).apply { setBackgroundColor(0xff22262d.toInt()) }
+        root.addView(startupCover, FrameLayout.LayoutParams(-1, -1))
         loadingView = android.widget.TextView(this).apply {
             text = "正在启动浏览器…"
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 30f * uiScale())
@@ -555,12 +558,8 @@ class GeckoBrowserActivity : Activity() {
         bar.addView(addressGroup, LinearLayout.LayoutParams(0, toolbarPx(40), 1f))
 
         bar.addView(iconBtn("home", "主页") { showSavedPages(toolbar.getChildAt(2), false) }, slot())
-        takeoverBtn = iconBtn("play", "接管播放") {
-            setToolbarVisible(false)
+        takeoverBtn = iconBtn("play", "全屏播放") {
             activateDetectedVideo()
-        }.apply {
-            isEnabled = false
-            alpha = 0.5f
         }
         bar.addView(takeoverBtn, slot())
         bookmarkButton = iconBtn("star", "收藏网页") { toggleBookmark() }.apply {
@@ -599,7 +598,7 @@ class GeckoBrowserActivity : Activity() {
         }
     }
 
-    private fun hostRequest(operation: String, url: String = currentUrl, enabled: Boolean = false, value: String = "", done: (Bundle) -> Unit = {}) {
+    private fun hostRequest(operation: String, url: String = currentUrl, enabled: Boolean = false, done: (Bundle) -> Unit = {}) {
         val bridge = pointer ?: return
         val callback = object : ResultReceiver(Handler(Looper.getMainLooper())) {
             override fun onReceiveResult(code: Int, data: Bundle?) {
@@ -611,7 +610,6 @@ class GeckoBrowserActivity : Activity() {
             putString("url", url)
             putString("title", pageTitle)
             putBoolean("enabled", enabled)
-            putString("value", value)
             putParcelable("reply", parcelReceiver(callback))
         })
     }
@@ -881,31 +879,20 @@ class GeckoBrowserActivity : Activity() {
                     }
                 }
             }
-            row.row("播放方式", com.tvbridge.browserui.PlaybackMode.effectiveLabel(playbackGlobal, playbackSite) + " ›") {
-                showListPopup(anchor, 240, toggleOnAnchor = true) { choice ->
-                    choice.row("本次网页播放", checked = true) { activateDetectedVideo() }
-                    choice.row("本次原生播放", checked = false) { switchToNativePlayback() }
-                    choice.row("全局原生优先", checked = playbackGlobal == com.tvbridge.browserui.PlaybackMode.GLOBAL_NATIVE) {
-                        playbackGlobal = com.tvbridge.browserui.PlaybackMode.GLOBAL_NATIVE
-                        hostRequest("setPlaybackGlobal", value = playbackGlobal)
+            row.row("播放方式", (if (playbackNative) "原生播放" else "网页播放") + " ›") {
+                showListPopup(anchor, 200, toggleOnAnchor = true) { choice ->
+                    choice.row("网页播放", checked = !playbackNative) {
+                        val wasNative = playbackNative
+                        playbackNative = false
+                        hostRequest("setPlaybackNative", enabled = false)
+                        if (wasNative && !isVideoFullscreen && (domState.hasVideo || lastSniffed != null)) activateDetectedVideo()
                     }
-                    choice.row("全局网页播放", checked = playbackGlobal == com.tvbridge.browserui.PlaybackMode.GLOBAL_WEB) {
-                        playbackGlobal = com.tvbridge.browserui.PlaybackMode.GLOBAL_WEB
-                        hostRequest("setPlaybackGlobal", value = playbackGlobal)
+                    choice.row("原生播放", checked = playbackNative) {
+                        val wasNative = playbackNative
+                        playbackNative = true
+                        hostRequest("setPlaybackNative", enabled = true)
+                        if (!wasNative && !shouldUseWebFullscreen() && (domState.hasVideo || lastSniffed != null)) switchToNativePlayback()
                     }
-                    choice.row("本站跟随全局", checked = playbackSite == com.tvbridge.browserui.PlaybackMode.SITE_FOLLOW) {
-                        playbackSite = com.tvbridge.browserui.PlaybackMode.SITE_FOLLOW
-                        hostRequest("setPlaybackSite", value = playbackSite)
-                    }
-                    choice.row("本站原生", checked = playbackSite == com.tvbridge.browserui.PlaybackMode.SITE_NATIVE) {
-                        playbackSite = com.tvbridge.browserui.PlaybackMode.SITE_NATIVE
-                        hostRequest("setPlaybackSite", value = playbackSite)
-                    }
-                    choice.row("本站网页", checked = playbackSite == com.tvbridge.browserui.PlaybackMode.SITE_WEB) {
-                        playbackSite = com.tvbridge.browserui.PlaybackMode.SITE_WEB
-                        hostRequest("setPlaybackSite", value = playbackSite)
-                    }
-                    choice.row(com.tvbridge.browserui.PlaybackMode.NOTE, footer = true) {}
                 }
             }
             row.row("桌面网页", if (desktopMode) "开" else "关") {
@@ -1152,7 +1139,7 @@ class GeckoBrowserActivity : Activity() {
         if (isFinishing || navigating || fullscreenPending || isVideoFullscreen || !autoTakeoverEnabled || autoFullscreenEpoch == pageEpoch) return@Runnable
         if (lastSniffed == null && !domState.hasVideo) return@Runnable
         autoFullscreenEpoch = pageEpoch
-        if (com.tvbridge.browserui.PlaybackMode.resolveNative(playbackGlobal, playbackSite) && !shouldUseWebFullscreen()) {
+        if (playbackNative && !shouldUseWebFullscreen()) {
             switchToNativePlayback()
         } else {
             setWebFullScreen(true)
@@ -1160,22 +1147,44 @@ class GeckoBrowserActivity : Activity() {
     }
 
     private fun refreshTakeoverButton() {
-        val canAct = domState.hasVideo || (lastSniffed != null && (shouldUseWebFullscreen() || hostComponent != null))
-        takeoverBtn.setControlEnabled(canAct)
+        takeoverBtn.setControlEnabled(currentUrl.isNotBlank())
     }
 
     private fun activateDetectedVideo() {
-        if (isVideoControllable) {
+        if (isVideoFullscreen) {
             sendWebCmd("togglePlay")
             showVideoBar()
+            return
+        }
+        if (playbackNative && !shouldUseWebFullscreen()) {
+            if (domState.hasVideo || lastSniffed != null) {
+                switchToNativePlayback()
+            } else {
+                val epoch = pageEpoch
+                sendWebCmd("detect")
+                root.postDelayed({
+                    if (epoch == pageEpoch && !isFinishing && !isVideoFullscreen) {
+                        if (domState.hasVideo || lastSniffed != null) switchToNativePlayback()
+                        else notice("当前网页暂无可播放视频")
+                    }
+                }, 700L)
+            }
             return
         }
         if (domState.hasVideo || lastSniffed != null) {
             autoFullscreenEpoch = pageEpoch
             setWebFullScreen(true)
         } else {
+            val epoch = pageEpoch
             sendWebCmd("detect")
-            notice("当前网页暂无可播放视频")
+            root.postDelayed({
+                if (epoch == pageEpoch && !isFinishing && !isVideoFullscreen) {
+                    if (domState.hasVideo || lastSniffed != null) {
+                        autoFullscreenEpoch = pageEpoch
+                        setWebFullScreen(true)
+                    } else notice("当前网页暂无可播放视频")
+                }
+            }, 700L)
         }
     }
 
@@ -1193,7 +1202,7 @@ class GeckoBrowserActivity : Activity() {
         handoffToNativePlayer(all)
     }
 
-    private fun setWebFullScreen(enable: Boolean, markAutoConsumed: Boolean = true, keepControllable: Boolean = true) {
+    private fun setWebFullScreen(enable: Boolean, markAutoConsumed: Boolean = true) {
         root.removeCallbacks(enterWebFullscreen)
         root.removeCallbacks(pendingAutoTakeover)
         root.removeCallbacks(fullscreenTimeout)
@@ -1208,15 +1217,13 @@ class GeckoBrowserActivity : Activity() {
             if (markAutoConsumed) autoFullscreenEpoch = pageEpoch
             sendWebCmd("exitFullscreen")
             if (!fullScreen) {
-                webVideoControllable = keepControllable
+                webVideoControllable = false
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 cursor.visibility = if (directFocusMode) View.GONE else View.VISIBLE
                 if (!directFocusMode) cursor.bringToFront()
                 geckoView.requestFocus()
-                if (webVideoControllable) {
-                    sendWebCmd("startPoll")
-                    showVideoBar()
-                } else hideVideoBar()
+                hideVideoBar()
+                sendWebCmd("stopPoll")
             }
         }
     }
@@ -1234,6 +1241,7 @@ class GeckoBrowserActivity : Activity() {
             showVideoBar()
         } else {
             sendWebCmd("exitFullscreen")
+            setToolbarVisible(true)
             notice("网页未能进入全屏")
         }
         publishRemoteState()
@@ -1255,9 +1263,7 @@ class GeckoBrowserActivity : Activity() {
             if (resumePositionMs > 0L && dom.hasVideo) {
                 val target = resumePositionMs
                 resumePositionMs = 0L
-                webVideoControllable = true
                 sendWebPayload(JSONObject().put("cmd", "seekTo").put("positionMs", target))
-                showVideoBar()
             }
             if (isVideoControllable) refreshVideoBar()
             if (autoTakeoverEnabled && !isVideoFullscreen && autoFullscreenEpoch != pageEpoch &&
@@ -1562,15 +1568,14 @@ class GeckoBrowserActivity : Activity() {
     private fun exitNativeFullscreen() {
         fullScreen = false
         autoFullscreenEpoch = pageEpoch
-        webVideoControllable = true
+        webVideoControllable = false
         session?.exitFullScreen()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         cursor.visibility = if (directFocusMode) View.GONE else View.VISIBLE
         if (!directFocusMode) cursor.bringToFront()
-        if (webVideoControllable) {
-            sendWebCmd("startPoll")
-            showVideoBar()
-        } else hideVideoBar()
+        geckoView.requestFocus()
+        hideVideoBar()
+        sendWebCmd("stopPoll")
     }
 
     private fun stopWebVideo() {
@@ -1590,7 +1595,7 @@ class GeckoBrowserActivity : Activity() {
         bar.bringToFront()
         speedRow?.bringToFront()
         bar.visibility = View.VISIBLE
-        barExit?.text = if (isVideoFullscreen) "退出全屏" else "停止"
+        barExit?.text = "退出全屏"
         refreshVideoBar()
         if (opening || bar.findFocus() == null) {
             val target = lastBarFocus?.takeIf { it.isAttachedToWindow && it.visibility == View.VISIBLE && it.isFocusable } ?: barPlay
@@ -1790,6 +1795,7 @@ class GeckoBrowserActivity : Activity() {
         failedSession = null
         if (recoveredSession || currentUrl.isEmpty()) {
             hostRequest("recoveryFailed", reason)
+            hideLoading()
             setToolbarVisible(true)
             notice("网页进程已停止，请刷新网页", true)
             return
@@ -1953,14 +1959,12 @@ class GeckoBrowserActivity : Activity() {
                         sendWebCmd("startPoll")
                         showVideoBar()
                     } else if (!webFullScreen) {
-                        webVideoControllable = true
+                        webVideoControllable = false
                         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         cursor.visibility = if (directFocusMode) View.GONE else View.VISIBLE
                         if (!directFocusMode) cursor.bringToFront()
-                        if (webVideoControllable) {
-                            sendWebCmd("startPoll")
-                            showVideoBar()
-                        } else hideVideoBar()
+                        hideVideoBar()
+                        sendWebCmd("stopPoll")
                     }
                 }
             }
@@ -1968,6 +1972,7 @@ class GeckoBrowserActivity : Activity() {
         val opened = runCatching {
             next.open(runtime(this))
             if (geckoView.session != null) geckoView.releaseSession()
+            geckoView.coverUntilFirstPaint(0xff22262d.toInt())
             geckoView.setSession(next)
             next.setActive(activeActivity === this)
         }
@@ -1977,7 +1982,7 @@ class GeckoBrowserActivity : Activity() {
                 if (geckoView.session != null) geckoView.releaseSession()
                 geckoView.setSession(previous)
             }
-            runOnUiThread { loadingView?.visibility = View.GONE }
+            runOnUiThread { hideLoading() }
             notice("浏览引擎启动失败，请重试或切回系统浏览器", true)
             return
         }
@@ -1995,7 +2000,7 @@ class GeckoBrowserActivity : Activity() {
             armLoadWatchdog(nav)
         } else {
             runOnUiThread {
-                loadingView?.visibility = View.GONE
+                hideLoading()
                 setToolbarVisible(true)
             }
         }
@@ -2022,9 +2027,6 @@ class GeckoBrowserActivity : Activity() {
             }
             webFullScreen -> setWebFullScreen(false)
             fullScreen -> exitNativeFullscreen()
-            webVideoControllable -> {
-                if (videoBarView?.visibility == View.VISIBLE) hideVideoBar() else stopWebVideo()
-            }
             toolbar.visibility == View.VISIBLE -> setToolbarVisible(false)
             canGoBack -> session?.goBack()
             else -> releaseMemoryAndExit(150L)
@@ -2376,10 +2378,9 @@ class GeckoBrowserActivity : Activity() {
             addressInput.hint = "网址或关键词 · ${engines[searchEngine]}"
             if (updateAuto) autoTakeoverEnabled = it.getBoolean("autoFullscreen")
             directFocusMode = it.getBoolean("directFocus")
+            playbackNative = it.getBoolean("playbackNative")
             if (url == currentUrl) {
                 siteFilter = it.getBoolean("siteFilter")
-                playbackGlobal = com.tvbridge.browserui.PlaybackMode.global(it.getString("playbackGlobal"))
-                playbackSite = com.tvbridge.browserui.PlaybackMode.site(it.getString("playbackSite"))
                 blockedHosts = it.getStringArrayList("blockedHosts").orEmpty()
                 sendSiteFilter()
             }
@@ -2420,7 +2421,7 @@ class GeckoBrowserActivity : Activity() {
         super.onPause()
         root.removeCallbacks(remoteHeartbeat)
         pointer?.send(0, Bundle().apply { putString("operation", "detach") })
-        if (fullscreenPending) setWebFullScreen(false, markAutoConsumed = false, keepControllable = false)
+        if (fullscreenPending) setWebFullScreen(false, markAutoConsumed = false)
         cancelPendingUi()
         if (activeActivity === this) activeActivity = null
         session?.setActive(false)

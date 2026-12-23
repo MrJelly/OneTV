@@ -2,5 +2,6 @@
     <style name="GeckoTheme" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen">
         <item name="android:windowBackground">#22262D</item>
         <item name="android:colorBackground">#22262D</item>
+        <item name="android:windowDisablePreview">true</item>
     </style>
 </resources>
