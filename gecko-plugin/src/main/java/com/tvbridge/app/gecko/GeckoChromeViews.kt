@@ -35,7 +35,8 @@ internal class GeckoCursorView(context: Context) : View(context) {
 
     fun wake() {
         awake = true
-        bringToFront()
+        val p = parent as? android.view.ViewGroup
+        if (p != null && p.getChildAt(p.childCount - 1) !== this) bringToFront()
         invalidate()
         removeCallbacks(idle)
         postDelayed(idle, 3000L)

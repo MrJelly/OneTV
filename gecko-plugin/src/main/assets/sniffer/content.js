@@ -140,7 +140,7 @@ function startStatePoll() {
   fsPoll = setInterval(() => {
     if (!fsActive && !pollRequested && !isNativeFullscreen()) { stopStatePoll(); return; }
     reportDom(true);
-  }, 500);
+  }, pollRequested ? 500 : 1000);
 }
 
 function enterWebFullscreen() {

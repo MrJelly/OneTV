@@ -5,7 +5,12 @@
   function text(e) { return String(e.getAttribute('aria-label') || e.getAttribute('title') || e.textContent || '').replace(/\s+/g, ' ').trim(); }
   function ref(e) { var i = refs.indexOf(e); if (i >= 0) return i; if (refs.length >= MAX_REFS) return -1; refs.push(e); return refs.length - 1; }
   function connected(e) { return e && e.ownerDocument && e.ownerDocument.documentElement.contains(e); }
-  function visible(e) { var s = e.ownerDocument.defaultView.getComputedStyle(e); return s.display !== 'none' && s.visibility !== 'hidden'; }
+  function cls(e) { return typeof e.className === 'string' ? e.className : (e.getAttribute && e.getAttribute('class') || ''); }
+  function visible(e) {
+    var w = e && e.ownerDocument && e.ownerDocument.defaultView;
+    var s = w && w.getComputedStyle ? w.getComputedStyle(e) : null;
+    return !!s && s.display !== 'none' && s.visibility !== 'hidden';
+  }
   function documents() {
     var result = [];
     function visit(d, depth) {
@@ -22,7 +27,7 @@
     if (/^\d{1,3}$/.test(label) && Number(label) > 0) {
       var p = e.parentElement;
       for (var n = 0; p && n < 5; n++, p = p.parentElement) {
-        if (/episode|anthology|playlist|series|season|drama|选集|剧集/i.test(String(p.className) + ' ' + p.id)) return 'episode';
+        if (/episode|anthology|playlist|series|season|drama|选集|剧集/i.test(cls(p) + ' ' + p.id)) return 'episode';
       }
     }
     return '';
@@ -30,7 +35,7 @@
   function container(e) {
     var p = e.parentElement, fallback = p;
     for (var i = 0; p && i < 6; i++, p = p.parentElement) {
-      var c = String(p.className || '') + ' ' + p.id;
+      var c = cls(p) + ' ' + p.id;
       if (p.tagName === 'UL' || p.tagName === 'OL' || p.getAttribute('role') === 'list' ||
           (/list|episode|anthology|channel|playlist|series/i.test(c) && !/\bitem\b|[-_]item(?:\s|$)/i.test(c))) return p;
     }
@@ -39,7 +44,7 @@
   function current(e) {
     for (var n = 0; e && n < 3; n++, e = e.parentElement) {
       if (/^(true|page|step)$/.test(e.getAttribute('aria-current') || '') || e.getAttribute('aria-selected') === 'true' ||
-          /(?:^|[\s_-])(?:active|selected|current|playing)(?:$|[\s_-])/i.test(String(e.className))) return true;
+          /(?:^|[\s_-])(?:active|selected|current|playing)(?:$|[\s_-])/i.test(cls(e))) return true;
     }
     return false;
   }
@@ -100,7 +105,10 @@
     },
     activate: function (id, label) {
       var e = refs[id]; if (!connected(e) || text(e) !== label || !visible(e)) return false;
-      refs = []; delete window.__oneSelectedVideo; window.__onePageTools.blurEditable(); e.click(); window.__onePageTools.blurEditable(); return true;
+      refs = []; delete window.__oneSelectedVideo; window.__onePageTools.blurEditable();
+      if (typeof e.click === 'function') e.click();
+      else { var ev = e.ownerDocument.createEvent('MouseEvents'); ev.initEvent('click', true, true); e.dispatchEvent(ev); }
+      window.__onePageTools.blurEditable(); return true;
     }
   };
 })();

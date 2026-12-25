@@ -75,7 +75,7 @@ const filteredSites = new Set();
 let blockedHosts = [];
 
 browser.webRequest.onBeforeRequest.addListener((details) => {
-  if (details.type === 'main_frame') return {};
+  if (filteredSites.size === 0 || details.type === 'main_frame') return {};
   try {
     const page = pages.get(keyForTab(details.tabId));
     const documentHost = new URL(page ? page.url : details.documentUrl || details.originUrl || '').hostname;
@@ -109,6 +109,9 @@ function dispatchToContent(msg) {
 
 function sendToNative(payload) {
   ensureNativePort();
+  if (nativePort) {
+    try { nativePort.postMessage(payload); return; } catch (_) { nativePort = null; }
+  }
   browser.runtime.sendNativeMessage('tvbridgeSniffer', payload).catch(() => {});
 }
 

@@ -136,82 +136,89 @@ class GeckoBrowserActivity : Activity() {
                 rt.webExtensionController
                     .ensureBuiltIn("resource://android/assets/sniffer/", "sniffer@tvbridge.app")
                     .accept({ ext ->
-                        ext?.setMessageDelegate(object : WebExtension.MessageDelegate {
-                            private fun handleSniffMessage(message: Any) {
-                                val obj = message as? JSONObject ?: return
-                                val activity = activeActivity ?: return
-                                val epoch = obj.optInt("epoch", -1)
-                                if (epoch != activity.pageEpoch || activity.navigating) return
-                                when (obj.optString("type")) {
-                                    "fullscreenResult" -> {
-                                        activity.onFullscreenResult(obj.optInt("id", -1), obj.optBoolean("ok"))
-                                        return
-                                    }
-                                    "dom" -> {
-                                        val dom = DomVideoState(
-                                            hasVideo = obj.optBoolean("hasVideo", false),
-                                            hasBlob = obj.optBoolean("hasBlob", false),
-                                            playingLarge = obj.optBoolean("playingLarge", false),
-                                            activeUrl = obj.optString("activeUrl", "").trim(),
-                                            paused = obj.optBoolean("paused", true),
-                                            positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
-                                            durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
-                                            rate = obj.optDouble("rate", 1.0).toFloat().coerceIn(0.25f, 4f),
-                                            loop = obj.optBoolean("loop", false)
-                                        )
-                                        activity.onDomUpdated(dom, epoch)
-                                        return
-                                    }
-                                    "playlist" -> {
-                                        val groups = obj.optJSONArray("groups") ?: org.json.JSONArray()
-                                        activeActivity?.onPlaylistScanned(groups)
-                                        return
-                                    }
-                                    "playlistResult" -> {
-                                        activeActivity?.onPlaylistActivated(obj.optBoolean("ok", false))
-                                        return
-                                    }
-                                }
-                                val url = obj.optString("url", "").trim()
-                                if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
-                                    val stream = SniffedStream(
-                                        url = url,
-                                        referer = obj.optString("referer", ""),
-                                        origin = obj.optString("origin", ""),
-                                        ua = obj.optString("ua", "")
-                                    )
-                                    activity.onStreamSniffed(stream, epoch)
-                                }
-                            }
-                            override fun onMessage(
-                                nativeApp: String,
-                                message: Any,
-                                sender: WebExtension.MessageSender
-                            ): GeckoResult<Any>? {
-                                handleSniffMessage(message)
-                                return null
-                            }
-                            override fun onConnect(port: WebExtension.Port) {
-                                snifferPort = port
-                                port.setDelegate(object : WebExtension.PortDelegate {
-                                    override fun onPortMessage(message: Any, p: WebExtension.Port) {
-                                        handleSniffMessage(message)
-                                    }
-                                    override fun onDisconnect(p: WebExtension.Port) {
-                                        if (snifferPort === p) snifferPort = null
-                                    }
-                                })
-                                activeActivity?.bindWebPage()
-                                val pending = pendingWebCmd
-                                if (pending != null) {
-                                    pendingWebCmd = null
-                                    runCatching { port.postMessage(pending) }
-                                }
-                            }
-                        }, "tvbridgeSniffer")
-                    }, { _ -> snifferInstalled = false })
+                        Handler(Looper.getMainLooper()).post {
+                            if (sharedRuntime !== rt) return@post
+                            if (ext == null) snifferInstalled = false else bindSniffer(ext)
+                        }
+                    }, { _ -> if (sharedRuntime === rt) snifferInstalled = false })
             }
             return rt
+        }
+
+        private fun bindSniffer(ext: WebExtension) {
+            ext.setMessageDelegate(object : WebExtension.MessageDelegate {
+                private fun handleSniffMessage(message: Any) {
+                    val obj = message as? JSONObject ?: return
+                    val activity = activeActivity ?: return
+                    val epoch = obj.optInt("epoch", -1)
+                    if (epoch != activity.pageEpoch || activity.navigating) return
+                    when (obj.optString("type")) {
+                        "fullscreenResult" -> {
+                            activity.onFullscreenResult(obj.optInt("id", -1), obj.optBoolean("ok"))
+                            return
+                        }
+                        "dom" -> {
+                            val dom = DomVideoState(
+                                hasVideo = obj.optBoolean("hasVideo", false),
+                                hasBlob = obj.optBoolean("hasBlob", false),
+                                playingLarge = obj.optBoolean("playingLarge", false),
+                                activeUrl = obj.optString("activeUrl", "").trim(),
+                                paused = obj.optBoolean("paused", true),
+                                positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
+                                durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+                                rate = obj.optDouble("rate", 1.0).toFloat().coerceIn(0.25f, 4f),
+                                loop = obj.optBoolean("loop", false)
+                            )
+                            activity.onDomUpdated(dom, epoch)
+                            return
+                        }
+                        "playlist" -> {
+                            val groups = obj.optJSONArray("groups") ?: org.json.JSONArray()
+                            activeActivity?.onPlaylistScanned(groups)
+                            return
+                        }
+                        "playlistResult" -> {
+                            activeActivity?.onPlaylistActivated(obj.optBoolean("ok", false))
+                            return
+                        }
+                    }
+                    val url = obj.optString("url", "").trim()
+                    if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+                        val stream = SniffedStream(
+                            url = url,
+                            referer = obj.optString("referer", ""),
+                            origin = obj.optString("origin", ""),
+                            ua = obj.optString("ua", "")
+                        )
+                        activity.onStreamSniffed(stream, epoch)
+                    }
+                }
+                override fun onMessage(
+                    nativeApp: String,
+                    message: Any,
+                    sender: WebExtension.MessageSender
+                ): GeckoResult<Any>? {
+                    handleSniffMessage(message)
+                    return null
+                }
+                override fun onConnect(port: WebExtension.Port) {
+                    snifferPort = port
+                    port.setDelegate(object : WebExtension.PortDelegate {
+                        override fun onPortMessage(message: Any, p: WebExtension.Port) {
+                            handleSniffMessage(message)
+                        }
+                        override fun onDisconnect(p: WebExtension.Port) {
+                            if (snifferPort === p) snifferPort = null
+                        }
+                    })
+                    activeActivity?.bindWebPage()
+                    val pending = pendingWebCmd
+                    if (pending != null) {
+                        pendingWebCmd = null
+                        runCatching { port.postMessage(pending) }
+                    }
+                }
+            }, "tvbridgeSniffer")
         }
 
         private val DPAD_KEYS = setOf(
@@ -402,8 +409,9 @@ class GeckoBrowserActivity : Activity() {
             setPadding((28 * uiScale()).toInt(), (14 * uiScale()).toInt(), (28 * uiScale()).toInt(), (14 * uiScale()).toInt())
             background = PlaybackButtonStyle.panelBackground(uiScale(), 18f)
         }
-        root.addView(loadingView, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            bottomMargin = (36 * uiScale()).toInt()
+        root.addView(loadingView, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply {
+            leftMargin = (32 * uiScale()).toInt()
+            rightMargin = (32 * uiScale()).toInt()
         })
 
         toolbar = buildToolbar()
@@ -739,8 +747,7 @@ class GeckoBrowserActivity : Activity() {
                 alpha = 0f
                 translationY = -24 * unit
             }
-            root.addView(label, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = if (::toolbar.isInitialized && toolbar.isShown && toolbar.height > 0) toolbar.height + (12 * unit).toInt() else (28 * unit).toInt()
+            root.addView(label, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply {
                 leftMargin = (32 * unit).toInt()
                 rightMargin = (32 * unit).toInt()
             })
@@ -1005,6 +1012,7 @@ class GeckoBrowserActivity : Activity() {
         }
         val shell = object : android.widget.FrameLayout(this) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if(com.tvbridge.browserui.RemotePress.shared.consume(event))return true
                 if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_MENU) {
                     if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) activePopup?.dismiss()
                     return true
@@ -1229,22 +1237,24 @@ class GeckoBrowserActivity : Activity() {
     }
 
     private fun onFullscreenResult(id: Int, ok: Boolean) {
-        if (!fullscreenPending || id != fullscreenRequest || isFinishing) return
-        fullscreenPending = false
-        root.removeCallbacks(fullscreenTimeout)
-        if (ok) {
-            webFullScreen = true
-            webVideoControllable = true
-            toolbar.visibility = View.GONE
-            cursor.visibility = View.GONE
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            showVideoBar()
-        } else {
-            sendWebCmd("exitFullscreen")
-            setToolbarVisible(true)
-            notice("网页未能进入全屏")
+        runOnUiThread {
+            if (!fullscreenPending || id != fullscreenRequest || isFinishing) return@runOnUiThread
+            fullscreenPending = false
+            root.removeCallbacks(fullscreenTimeout)
+            if (ok) {
+                webFullScreen = true
+                webVideoControllable = true
+                toolbar.visibility = View.GONE
+                cursor.visibility = View.GONE
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                showVideoBar()
+            } else {
+                sendWebCmd("exitFullscreen")
+                setToolbarVisible(true)
+                notice("网页未能进入全屏")
+            }
+            publishRemoteState()
         }
-        publishRemoteState()
     }
 
     private fun onDomUpdated(dom: DomVideoState, epoch: Int) {
@@ -1652,7 +1662,7 @@ class GeckoBrowserActivity : Activity() {
         val h = total / 3600L
         val m = (total % 3600L) / 60L
         val s = total % 60L
-        return if (h > 0L) String.format("%d:%02d:%02d", h, m, s) else String.format("%d:%02d", m, s)
+        return if (h > 0L) String.format(java.util.Locale.ROOT, "%d:%02d:%02d", h, m, s) else String.format(java.util.Locale.ROOT, "%d:%02d", m, s)
     }
 
     private fun speedLabel(rate: Float): String = PlaybackSpeedList.label(rate)
@@ -2074,6 +2084,7 @@ class GeckoBrowserActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if(com.tvbridge.browserui.RemotePress.shared.consume(event))return true
         if (event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY || event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 activateDetectedVideo()
