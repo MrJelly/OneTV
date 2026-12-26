@@ -23,11 +23,12 @@ internal class MirrorReceiver(
     private val name: String,
     private val onStatus: (String, Boolean) -> Unit,
     private val onVideoSize: (Int, Int) -> Unit,
+    private val onFirstFrame: () -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("one-airplay-network").apply { start() }
     private val worker = Handler(thread.looper)
-    private val video = VideoRenderer()
+    private val video = VideoRenderer(context.applicationContext)
     private val audio = AudioRenderer()
     @Volatile private var closed = false
     @Volatile private var panelVisible = false
@@ -49,7 +50,14 @@ internal class MirrorReceiver(
     }
 
     fun start() {
-        video.setSizeListener { width, height -> main.post { if (!closed) onVideoSize(width, height) } }
+        video.onPicture = { token, width, height ->
+            main.post {
+                if (!closed && video.isCurrent(token)) {
+                    onVideoSize(width, height)
+                    onFirstFrame()
+                }
+            }
+        }
         video.start()
         worker.post(networkCheck)
     }
@@ -60,12 +68,12 @@ internal class MirrorReceiver(
 
     fun onPanelShown() {
         panelVisible = true
-        activeListener?.startAudioOutput()
+        if (!closed) worker.post { if (panelVisible) activeListener?.startAudioOutput() }
     }
 
     fun onPanelHidden() {
         panelVisible = false
-        activeListener?.stopAudioOutput()
+        if (!closed) worker.post { if (!panelVisible) activeListener?.stopAudioOutput() }
     }
 
     fun disconnect() {
@@ -76,6 +84,7 @@ internal class MirrorReceiver(
         if (closed) return
         closed = true
         panelVisible = false
+        main.removeCallbacksAndMessages(null)
         worker.removeCallbacks(networkCheck)
         worker.post {
             try {
@@ -88,15 +97,14 @@ internal class MirrorReceiver(
     }
 
     private fun replaceEndpoint(network: Pair<NetworkInterface, InetAddress>?) {
-        activeListener?.active = false
+        activeListener?.deactivate()
         activeListener = null
         discovery?.stop()
         discovery = null
         server?.stop()
         server = null
-        multicast?.let { if (it.isHeld) it.release() }
+        runCatching { multicast?.release() }
         multicast = null
-        audio.stop()
         panelVisible = false
         video.reset()
         endpoint = null
@@ -111,7 +119,7 @@ internal class MirrorReceiver(
             activeListener = listener
             val receiver = AirPlayServer(config, listener, CastArbitration.arbiter).also { server = it }
             receiver.start()
-            val wifi = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             multicast = wifi?.createMulticastLock("One:AirPlay")?.apply {
                 setReferenceCounted(false)
                 acquire()
@@ -151,13 +159,7 @@ internal class MirrorReceiver(
         @Volatile var active = true
         private val valid get() = active && !closed
         override fun onClientConnected(clientName: String?, clientModel: String?) = Unit
-        override fun onClientDisconnected() {
-            if (!valid) return
-            screenAudio = false
-            stopAudioOutput()
-            audio.stop()
-            onMirroringStopped()
-        }
+        override fun onClientDisconnected() = Unit
         override fun onMirroringStarted() {
             if (!valid) return
             video.reset()
@@ -181,6 +183,13 @@ internal class MirrorReceiver(
         private var audioCompressionType = 0
         private var audioSamplesPerFrame = 0
         @Volatile private var audioOutputStarted = false
+
+        fun deactivate() {
+            synchronized(audioLock) {
+                active = false
+                stopAudioOutput()
+            }
+        }
 
         fun startAudioOutput() {
             synchronized(audioLock) {
@@ -218,7 +227,6 @@ internal class MirrorReceiver(
         override fun onAudioStopped() {
             screenAudio = false
             stopAudioOutput()
-            if (valid) audio.stop()
         }
         override fun onVolume(decibels: Float) { if (valid && screenAudio) audio.setVolume(decibels) }
         override fun onPhoto(image: ByteArray) = Unit

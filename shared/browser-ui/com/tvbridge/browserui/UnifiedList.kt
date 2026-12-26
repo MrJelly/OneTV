@@ -66,7 +66,8 @@ class UnifiedList(
         val actionFocusedColor: Int = 0xff02d8f9.toInt(),
         val styleFooterButton: ((Button) -> Unit)? = null,
         val customRow: ((position: Int, row: Row, convert: View?, parent: ViewGroup) -> View?)? = null,
-        val syncCustomRow: ((view: View, position: Int, row: Row, focused: Boolean) -> Unit)? = null
+        val syncCustomRow: ((view: View, position: Int, row: Row, focused: Boolean) -> Unit)? = null,
+        val requireFocus: Boolean = false
     )
 
     private fun dp(value: Int) = (value * 2f * scale).roundToInt()
@@ -134,6 +135,8 @@ class UnifiedList(
     }
 
     fun setRows(rows: List<Row>, maxVisibleRows: Int = Int.MAX_VALUE, initialPosition: Int = -1) {
+        val hadListFocus = listView.hasFocus()
+        val hadFooterFocus = footerPosition
         items = rows.filterNot { it.footer || it.dialogButton }
         footerRows = rows.filter { it.footer || it.dialogButton }
         focusedPosition = when {
@@ -142,6 +145,23 @@ class UnifiedList(
         }
         footerPosition = -1
         actionFocused = false
+        if (style.requireFocus && style.fillHeight && listView.parent === this && items.isNotEmpty() && footerRows.isEmpty()) {
+            val prevFirst = listView.firstVisiblePosition
+            val prevOffset = listView.getChildAt(0)?.top?.minus(listView.paddingTop) ?: 0
+            val keepScroll = if (hadListFocus) {
+                prevFirst <= focusedPosition
+            } else {
+                val childIndex = focusedPosition - prevFirst
+                val child = if (childIndex in 0 until listView.childCount) listView.getChildAt(childIndex) else null
+                child != null && child.top >= listView.paddingTop && child.bottom <= listView.height - listView.paddingBottom
+            }
+            val first = if (keepScroll) prevFirst.coerceAtMost(items.lastIndex) else focusedPosition
+            val offset = if (keepScroll && first == prevFirst) prevOffset else 0
+            (listView.adapter as BaseAdapter).notifyDataSetChanged()
+            listView.setSelectionFromTop(first, offset)
+            listView.post { syncSelection() }
+            return
+        }
         removeAllViews()
         val rowHeight = dp(style.rowHeightDp).coerceAtLeast(1)
         val visible = items.size.coerceAtMost(maxVisibleRows.coerceAtLeast(if (items.isEmpty()) 0 else 1))
@@ -197,6 +217,15 @@ class UnifiedList(
             })
         }
         footerViews = footers
+        if (hadListFocus && items.isNotEmpty()) {
+            listView.requestFocusFromTouch()
+            listView.setSelection(focusedPosition)
+        } else if (hadFooterFocus >= 0) {
+            footerViews.getOrNull(hadFooterFocus)?.let {
+                footerPosition = hadFooterFocus
+                it.requestFocusFromTouch()
+            }
+        }
         post { syncSelection() }
     }
 
@@ -221,9 +250,18 @@ class UnifiedList(
         if (!listView.hasFocus()) listView.requestFocusFromTouch()
         val childIndex = focusedPosition - listView.firstVisiblePosition
         val child = if (childIndex in 0 until listView.childCount) listView.getChildAt(childIndex) else null
-        if (child != null) listView.setSelectionFromTop(focusedPosition, child.top - listView.paddingTop)
-        else listView.setSelection(focusedPosition)
-        listView.post { syncSelection() }
+        val top = listView.paddingTop
+        val bottom = listView.height - listView.paddingBottom
+        val offset = when {
+            !style.requireFocus -> child?.top?.minus(top) ?: 0
+            child != null && child.top >= top && child.bottom <= bottom -> null
+            focusedPosition == 0 || childIndex < 0 || child != null && child.top < top -> 0
+            else -> (bottom - top - (child?.height ?: dp(style.rowHeightDp))).coerceAtLeast(0)
+        }
+        if (offset != null) {
+            listView.setSelectionFromTop(focusedPosition, offset)
+            listView.post { syncSelection() }
+        }
         syncSelection()
         onFocusChanged?.invoke(focusedPosition)
     }
@@ -293,17 +331,19 @@ class UnifiedList(
         }
     }
 
+    private fun highlights(position: Int) = footerPosition < 0 && position == focusedPosition &&
+        (!style.requireFocus || listView.hasFocus())
+
     fun syncSelection() {
         footerViews.forEachIndexed { index, footer -> footer.isSelected = index == footerPosition }
         for (i in 0 until listView.childCount) {
             val child = listView.getChildAt(i)
             val position = listView.firstVisiblePosition + i
             val row = items.getOrNull(position) ?: continue
-            val focused = footerPosition < 0 && position == focusedPosition
+            val focused = highlights(position)
             child.isSelected = focused
             val holder = child.tag as? Holder
             if (holder != null && holder.position == position) {
-                holder.label.setTypeface(null, if (row.checked) Typeface.BOLD else Typeface.NORMAL)
                 styleAction(holder, focused)
             } else {
                 style.syncCustomRow?.invoke(child, position, row, focused)
@@ -379,7 +419,7 @@ class UnifiedList(
         holder.position = position
         line.layoutParams = AbsListView.LayoutParams(-1, dp(style.rowHeightDp))
         line.setPadding(dp(if (row.indent) style.indentPaddingDp else style.rowPaddingDp), 0, dp(style.rowPaddingDp), 0)
-        val focused = position == focusedPosition && footerPosition < 0
+        val focused = highlights(position)
         line.isSelected = focused
         line.isPressed = false
         line.background = style.rowBackground(line, scale, row.checked)

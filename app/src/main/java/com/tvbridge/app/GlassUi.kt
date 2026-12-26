@@ -18,8 +18,6 @@ object GlassUi {
 
     data class Frost(val bitmap: Bitmap, val width: Int, val height: Int, val left: Int = 0, val top: Int = 0)
 
-    private var frostKey = ""
-    private var wallpaperFrost: Frost? = null
     private fun tint(gain: Float, lift: Float) = ColorMatrixColorFilter(floatArrayOf(
         gain, 0f, 0f, 0f, lift, 0f, gain, 0f, 0f, lift,
         0f, 0f, gain, 0f, lift, 0f, 0f, 0f, 1f, 0f
@@ -72,6 +70,7 @@ object GlassUi {
         val tmp = IntArray(px.size)
         blurPasses(px, tmp, w, h)
         bitmap.setPixels(px, 0, w, 0, 0, w, h)
+        bitmap.setHasAlpha(px.any { it ushr 24 != 255 })
     }
 
     private fun pass(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizontal: Boolean) {
@@ -99,7 +98,7 @@ object GlassUi {
         }
     }
 
-    private data class CachedWallpaperFrost(val key: String, val frost: Frost)
+    private data class CachedWallpaperFrost(val key: String, val appearance: String, val frost: Frost)
     @Volatile private var cachedWallpaperFrost: CachedWallpaperFrost? = null
     private val wallpaperPending=mutableSetOf<String>()
 
@@ -108,13 +107,12 @@ object GlassUi {
         val size = app.resources.displayMetrics
         val w = size.widthPixels.coerceAtLeast(1)
         val h = size.heightPixels.coerceAtLeast(1)
-        val key = "${HomeAppearance.key(app)}:$w:$h:0:0"
+        val appearance = HomeAppearance.key(app)
+        val key = "$appearance:$w:$h:0:0"
         if (cachedWallpaperFrost?.key == key) return
         val blurred = buildWallpaper(app, w, h, 0, 0)
         synchronized(this) {
-            wallpaperFrost = blurred
-            frostKey = key
-            cachedWallpaperFrost = CachedWallpaperFrost(key, blurred)
+            cachedWallpaperFrost = CachedWallpaperFrost(key, appearance, blurred)
         }
     }
 
@@ -137,7 +135,7 @@ object GlassUi {
                     AppThreads.main.post{
                         synchronized(this){wallpaperPending.remove(key)}
                         if(result!=null&&HomeAppearance.key(app)==appearance){
-                            synchronized(this){wallpaperFrost=result;frostKey=key;cachedWallpaperFrost=CachedWallpaperFrost(key,result)}
+                            synchronized(this){cachedWallpaperFrost=CachedWallpaperFrost(key,appearance,result)}
                             invalidateMaterials{it.usesWallpaperFrost(sceneFrostCache!=null)}
                             host.get()?.invalidate()
                         }
@@ -148,10 +146,8 @@ object GlassUi {
         }
         val blurred=buildWallpaper(context,w,h,point[0],point[1])
         synchronized(this) {
-            if (key == frostKey && wallpaperFrost != null) return wallpaperFrost!!
-            wallpaperFrost = blurred
-            frostKey = key
-            cachedWallpaperFrost = CachedWallpaperFrost(key, blurred)
+            cachedWallpaperFrost?.let { if (it.key == key) return it.frost }
+            cachedWallpaperFrost = CachedWallpaperFrost(key, appearance, blurred)
             return blurred
         }
     }
@@ -176,7 +172,11 @@ object GlassUi {
         return Frost(staticFrostBitmap!!, w, h, 0, 0)
     }
 
-    fun snapshot(context: Context): Frost? {
+    fun snapshot(view: View, appearance: String): Frost {
+        cachedWallpaperFrost?.let {
+            if (it.appearance == appearance && it.frost.width == view.width && it.frost.height == view.height) return it.frost
+        }
+        val context = view.context
         return try {
             wallpaper(context)
         } catch (_: Exception) {
@@ -222,8 +222,6 @@ object GlassUi {
         sceneCaptureGen++
         sceneFrostCache = null
         cachedWallpaperFrost = null
-        wallpaperFrost = null
-        frostKey = ""
         clearMaterialSamples()
         if (!sceneCaptureRunning) {
             sceneBitmap = null
@@ -242,16 +240,22 @@ object GlassUi {
         val root = activity(context)?.window?.decorView ?: return
         val w = root.width.takeIf { it > 0 } ?: return
         val h = root.height.takeIf { it > 0 } ?: return
+        val bw = (w / 10).coerceAtLeast(1); val bh = (h / 10).coerceAtLeast(1)
+        val gen: Int
+        val bitmap: Bitmap
         synchronized(this) {
             if (sceneCaptureRunning) return
+            bitmap = try {
+                sceneBitmap?.takeIf { it.width == bw && it.height == bh && !it.isRecycled }
+                    ?: Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { sceneBitmap = it }
+            } catch (_: Throwable) {
+                return
+            }
             sceneCaptureRunning = true
+            gen = sceneCaptureGen
         }
-        val gen = sceneCaptureGen
-        val bw = (w / 10).coerceAtLeast(1); val bh = (h / 10).coerceAtLeast(1)
         val point = IntArray(2)
         try {
-            val bitmap = sceneBitmap?.takeIf { it.width == bw && it.height == bh && !it.isRecycled }
-                ?: Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { sceneBitmap = it }
             root.getLocationOnScreen(point)
             if(android.os.Build.VERSION.SDK_INT>=26){
                 val window=activity(context)!!.window

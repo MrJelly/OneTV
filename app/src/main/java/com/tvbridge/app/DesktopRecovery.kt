@@ -150,14 +150,14 @@ object DesktopRecovery {
         if(!DesktopTakeover.wanted(context))return
         if(!DesktopGuardService.connected)DesktopTakeover.noteRevival(context)
         DesktopTakeover.recover(context)
-        if(!RemoteHostService.running)runCatching{androidx.core.content.ContextCompat.startForegroundService(context,Intent(context,RemoteHostService::class.java))}
+        if(!RemoteHostService.running&&Build.VERSION.SDK_INT<31)runCatching{androidx.core.content.ContextCompat.startForegroundService(context,Intent(context,RemoteHostService::class.java))}
     }
     fun offer(activity:Activity){
         if(listenerEnabled(activity))return
         val lowRam=Build.VERSION.SDK_INT==28&&(activity.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice==true
         if(lowRam){NativeUi.notice(activity,"此系统限制通知恢复，已使用本地恢复账号");return}
-        NativeUi.show(AlertDialog.Builder(activity).setTitle("桌面后台恢复")
-            .setMessage("允许系统重新唤醒 One，恢复被清理的桌面守护。Android 会申请通知访问权限；One 不读取或保存通知内容。本地恢复账号也会同步启用，不联网同步数据。")
+        NativeUi.show(AlertDialog.Builder(activity).setTitle("后台恢复（可选）")
+            .setMessage("通知使用权可帮助恢复 One 桌面守护，不读取或保存通知。\n本地恢复账号不联网同步。")
             .setPositiveButton("前往授权"){_,_->
                 try{
                     val intent=if(Build.VERSION.SDK_INT>=30)Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,ComponentName(activity,DesktopRevivalService::class.java).flattenToString())else Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")

@@ -122,6 +122,7 @@ object SystemControls {
 
     fun networkIntents(context:Context):List<Intent> {
         val wired=network(context)=="有线网络"
+        val seen=mutableSetOf<String>()
         return listOfNotNull(
             Intent("com.letv.setting.NETWORK").setComponent(ComponentName("com.stv.globalsetting","com.stv.globalsetting.activity.NetworkActivity")),
             fengOsSettings(context)?.let{Intent(Settings.ACTION_WIFI_SETTINGS).setPackage(fengOsPanel.packageName)},
@@ -133,15 +134,19 @@ object SystemControls {
             Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.tcl.settings","com.tcl.settings.ui.MainActivity")),
             Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.helios.setting","com.helios.activity.StartActivity")),
             Intent(Settings.ACTION_WIRELESS_SETTINGS),Intent(Settings.ACTION_SETTINGS)
-        ).filter{it.component==ChanghongSettings.component||resolves(context,it)}.distinctBy{context.packageManager.resolveActivity(it,0)?.activityInfo?.let{a->a.packageName+"/"+a.name}}
+        ).filter{intent->
+            if(intent.component==ChanghongSettings.component)return@filter seen.add(ChanghongSettings.component.flattenToString())
+            val info=runCatching{context.packageManager.resolveActivity(intent,0)?.activityInfo}.getOrNull()
+            info!=null&&info.exported&&seen.add("${info.packageName}/${info.name}")
+        }
     }
     private fun resolves(context:Context,intent:Intent)=runCatching{context.packageManager.resolveActivity(intent,0)?.activityInfo?.exported==true}.getOrDefault(false)
-    private fun startable(context:Context,intent:Intent):Boolean{
-        val info=runCatching{context.packageManager.resolveActivity(intent,0)?.activityInfo}.getOrNull()?:return false
-        if(info.packageName==context.packageName)return true
-        if(!info.exported)return false
-        val permission=info.permission?:return true
-        return context.checkCallingOrSelfPermission(permission)==PackageManager.PERMISSION_GRANTED
+    private fun startableTarget(context:Context,intent:Intent):android.content.pm.ActivityInfo?{
+        val info=runCatching{context.packageManager.resolveActivity(intent,0)?.activityInfo}.getOrNull()?:return null
+        if(info.packageName==context.packageName)return info
+        if(!info.exported)return null
+        val permission=info.permission?:return info
+        return if(context.checkCallingOrSelfPermission(permission)==PackageManager.PERMISSION_GRANTED)info else null
     }
     private val xgimiSettingsService=ComponentName("com.android.newsettings","com.xgimi.newsettings.SettingService")
     private val konkaSettingsService=ComponentName("com.konka.tvsettings","com.konka.service.SettingService")
@@ -164,10 +169,10 @@ object SystemControls {
     private fun openRest(context:Context,options:List<Intent>):Pair<Boolean,List<Intent>> {
         options.forEachIndexed{index,intent->
             for(opener in specialOpeners)if(opener(context,intent))return true to if(intent.component in setOf(haierSettingsPanel,xgimiSettingsService,konkaSettingsService))emptyList() else options.drop(index+1)
-            if(startable(context,intent))try{
+            val target=startableTarget(context,intent)
+            if(target!=null)try{
                 val start=Intent(intent)
-                val target=context.packageManager.resolveActivity(intent,0)?.activityInfo
-                if(!(context is Activity&&target?.packageName=="com.android.tv.settings"&&target.name=="com.android.tv.settings.MainSettings"))start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if(!(context is Activity&&target.packageName=="com.android.tv.settings"&&target.name=="com.android.tv.settings.MainSettings"))start.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(start);return true to options.drop(index+1)
             }catch(_:RuntimeException){}
         }
@@ -179,18 +184,24 @@ object SystemControls {
         val vendor=VendorSources.load(context,standard.isEmpty())
         return (vendor+standard).distinctBy{it.id}.take(64)
     }
+    @Volatile private var sourceChoice=0L
+    fun homeResumed(){ sourceChoice++ }
+
     fun openSources(activity:Activity){
+        sourceChoice++
         val unit=NativeUi.scale(activity);fun dp(n:Int)=(n*2*unit).toInt()
         val body=android.widget.FrameLayout(activity)
         val loading=android.widget.TextView(activity).apply{text="正在读取信号源…";gravity=android.view.Gravity.CENTER;NativeUi.textSize(this,30f);setTextColor(GlassUi.ink(activity));setPadding(0,dp(16),0,dp(16))}
 
-        val list=com.tvbridge.browserui.UnifiedList(activity,unit,com.tvbridge.browserui.UnifiedList.Style(rowHeightDp=38,gapDp=0,paddingDp=0,panelBackground=false,fillHeight=true,rowPaddingDp=12,showCheck=false,textColor=GlassUi.ink(activity),valueColor=GlassUi.ink(activity),rowBackground={rowView,_,_->GlassUi.selectedBorder(rowView,18f)},iconDrawable={key,color->AppIcons.Vector(key){color}})).apply{visibility=android.view.View.INVISIBLE}
+        val list=com.tvbridge.browserui.UnifiedList(activity,unit,com.tvbridge.browserui.UnifiedList.Style(gapDp=0,paddingDp=0,panelBackground=false,fillHeight=true,rowPaddingDp=12,showCheck=false,textColor=GlassUi.ink(activity),valueColor=GlassUi.ink(activity),rowBackground={rowView,_,_->GlassUi.selectedBorder(rowView,18f)},iconDrawable={key,color->AppIcons.Vector(key){color}})).apply{visibility=android.view.View.INVISIBLE}
         val inSettings=activity.window.decorView.findViewWithTag<View>(NativeUi.CONTROL_DETAIL)?.height?.let{it>0}==true
         body.addView(list,android.widget.FrameLayout.LayoutParams(-1,if(inSettings)0 else dp(250)))
         body.addView(loading,android.widget.FrameLayout.LayoutParams(-1,if(inSettings)0 else -2,Gravity.CENTER))
         val dialog=NativeUi.show(AlertDialog.Builder(activity).setTitle("信号源").setView(body).setNegativeButton("关闭",null),fillDetailWith=if(inSettings)list else null)
         if(inSettings)loading.layoutParams=loading.layoutParams.apply{height=-2}
-        AppThreads.onIo(onRejected={dialog.dismiss();NativeUi.notice(activity,"任务繁忙，请稍后重试")}){val inputs=sources(activity.applicationContext);activity.runOnUiThread{
+        AppThreads.onIo(onRejected={dialog.dismiss();NativeUi.notice(activity,"任务繁忙，请稍后重试")}){val inputs=sources(activity.applicationContext)
+            val previous=if(Build.MANUFACTURER.equals("haier",true))haierSource() else null
+            activity.runOnUiThread{
             if(!dialog.isShowing||activity.isFinishing||activity.isDestroyed)return@runOnUiThread
             if(inputs.isEmpty()){dialog.dismiss();inputPanel(activity);return@runOnUiThread}
             loading.visibility=android.view.View.GONE;list.visibility=android.view.View.VISIBLE
@@ -212,10 +223,10 @@ object SystemControls {
                         val jmgoHome=intent.component==ComponentName("com.jmgo.tv","com.jmgo.tv.MainActivity")&&intent.hasExtra("inputSrc")
                         if(jmgoHome)DesktopGuardService.allowStockLauncher()
                         val haierDroidlogic=inputs[index].id.startsWith("com.droidlogic.tvinput/")
-                        val haierHdmi=haierDroidlogic&&openHaierHdmi(activity,inputs[index])
+                        val haierHdmi=haierDroidlogic&&openHaierHdmi(activity,inputs[index],previous)
                         if(!haierHdmi&&!VendorSources.openBroadcast(activity,intent)&&!open(activity,listOf(intent),false)){
                             if(jmgoHome)DesktopGuardService.allowStockLauncher(false)
-                            if(haierDroidlogic||!openHaierHdmi(activity,inputs[index]))inputPanel(activity)
+                            if(haierDroidlogic||!openHaierHdmi(activity,inputs[index],previous))inputPanel(activity)
                         }
                     }
                 }
@@ -223,7 +234,12 @@ object SystemControls {
             list.post{list.focusInitial()}
         }}
     }
-    private fun openHaierHdmi(context: Context, input: Input): Boolean {
+    private fun haierSource():Int? = runCatching {
+        val type=Class.forName("com.droidlogic.app.tv.TvControlManager")
+        type.getMethod("GetCurrentSourceInput").invoke(type.getMethod("getInstance").invoke(null)) as? Int
+    }.getOrNull()
+
+    private fun openHaierHdmi(context: Context, input: Input, previous:Int?): Boolean {
         if (!Build.MANUFACTURER.equals("haier", true) || input.kind != Kind.Hdmi)
             return false
         val hardware = Regex("/HW(\\d+)$").find(input.id)?.groupValues?.get(1)?.toIntOrNull() ?: return false
@@ -231,7 +247,25 @@ object SystemControls {
             .setComponent(ComponentName("com.haier.tv.menusetting", "com.haier.tv.menusetting.RootActivity"))
             .putExtra("isNewSource", 1).putExtra("sourceid", hardware)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        return open(context, listOf(intent), false)
+        if(!open(context,listOf(intent),false))return false
+        if(input.id.startsWith("com.droidlogic.tvinput/") && hardware in 5..7){
+            val choice=++sourceChoice
+            AppThreads.main.postDelayed({
+                if(choice==sourceChoice)AppThreads.onIo {
+                    runCatching {
+                        val type=Class.forName("com.droidlogic.app.tv.TvControlManager")
+                        val source=Class.forName("com.droidlogic.app.tv.TvControlManager\$SourceInput")
+                        val hdmi=source.enumConstants?.getOrNull(hardware)?:return@runCatching
+                        if(hdmi.toString()!="HDMI${hardware-4}")return@runCatching
+                        val manager=type.getMethod("getInstance").invoke(null)?:return@runCatching
+                        val current=type.getMethod("GetCurrentSourceInput").invoke(manager) as? Int?:return@runCatching
+                        if(current>=0 && current==previous && current!=hardware && choice==sourceChoice)
+                            type.getMethod("SetSourceInput",source).invoke(manager,hdmi)
+                    }
+                }
+            },1200)
+        }
+        return true
     }
     private fun inputPanel(context:Context){
         val cultraview = Intent("com.cultraview.common.signalsource").setComponent(

@@ -18,6 +18,7 @@ class LiveRepository(private val context:Context) {
     }
     data class Source(val url:String,val name:String,val channels:List<LiveChannel>,val updated:Long)
     private val file=AtomicFile(java.io.File(context.filesDir,"live-sources.json"))
+    private var damaged=false
     private val loaded=CountDownLatch(1)
     @Volatile private var persistSeq=0L
     private val storeWriteLock=Any()
@@ -59,6 +60,7 @@ class LiveRepository(private val context:Context) {
         channelIndex=index
     }
     private val favorites=mutableSetOf<String>()
+    @Volatile private var favoritesSnapshot: Set<String> = emptySet()
     private var active="local"
     private var lastChannel=""
     private var lastPlayedAt=0L
@@ -89,52 +91,68 @@ class LiveRepository(private val context:Context) {
     fun whenLoaded(done:()->Unit){AppThreads.onPersist{AppThreads.main.post{done()}}}
 
     private fun loadFromDisk() {
+        java.io.File(context.filesDir,"live-sources.good.json").delete()
+        java.io.File(context.filesDir,"live-sources.good.json.bak").delete()
+        try {
+            readStore(file)
+        } catch(e:Exception) {
+            damaged=file.baseFile.exists()
+            if(damaged){
+                Log.w("LiveRepository","直播源文件损坏",e)
+                lastMessage="直播源文件损坏，已保留原文件"
+            }
+        }
+    }
+
+    private fun readStore(store:AtomicFile) {
         val loadedSources = mutableListOf<Source>()
         val loadedFavorites = mutableSetOf<String>()
         var loadedActive = "local"
         var loadedLastChannel = ""
         var loadedLastPlayedAt = 0L
-        try {
-            val candidates = mutableListOf<Pair<Source, Boolean>>()
-            file.openRead().reader(Charsets.UTF_8).buffered().use { input ->
-                android.util.JsonReader(input).use { json ->
-                    json.beginObject()
-                    while (json.hasNext()) {
-                        when (json.nextName()) {
-                            "active" -> loadedActive = json.readSavedString() ?: "local"
-                            "lastChannel" -> loadedLastChannel = json.readSavedString().orEmpty()
-                            "lastPlayedAt" -> loadedLastPlayedAt = json.readSavedString()?.toLongOrNull() ?: 0
-                            "favorites" -> json.readSavedArray {
-                                val favoriteId = json.readSavedString()
-                                if (favoriteId != null && loadedFavorites.size < MAX_FAVORITES) loadedFavorites.add(favoriteId)
-                            }
-                            "sources" -> {
-                                var count = 0
-                                var remainingChannels = 20000
-                                json.readSavedArray {
-                                    if (count++ < 11) {
-                                        readSavedSource(json, remainingChannels)?.let { candidate ->
-                                            candidates.add(candidate)
-                                            if (!candidate.second) remainingChannels -= candidate.first.channels.size
-                                        }
-                                    } else json.skipValue()
-                                }
-                            }
-                            else -> json.skipValue()
+        var hasSources=false
+        val candidates = mutableListOf<Pair<Source, Boolean>>()
+        store.openRead().reader(Charsets.UTF_8).buffered().use { input ->
+            android.util.JsonReader(input).use { json ->
+                json.beginObject()
+                while (json.hasNext()) {
+                    when (json.nextName()) {
+                        "active" -> loadedActive = json.readSavedString() ?: "local"
+                        "lastChannel" -> loadedLastChannel = json.readSavedString().orEmpty()
+                        "lastPlayedAt" -> loadedLastPlayedAt = json.readSavedString()?.toLongOrNull() ?: 0
+                        "favorites" -> json.readSavedArray {
+                            val favoriteId = json.readSavedString()
+                            if (favoriteId != null && loadedFavorites.size < MAX_FAVORITES) loadedFavorites.add(favoriteId)
                         }
+                        "sources" -> {
+                            check(!hasSources&&json.peek()==android.util.JsonToken.BEGIN_ARRAY)
+                            hasSources=true
+                            var count = 0
+                            var remainingChannels = 20000
+                            json.readSavedArray {
+                                if (count++ < 11) {
+                                    readSavedSource(json, remainingChannels)?.let { candidate ->
+                                        candidates.add(candidate)
+                                        if (!candidate.second) remainingChannels -= candidate.first.channels.size
+                                    }
+                                } else json.skipValue()
+                            }
+                        }
+                        else -> json.skipValue()
                     }
-                    json.endObject()
                 }
+                json.endObject()
+                check(hasSources&&json.peek()==android.util.JsonToken.END_DOCUMENT)
             }
-            val retire = candidates.any { it.second } && backupBeforeRetiringBuiltIn()
-            var remaining = 20000
-            for ((source, legacy) in candidates) {
-                if (retire && legacy) continue
-                val channels = source.channels.take(remaining)
-                loadedSources.add(source.copy(channels = channels))
-                remaining -= channels.size
-            }
-        } catch (_: Exception) {}
+        }
+        val retire = candidates.any { it.second } && backupBeforeRetiringBuiltIn()
+        var remaining = 20000
+        for ((source, legacy) in candidates) {
+            if (retire && legacy) continue
+            val channels = source.channels.take(remaining)
+            loadedSources.add(source.copy(channels = channels))
+            remaining -= channels.size
+        }
         val playedAt = playback?.getLong("time", 0) ?: 0
         val playedId = playback?.getString("channel", "").orEmpty()
         val playedSource = loadedSources.firstOrNull { source -> source.channels.any { it.id == playedId } }
@@ -148,7 +166,8 @@ class LiveRepository(private val context:Context) {
             sources.addAll(loadedSources)
             rebuildChannelIndex()
             favorites.clear()
-            favorites.addAll(loadedFavorites)
+            loadedFavorites.filterTo(favorites){it in channelIndex}
+            favoritesSnapshot = favorites.toHashSet()
             active = loadedActive
             lastChannel = loadedLastChannel
             lastPlayedAt = loadedLastPlayedAt
@@ -326,20 +345,28 @@ class LiveRepository(private val context:Context) {
     }
 
     fun favorite(id: String): Boolean {
+        if (isLoaded) return id in favoritesSnapshot
         awaitLoaded()
-        return synchronized(this) { favorites.contains(id) }
+        return id in favoritesSnapshot
+    }
+
+    private fun pruneFavorites(){
+        if(favorites.retainAll(channelIndex.keys))favoritesSnapshot=favorites.toHashSet()
     }
 
     fun toggleFavorite(id: String): Boolean {
         awaitLoaded()
         synchronized(this) {
             if (favorites.remove(id)) {
+                favoritesSnapshot = favorites.toHashSet()
                 saveAsync()
                 return true
             }
+            if (favorites.size >= MAX_FAVORITES) pruneFavorites()
             if (favorites.size >= MAX_FAVORITES) return false
             if (id !in channelIndex) return false
             favorites.add(id)
+            favoritesSnapshot = favorites.toHashSet()
             saveAsync()
             return true
         }
@@ -355,12 +382,14 @@ class LiveRepository(private val context:Context) {
         }
     }
 
-    fun removeSource(url: String): Boolean {
+    fun removeSource(url: String, expected: Source? = null): Boolean {
         awaitLoaded()
         return synchronized(this) {
+            if (expected != null && (active != url || sources.none { it === expected && it.url == url })) return@synchronized false
             if (!sources.removeAll { it.url == url }) return@synchronized false
             subscribeFlights.remove(url)
             rebuildChannelIndex()
+            pruneFavorites()
             if (active == url) active = sources.firstOrNull()?.url ?: "local"
             saveAsync()
             true
@@ -369,12 +398,12 @@ class LiveRepository(private val context:Context) {
 
     private data class SnapshotKey(val revision: Long, val source: String, val message: String,val generation:Long)
     private var snapshotKey: SnapshotKey? = null
-    private var snapshotJson = ""
+    private var snapshotJsonRef: java.lang.ref.SoftReference<String>? = null
     private var snapshotVersion = 0L
     private var snapshotGeneration=0L
     private val snapshotBuildLock = Any()
 
-    fun trimMemory() = synchronized(this) { snapshotGeneration++;snapshotKey=null; snapshotJson="" }
+    fun trimMemory() = synchronized(this) { snapshotGeneration++;snapshotKey=null; snapshotJsonRef=null }
 
     fun snapshot(knownVersion: String = ""): String {
         awaitLoaded()
@@ -382,7 +411,8 @@ class LiveRepository(private val context:Context) {
             val captured = synchronized(this) {
                 if (sources.none { it.url == active }) active = sources.firstOrNull()?.url ?: "local"
                 val key = SnapshotKey(revision, active, lastMessage,snapshotGeneration)
-                if (key == snapshotKey) return@snapshot if(knownVersion==snapshotVersion.toString()) "" else snapshotJson
+                val cachedJson = snapshotJsonRef?.get()
+                if (key == snapshotKey && cachedJson != null) return@snapshot if(knownVersion==snapshotVersion.toString()) "" else cachedJson
                 snapshotVersion = maxOf(snapshotVersion + 1, System.currentTimeMillis())
                 Triple(key, captureStore(), snapshotVersion)
             }
@@ -401,7 +431,7 @@ class LiveRepository(private val context:Context) {
             writer.flush()
             val json=output.toString()
             synchronized(this) {
-                if(key==SnapshotKey(revision,active,lastMessage,snapshotGeneration)){snapshotKey=key;snapshotJson=json}
+                if(key==SnapshotKey(revision,active,lastMessage,snapshotGeneration)){snapshotKey=key;snapshotJsonRef=java.lang.ref.SoftReference(json)}
             }
             json
         }
@@ -419,6 +449,10 @@ class LiveRepository(private val context:Context) {
         writer.endObject()
     }
     private fun writeStore(store:Store) {
+        if(damaged){
+            check(file.baseFile.renameTo(java.io.File(context.filesDir,"live-sources.damaged.json"))){"无法保留损坏的直播源文件"}
+            damaged=false
+        }
         val out = file.startWrite()
         try {
             val writer=android.util.JsonWriter(out.bufferedWriter(Charsets.UTF_8))
@@ -499,10 +533,14 @@ class LiveRepository(private val context:Context) {
         }
     }
 
+    private fun parse(reader:java.io.Reader,scope:String,base:String?):List<LiveChannel>{
+        val index=synchronized(this){channelIndex}
+        return reader.use{PlaylistTextReader.parse(it,scope,base){id->index[id]?.channel}}
+    }
     fun importText(text: String): Boolean = importReader(text.reader())
     fun importReader(reader:java.io.Reader): Boolean = attempt {
         awaitLoaded()
-        val channels = reader.use{PlaylistTextReader.parse(it,"local",null)}
+        val channels = parse(reader,"local",null)
         require(channels.isNotEmpty()) { "没有找到可用频道" }
         replace(Source("local", "本地导入", channels, System.currentTimeMillis()), mergeLocal = true, activate = true)
     }
@@ -517,7 +555,7 @@ class LiveRepository(private val context:Context) {
     }
     private val subscribeFlights = mutableMapOf<String, SubscribeFlight>()
 
-    fun subscribe(address: String, activate: Boolean = false): Boolean {
+    fun subscribe(address: String, activate: Boolean = false, expected: Source? = null): Boolean {
         val original = PlaylistParser.playlistAddress(address)
         if (original == null) {
             lastMessage = "请输入 HTTP / HTTPS 节目单链接"
@@ -526,6 +564,10 @@ class LiveRepository(private val context:Context) {
         val flight: SubscribeFlight
         val leader: Boolean
         synchronized(this) {
+            if (expected != null && sources.none { it === expected && it.url == original }) {
+                lastMessage = "直播源已变化，请重新选择"
+                return false
+            }
             val existing = subscribeFlights[original]
             if (existing == null) {
                 flight = SubscribeFlight()
@@ -589,7 +631,7 @@ class LiveRepository(private val context:Context) {
         }
         check(downloaded){"订阅读取失败"}
         val digests=openPrefs("live-subscriptions")
-        val digest=download.inputStream().use{PlaylistParser.digest(it)}+"\n"+next
+        val digest="v3:"+download.inputStream().use{PlaylistParser.digest(it)}+"\n"+next
         val refreshed=synchronized(storeWriteLock){
             digests?.getString(original,null)==digest && synchronized(this){
                 check(subscribeFlights[original] === flight) { "订阅已取消" }
@@ -604,7 +646,7 @@ class LiveRepository(private val context:Context) {
             }
         }
         if(refreshed){lastMessage="订阅内容未变化";return@attempt}
-        val channels=download.reader().use{PlaylistTextReader.parse(it,original,next)}
+        val channels=parse(download.reader(),original,next)
         require(channels.isNotEmpty()){"节目单没有可用频道，已保留原频道"}
         synchronized(storeWriteLock){
             val name=synchronized(this){sources.firstOrNull{it.url==original}?.name}?:URL(original).host

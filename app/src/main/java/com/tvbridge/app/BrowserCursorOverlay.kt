@@ -21,6 +21,7 @@ import android.widget.ScrollView
 
 internal class BrowserCursorOverlay(
     private val activity: Activity,
+    private val dropdown: BrowserDropdown,
     private val root: FrameLayout,
     private val host: Host
 ) : View(activity) {
@@ -35,8 +36,6 @@ internal class BrowserCursorOverlay(
         val speedRowView: View?
         val videoActive: Boolean
         fun closeSpeedRow()
-        fun onTopEdge()
-        fun onLeaveTopEdge()
         fun isHomepageVisible(): Boolean
         fun onVideoTap(x: Float, y: Float)
     }
@@ -46,24 +45,15 @@ internal class BrowserCursorOverlay(
     private var py = -1f
     private var initiallyPlaced = false
     private var awake = true
-    private var inTopZone = false
-    val isInTopZone: Boolean get() = py >= 0f && py <= dp(48).toFloat()
-    private val idle = Runnable { awake = false; invalidate(); BrowserDropdown.hideDot() }
+    private val idle = Runnable { awake = false; invalidate(); dropdown.hideDot() }
 
     private fun dp(n: Int) = (resources.displayMetrics.density * n).toInt()
 
-    private fun fireTopEdge(dy: Float, threshold: Float) {
-        val inZone = py <= threshold
-        val entered = dy < 0f && inZone && !inTopZone
-        val left = !inZone && inTopZone
-        inTopZone = inZone
-        if (entered) host.onTopEdge()
-        if (left) host.onLeaveTopEdge()
-    }
 
     private fun wake() {
         awake = true
-        bringToFront()
+        val p = parent as? android.view.ViewGroup
+        if (p != null && p.getChildAt(p.childCount - 1) !== this) bringToFront()
         invalidate()
         removeCallbacks(idle)
         postDelayed(idle, 3000L)
@@ -72,7 +62,7 @@ internal class BrowserCursorOverlay(
     private fun syncPointer() {
         screenPosition()?.let { (sx, sy) ->
             if (GlobalPointer.enabled) GlobalPointer.moveTo(sx, sy)
-            if (BrowserDropdown.isShowing()) BrowserDropdown.moveDot(sx, sy)
+            if (dropdown.isShowing()) dropdown.moveDot(sx, sy)
         }
     }
 
@@ -136,7 +126,6 @@ internal class BrowserCursorOverlay(
         }
         px = (px + dx).coerceIn(margin, (width - margin).coerceAtLeast(margin))
         py = (py + dy).coerceIn(margin, (height - margin).coerceAtLeast(margin))
-        fireTopEdge(dy, dp(48).toFloat())
         invalidate()
         syncPointer()
     }
@@ -149,7 +138,6 @@ internal class BrowserCursorOverlay(
         }
         px = (px + dx).coerceIn(0f, (width - 1).coerceAtLeast(0).toFloat())
         py = (py + dy).coerceIn(0f, (height - 1).coerceAtLeast(0).toFloat())
-        fireTopEdge(dy, dp(48).toFloat())
         invalidate()
         syncPointer()
     }
@@ -158,7 +146,7 @@ internal class BrowserCursorOverlay(
         wake()
         if (NativeUi.isDialogShowing()) return
         if (host.speedRowView?.visibility == VISIBLE) return
-        if (BrowserDropdown.isShowing() && BrowserDropdown.scrollList(dy)) return
+        if (dropdown.isShowing() && dropdown.scrollList(dy)) return
         if (host.isHomepageVisible()) {
             host.homepage.scrollBy(dx.toInt(), dy.toInt())
             return
@@ -205,9 +193,9 @@ internal class BrowserCursorOverlay(
             if (point != null) NativeUi.dispatchTap(point.first, point.second)
             return
         }
-        if (BrowserDropdown.isShowing()) {
+        if (dropdown.isShowing()) {
             val point = screenPosition()
-            if (point == null || !BrowserDropdown.dispatchTap(point.first, point.second)) BrowserDropdown.dismiss()
+            if (point == null || !dropdown.dispatchTap(point.first, point.second)) dropdown.dismiss()
             return
         }
         val speedRow = host.speedRowView

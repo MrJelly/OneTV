@@ -69,7 +69,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         get(){
             nativePlayer?.let{return it}
             check(!released)
-            val created=NativePlayback.player(context,live=true,asyncCodecQueue=asyncCodecQueue)
+            val created=NativePlayback.player(context,live=true,asyncCodecQueue=asyncCodecQueue,television=!castOnly)
             nativePlayer=created;bindPlayer();playerView.player=created
             return created
         }
@@ -92,10 +92,10 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     }
     private val videoSurface=FrameLayout(context).apply{background=GradientDrawable().apply{setColor(0xff292d32.toInt())};if(android.os.Build.VERSION.SDK_INT>=21)clipToOutline=true;addView(playerView,LayoutParams(-1,-1))}
     private var lastSource=""
-    private val autoRefreshTried=java.util.concurrent.atomic.AtomicBoolean(false)
+    private val autoRefreshTried=mutableSetOf<String>()
     private val title=TextView(context)
     private val loading=LoadingSpinner(context).apply{visibility=View.GONE}
-    private val rail=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(rowHeightDp=if(touchDevice)42 else 36,gapDp=4,paddingDp=0,panelBackground=false,fillHeight=true,showCheck=false,valueColor=0xff8b98a5.toInt(),rowBackground={_,scale,current->PlaybackButtonStyle.listRowStateList(scale,GlassUi.CHIP_RADIUS,current=current)}))
+    private val rail=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(requireFocus=true,rowHeightDp=if(touchDevice)42 else 36,gapDp=4,paddingDp=0,panelBackground=false,fillHeight=true,showCheck=false,valueColor=0xff8b98a5.toInt(),rowBackground={_,scale,current->PlaybackButtonStyle.listRowStateList(scale,GlassUi.CHIP_RADIUS,current=current)}))
     private val overlay=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL}
     private val fullTitle=TextView(context)
     private val controls=LinearLayout(context).apply{gravity=Gravity.CENTER}
@@ -105,11 +105,12 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     private var decoderAction:Button?=null
     private var aspectAction:Button?=null
     private val drawer=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE;isClickable=true}
-    private val drawerList=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(rowHeightDp=if(touchDevice)42 else 36,gapDp=4,paddingDp=0,panelBackground=false,fillHeight=true,customRow={position,_,convert,_->bindChannelRow(position,convert)},syncCustomRow={view,position,_,focused->syncChannelRow(view,position,focused)}))
+    private val drawerList=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(requireFocus=true,rowHeightDp=if(touchDevice)42 else 36,gapDp=4,paddingDp=0,panelBackground=false,fillHeight=true,customRow={position,_,convert,_->bindChannelRow(position,convert)},syncCustomRow={view,position,_,focused->syncChannelRow(view,position,focused)}))
 
     private var railColumn: LinearLayout? = null
     private lateinit var sourceButton:Button
     private var all=emptyList<LiveChannel>()
+    private var groupedChannels: Map<String, List<LiveChannel>> = emptyMap()
     private var shown=emptyList<LiveChannel>()
     private val focusColorWhite by lazy { liveFocusColors(Color.WHITE) }
     private val starFavDrawable by lazy { AppIcons.Vector("star") { 0xffffc233.toInt() } }
@@ -119,7 +120,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         val name: TextView,
         val star: View,
         val starHit: View,
-        var bgMode: Int = -1
+        var playing: Boolean? = null
     )
     private fun bindChannelRow(position:Int,convert:View?):View{
         val item=shown[position]
@@ -158,17 +159,22 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
                 val star=View(context)
                 starHit.addView(star,FrameLayout.LayoutParams(dp(19),dp(19),Gravity.CENTER))
                 addView(starHit,LinearLayout.LayoutParams(dp(32),-1).apply{marginStart=dp(2)})
-                background=PlaybackButtonStyle.listRowStateList(NativeUi.scale(context),GlassUi.CHIP_RADIUS)
                 tag=ChannelRowHolder(badge,name,star,starHit)
             }
             holder=row.tag as ChannelRowHolder
         }
         row.layoutParams=android.widget.AbsListView.LayoutParams(-1,dp(if(touchDevice)42 else 36))
+        holder.badge.text=(position+1).toString()
+        holder.name.text=item.name
         syncChannelRow(row,position,position==drawerList.focusedPosition&&drawerList.listView.hasFocus())
         holder.starHit.setOnClickListener{
             repo.toggleFavorite(item.id)
-            refresh()
-            drawerList.post{drawerList.focusRow(position.coerceAtMost((shown.size-1).coerceAtLeast(0)))}
+            if(favoritesOnly)refresh()
+            else{
+                renderRail()
+                drawerList.syncSelection()
+                if(current?.id==item.id)refreshTitle()
+            }
         }
         return row
     }
@@ -178,20 +184,13 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         val favorite=repo.favorite(item.id)
         val playing=item.id==current?.id
         view.isSelected=focused
-        val mode=if(focused)1 else if(playing)2 else 0
-        if(holder.bgMode!=mode){
-            holder.bgMode=mode
-            view.background=when(mode){
-                1->PlaybackButtonStyle.listRow(NativeUi.scale(context),GlassUi.CHIP_RADIUS,highlighted=true)
-                2->PlaybackButtonStyle.listRow(NativeUi.scale(context),GlassUi.CHIP_RADIUS,selected=true)
-                else->PlaybackButtonStyle.listRowStateList(NativeUi.scale(context),GlassUi.CHIP_RADIUS)
-            }
+        if(holder.playing!=playing){
+            holder.playing=playing
+            view.background=PlaybackButtonStyle.listRowStateList(NativeUi.scale(context),GlassUi.CHIP_RADIUS,current=playing)
+            (holder.badge.background as? GradientDrawable)?.setColor(if(playing)0xd9ffffff.toInt() else 0x2effffff)
+            holder.badge.setTextColor(if(playing)0xff292f32.toInt() else 0xffc8d0d8.toInt())
+            holder.name.setTypeface(null,if(playing)Typeface.BOLD else Typeface.NORMAL)
         }
-        holder.badge.text=(position+1).toString()
-        (holder.badge.background as? GradientDrawable)?.setColor(if(playing)0xd9ffffff.toInt() else 0x2effffff)
-        holder.badge.setTextColor(if(playing)0xff292f32.toInt() else 0xffc8d0d8.toInt())
-        holder.name.text=item.name
-        holder.name.setTypeface(null,if(playing)Typeface.BOLD else Typeface.NORMAL)
         holder.star.background=if(favorite)starFavDrawable else starDimDrawable
     }
     private var current:LiveChannel?=null
@@ -220,6 +219,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     private var renderedEpoch=-1
     private var openedAt=0L
     private var bufferingAt=0L
+    private var transfer:NativePlayback.TransferProgress?=null
     private var mediaProgressAt=0L
     private var lastBufferedPosition=0L
     private var rebufferAt:Long?=null
@@ -252,7 +252,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         }
     }
     private val castOsdTick=Runnable{onCastOsdTick()}
-    private fun onCastOsdTick(){if(released||!isDlnaCastActive)return;updateCastOsd();if(overlay.visibility==View.VISIBLE)ui.postDelayed(castOsdTick,500)}
+    private fun onCastOsdTick(){if(released||paused||!isDlnaCastActive||overlay.visibility!=View.VISIBLE)return;updateCastOsd();ui.postDelayed(castOsdTick,500)}
     private val timeout=object:Runnable{override fun run(){
         if(released||paused||current==null||externalPlayer)return
         if(player.playbackState==Player.STATE_READY){
@@ -268,7 +268,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         val bufferedPosition=player.bufferedPosition
         if(bufferedPosition>lastBufferedPosition)mediaProgressAt=now
         lastBufferedPosition=bufferedPosition
-        if(PlaybackAttempts.waitForMedia(now-bufferingAt,now-mediaProgressAt))ui.postDelayed(this,5000)
+        if(PlaybackAttempts.waitForMedia(now-bufferingAt,now-maxOf(mediaProgressAt,transfer?.lastByteAt ?: 0L)))ui.postDelayed(this,5000)
         else{lastFailure="缓冲超时，请检查网络或切换线路";finalPlaybackStage="buffer_timeout";finalPlaybackCode=PlaybackException.ERROR_CODE_TIMEOUT;finalPlaybackHttp=null;recover(lastFailure)}
     }}
     init {
@@ -295,7 +295,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         addView(overlay,LayoutParams(-1,-2,Gravity.BOTTOM))
         addView(drawer,LayoutParams(dp(368),-1,Gravity.START))
         if(touchDevice)playerView.setOnClickListener{touchVideo()}
-        if(!castOnly){refresh();showEmptyCover()}
+        if(!castOnly)refresh()
     }
     private fun bindPlayer(){
         val boundPlayer=player
@@ -381,7 +381,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         val previous=nativePlayer;playerView.player=null
         nativePlayer=null
         previous?.release()
-        val next=NativePlayback.player(context,target,live=true,asyncCodecQueue=asyncCodecQueue)
+        val next=NativePlayback.player(context,target,live=true,asyncCodecQueue=asyncCodecQueue,television=!castOnly)
         softwarePlayer=target;player=next
         bindPlayer();playerView.player=player
     }
@@ -410,7 +410,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         livePrefs.edit().putBoolean("software_decode", manualSoftwareDecode).apply()
         decoderAction?.text = if (manualSoftwareDecode) "软解" else "硬解"
         NativeUi.notice(context, if (manualSoftwareDecode) "已切换为软解播放" else "已切换为硬解播放")
-        if (current != null) startLine()
+        if (current != null) { resetAttempt(); startLine() }
     }
     private fun dp(value:Int)=(value*2*NativeUi.scale(context)).toInt()
     override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int){
@@ -451,18 +451,26 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         }
     }
     private fun showCover(message:String,busy:Boolean){title.text=if(busy)"加载中"else message;title.setPadding(dp(16),if(busy)dp(25)else 0,dp(16),0);title.visibility=View.VISIBLE;loading.visibility=if(busy)View.VISIBLE else View.GONE}
-    private fun showEmptyCover(){showCover(if(repo.allChannels().isEmpty())"暂无频道，请添加直播源"else "请选择频道",false)}
+    private fun showEmptyCover(){showCover(if(all.isEmpty())"暂无频道，请添加直播源"else "请选择频道",false)}
     private fun hideCover(){title.visibility=View.GONE;loading.visibility=View.GONE}
-    private var railKey:List<Pair<String,Int>>? = null
-    private var railEntries:List<Pair<String,Int>> = emptyList()
-    private fun updateRailSelection(){renderRail()}
+    private var pendingGroupSelect: Runnable? = null
+    private fun selectGroup(key:String,immediate:Boolean=false){
+        val favorites=key=="收藏频道"
+        pendingGroupSelect?.let{ui.removeCallbacks(it)};pendingGroupSelect=null
+        if(favoritesOnly==favorites && (favorites || category==key))return
+        val apply={
+            favoritesOnly=favorites
+            if(!favorites)category=key
+            renderChannels()
+        }
+        if(immediate){apply();return}
+        pendingGroupSelect=Runnable{pendingGroupSelect=null;if(!released)apply()}.also{ui.postDelayed(it,60L)}
+    }
     private fun renderRail(){
-        val counts=linkedMapOf<String,Int>()
-        for(channel in all)counts[channel.group]=(counts[channel.group]?:0)+1
+        val counts=groupedChannels.mapValues{it.value.size}
         val entries=mutableListOf("收藏频道" to repo.favoriteChannelCount())
         for((group,count) in counts)if(group.isNotEmpty())entries.add(group to count)
         counts[""]?.let{entries.add("" to it)}
-        railEntries=entries
         var railNeeded=dp(96)
         val paint=android.graphics.Paint()
         paint.textSize=30f*NativeUi.scale(context)
@@ -472,25 +480,18 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         }
         val railTarget=railNeeded.coerceIn(dp(96),dp(150));railColumn?.let{column->val lp=column.layoutParams as? LinearLayout.LayoutParams;if(lp!=null&&lp.width!=railTarget){lp.width=railTarget;column.layoutParams=lp}}
         val currentIndex=entries.indexOfFirst{(key,_)->if(key=="收藏频道")favoritesOnly else !favoritesOnly&&category==key}.coerceAtLeast(0)
+        val playingGroup=current?.takeIf{it.id!="cast"}?.group
         val hadFocus=rail.listView.hasFocus()
         val focusedIndex=rail.focusedPosition
-        rail.onFocusChanged={position->
-            val key=railEntries.getOrNull(position)?.first
-            if(key!=null){
-                if(key=="收藏频道"){if(!favoritesOnly){favoritesOnly=true;refresh(false)}}
-                else if(favoritesOnly||category!=key){category=key;favoritesOnly=false;refresh(false)}
-            }
-        }
-        rail.setRows(entries.map{(key,count)->
+        rail.onFocusChanged={position->entries.getOrNull(position)?.first?.let{selectGroup(it,false)}}
+        rail.setRows(entries.mapIndexed{index,(key,count)->
             val label=if(key=="收藏频道")"收藏" else key.ifEmpty{"默认"}
-            val selected=if(key=="收藏频道")favoritesOnly else !favoritesOnly&&category==key
-            com.tvbridge.browserui.UnifiedList.Row(label,value=count.toString(),checked=selected){
-                if(key=="收藏频道"){if(!favoritesOnly){favoritesOnly=true;refresh(false)}}
-                else if(favoritesOnly||category!=key){category=key;favoritesOnly=false;refresh(false)}
+            com.tvbridge.browserui.UnifiedList.Row(label,value=count.toString(),checked=index>0&&playingGroup!=null&&key==playingGroup){
+                selectGroup(key,true)
                 drawerList.focusInitial()
             }
         },initialPosition=if(hadFocus)focusedIndex else currentIndex)
-        if(hadFocus)rail.post{rail.focusRow(focusedIndex.coerceAtMost((entries.size-1).coerceAtLeast(0)))}
+        if(hadFocus)rail.syncSelection()
     }
     private var outsideDrawerGesture=false
     private var outsideDrawerX=0f
@@ -575,13 +576,6 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         PlaybackDiagnostics.load(phase,load.dataSpec.uri.toString(),load.uri.toString(),load.loadDurationMs,load.bytesLoaded,http?.responseCode,http?.headerFields?:load.responseHeaders,detail)
     }
     private fun liveFocusColors(normal:Int=Color.WHITE)=android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused),intArrayOf(android.R.attr.state_pressed),intArrayOf(android.R.attr.state_selected),intArrayOf()),intArrayOf(normal,normal,normal,normal))
-    private fun liveFocusBackground(normal:Int=Color.TRANSPARENT)=StateListDrawable().apply{
-        fun border(stroke:Float)=GradientDrawable().apply{setColor(normal);cornerRadius=dp(10).toFloat();setStroke(stroke.toInt(),0xf0ffffff.toInt())}
-        addState(intArrayOf(android.R.attr.state_focused),border(2.0f*NativeUi.scale(context)))
-        addState(intArrayOf(android.R.attr.state_pressed),border(2.0f*NativeUi.scale(context)))
-        addState(intArrayOf(android.R.attr.state_selected),border(2.0f*NativeUi.scale(context)))
-        addState(intArrayOf(),GradientDrawable().apply{setColor(normal);cornerRadius=dp(10).toFloat()})
-    }
     private fun showLiveDialog(builder:AlertDialog.Builder)=NativeUi.show(builder)
     private fun action(parent:LinearLayout,label:String,dark:Boolean=false,run:()->Unit):Button {
         val b=Button(context);if(android.os.Build.VERSION.SDK_INT>=21)b.backgroundTintList=null;if(android.os.Build.VERSION.SDK_INT>=21)b.stateListAnimator=null;if(android.os.Build.VERSION.SDK_INT>=21)b.elevation=0f;if(android.os.Build.VERSION.SDK_INT>=26)b.defaultFocusHighlightEnabled=false;b.text=label;b.includeFontPadding=false;AppIcons.bind(b,size=25f)
@@ -591,19 +585,33 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         b.setOnFocusChangeListener{_,focus->if(focus){ui.removeCallbacks(hide);ui.postDelayed(hide,6000)}}
         b.setOnClickListener{run()};NativeUi.touchClicks(b);b.isFocusableInTouchMode=true;parent.addView(b,LinearLayout.LayoutParams(-2,dp(32)).apply{marginEnd=dp(8)});return b
     }
-    fun refresh(rebuildFilters:Boolean=true){
+    fun refresh(){
+        pendingGroupSelect?.let{ui.removeCallbacks(it)};pendingGroupSelect=null
+        if(!repo.isLoaded){
+            if(current==null)showCover("加载中",true)
+            repo.whenLoaded{if(!released)refresh()}
+            return
+        }
         all=repo.allChannels()
+        if(current==null)showEmptyCover()
+        groupedChannels=all.groupBy{it.group}
         val empty=all.isEmpty()&&repo.favoriteChannelCount()==0&&current?.id!="cast"
         if(empty&&isAttachedToWindow){
             noSources?.invoke();return
         }
         val active=repo.activeSource()
-        val groupsNow=all.map{it.group}.distinct()
+        val groupsNow=groupedChannels.keys.toList()
         if(lastSource!=active){lastSource=active;val playingGroup=current?.id?.let{repo.findChannel(it)?.group};category=playingGroup?.takeIf{it in groupsNow}?:groupsNow.firstOrNull{it.isNotEmpty()}?:""}
         else if(category !in groupsNow)category=groupsNow.firstOrNull{it.isNotEmpty()}?:""
         if(current!=null&&current?.id!="cast"&&repo.findChannel(current!!.id)==null){cancelRecovery();nativePlayer?.stop();current=null;ui.removeCallbacks(timeout);showEmptyCover()}
-        shown=if(favoritesOnly)repo.favoriteChannels()else all.filter{it.group==category}
-        if(rebuildFilters)renderRail()else updateRailSelection()
+        renderRail()
+        renderChannels()
+        if(current!=null)refreshTitle()
+        maybeAutoRefreshSubscription()
+    }
+
+    private fun renderChannels(){
+        shown=if(favoritesOnly)repo.favoriteChannels()else groupedChannels[category].orEmpty()
         val playingIndex=shown.indexOfFirst{it.id==current?.id}
         val hadFocus=drawerList.listView.hasFocus()
         val focusedIndex=drawerList.focusedPosition
@@ -612,28 +620,42 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
                 repo.toggleFavorite(channel.id);refresh();true
             }){play(channel,true)}
         },initialPosition=if(hadFocus)focusedIndex else playingIndex)
-        if(hadFocus&&shown.isNotEmpty())drawerList.post{drawerList.focusRow(focusedIndex.coerceAtMost(shown.lastIndex))}
-        if(current!=null)refreshTitle()
-        maybeAutoRefreshSubscription()
+        if(hadFocus&&shown.isEmpty())rail.focusInitial()
     }
     private fun maybeAutoRefreshSubscription(){
-        if(android.os.Build.VERSION.SDK_INT<=23||NativePlayback.lowRam(context))return
-        if(!autoRefreshTried.compareAndSet(false,true))return
-        val source=repo.sourceList().firstOrNull{it.url==repo.activeSource()}?:return
+        if(castOnly||!repo.isLoaded)return
+        val deferUntilExit=android.os.Build.VERSION.SDK_INT<=23||DeviceProfile.lowRam(context)
+        if(released!=deferUntilExit)return
+        val active=repo.activeSource()
+        val source=repo.sourceList().firstOrNull{it.url==active}?:return
         if(source.url=="local")return
         if(System.currentTimeMillis()-source.updated<12*3600_000L)return
+        if(!autoRefreshTried.add(source.url))return
+        if(released){
+            val repository=repo
+            val app=context.applicationContext
+            AppThreads.onIo{
+                val memory=android.app.ActivityManager.MemoryInfo()
+                (app.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.getMemoryInfo(memory)
+                if(!memory.lowMemory)repository.subscribe(source.url,expected=source)
+            }
+            return
+        }
         val before=source.channels
-        AppThreads.onIo(onRejected={autoRefreshTried.set(false)}){
-            if(repo.subscribe(source.url)&&!released){
+        AppThreads.onIo(onRejected={autoRefreshTried.remove(source.url)}){
+            if(repo.subscribe(source.url,expected=source)&&!released){
                 val after=repo.sourceList().firstOrNull{it.url==source.url}?.channels
-                if(after!=null&&after!=before)ui.post{if(!released)refresh()}
+                if(after!=null&&after!=before)ui.post{if(!released&&repo.activeSource()==source.url)refresh()}
             }
         }
     }
     fun playCast(player:androidx.media3.exoplayer.ExoPlayer,channel:LiveChannel){
+        cancelRecovery();playbackEpoch++;multicastFor(null)
+        ui.removeCallbacks(timeout);ui.removeCallbacks(stablePlayback);ui.removeCallbacks(commitChannel);ui.removeCallbacks(selectNumber);pendingChannel=null
         val old=nativePlayer
         if(old!=null&&old!==player){
-            if(externalPlayer){playerView.player=null;detachCastListener(old)}
+            playerView.player=null
+            if(externalPlayer){detachCastListener(old)}
             else{runCatching{old.stop()};old.release()}
         }
         playerView.player=player
@@ -671,16 +693,25 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     fun play(channel:LiveChannel,full:Boolean=false){
         ui.removeCallbacks(commitChannel);pendingChannel=null
         if(externalPlayer&&(channel.id!="cast"||channel.streams!=current?.streams)){releaseCastPlayer();onCastInterrupted?.invoke()}
-        if(current?.id==channel.id&&current?.streams==channel.streams){if(full)closePanels();if(player.playbackState==Player.STATE_IDLE||player.playerError!=null){routes.manual();recovery.reset();lastFailure="";resetAttempt();startLine()};return}
+        if(current?.id==channel.id&&current?.streams==channel.streams){
+            if(full)closePanels()
+            val existing=nativePlayer
+            if(existing==null||existing.playbackState==Player.STATE_IDLE||existing.playerError!=null){
+                routes.manual();recovery.reset();lastFailure="";resetAttempt();startLine()
+            }else if(!paused&&channel.id!="cast"&&!existing.playWhenReady)existing.play()
+            return
+        }
         if((current?.id=="cast")!=(channel.id=="cast"))buildControls(channel.id=="cast")
         cancelRecovery();repo.rememberChannel(channel.id);current=channel;line=routes.begin(channel);recovery.reset();lastFailure="";resetAttempt();paused=false;drawer.visibility=View.GONE
-        if(!favoritesOnly&&channel.id!="cast"&&channel.group!=category&&all.any{it.group==channel.group}){category=channel.group;refresh(false)}
+        if(!favoritesOnly&&channel.id!="cast"&&channel.group!=category&&all.any{it.group==channel.group}){category=channel.group;refresh()}
+        else if(channel.id!="cast")renderRail()
         if(full)closePanels()
         startLine();drawerList.syncSelection()
     }
     private fun startLine(){
         val channel=current?:return;val url=channel.streams.getOrNull(line)?:return
         cancelRecovery();playbackEpoch++;liveEdgeRetryDelay=300L
+        if(afrEnabled)PlaybackFrameRate.clear(playerView)
         openedAt=SystemClock.elapsedRealtime()
         readySince=0
         ui.removeCallbacks(stablePlayback)
@@ -702,7 +733,8 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
             PlaybackDiagnostics.update("afrEnabled",afrEnabled)
             PlaybackDiagnostics.update("sdkInt",Build.VERSION.SDK_INT)
             PlaybackDiagnostics.update("rtspTcp",attempts.rtspTcp)
-            player.setMediaSource(NativePlayback.source(context,url,attempts));player.prepare();if(current?.id=="cast"&&parkedPosition>0){player.seekTo(parkedPosition);parkedPosition=0};player.playWhenReady=true;ui.postDelayed(timeout,20000);fullTitle.visibility=View.VISIBLE;ui.removeCallbacks(hide);ui.postDelayed(hide,1800)
+            transfer=if(current?.id=="cast")null else NativePlayback.TransferProgress()
+            player.setMediaSource(NativePlayback.source(context,url,attempts,transfer));player.prepare();if(current?.id=="cast"&&parkedPosition>0){player.seekTo(parkedPosition);parkedPosition=0};player.playWhenReady=true;ui.postDelayed(timeout,20000);fullTitle.visibility=View.VISIBLE;ui.removeCallbacks(hide);ui.postDelayed(hide,1800)
         }catch(t:Throwable){
             android.util.Log.w("TVBridgePlayer","startLine failed: ${t.javaClass.simpleName} ${t.message}")
             failLine()
@@ -788,17 +820,32 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     private var lastChannelStep=Long.MIN_VALUE/2
     private fun sources(){
         groupPopup?.dismiss();val entries=repo.sourceList()
-        val activeNow=repo.activeSource();val manageable=activeNow!="local";val labels=entries.map{"${it.name} · ${it.channels.size} 台"}+(if(manageable)listOf("更新订阅","删除当前源")else emptyList());val rowH=if(touchDevice)42 else 36
-        val unified=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(rowHeightDp=rowH,gapDp=0,paddingDp=8,panelBackground=false,rowPaddingDp=12,rowBackground={_,scale,current->PlaybackButtonStyle.listRowStateListLegacy(scale,16f,current=current)},checkDrawable={AppIcons.Vector("check"){Color.WHITE}}))
+        val activeNow=repo.activeSource();val selected=entries.firstOrNull{it.url==activeNow&&it.url!="local"};val labels=entries.map{"${it.name} · ${it.channels.size} 台"}+(if(selected!=null)listOf("更新订阅","删除当前源")else emptyList());val rowH=if(touchDevice)42 else 36
+        val unified=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(rowHeightDp=rowH,gapDp=0,paddingDp=8,panelBackground=false,rowPaddingDp=12,rowBackground={_,scale,_->PlaybackButtonStyle.listRowStateListLegacy(scale,16f)},checkDrawable={AppIcons.Vector("check"){Color.WHITE}}))
         unified.background=PlaybackButtonStyle.panelBackgroundLegacy(NativeUi.scale(context),18f)
         val maxVisible=((250-16)/rowH).coerceAtLeast(1)
         unified.setRows(labels.mapIndexed{index,label->
-            com.tvbridge.browserui.UnifiedList.Row(label,checked=entries.getOrNull(index)?.url==repo.activeSource()){
+            com.tvbridge.browserui.UnifiedList.Row(label,checked=entries.getOrNull(index)?.url==activeNow){
                 groupPopup?.dismiss()
                 when{
-                    index<entries.size->{repo.selectSource(entries[index].url);favoritesOnly=false;refresh();all.firstOrNull()?.let{play(it,true)}}
-                    index==entries.size->{val active=repo.activeSource();if(active!="local")AppThreads.onIo{repo.subscribe(active);ui.post{if(!released){refresh();NativeUi.notice(context,repo.lastMessage)}}}}
-                    else->showLiveDialog(AlertDialog.Builder(context).setMessage("删除当前直播源？").setPositiveButton("删除"){_,_->repo.removeSource(repo.activeSource());refresh();all.firstOrNull()?.let{play(it,true)}}.setNegativeButton("取消",null))
+                    index<entries.size->{
+                        val ok=repo.selectSource(entries[index].url)
+                        if(ok)favoritesOnly=false
+                        refresh()
+                        if(ok)all.firstOrNull()?.let{play(it,true)}
+                    }
+                    selected==null->refresh()
+                    index==entries.size->AppThreads.onIo{
+                        repo.subscribe(selected.url,expected=selected)
+                        val message=repo.lastMessage
+                        ui.post{if(!released){refresh();NativeUi.notice(context,message)}}
+                    }
+                    else->showLiveDialog(AlertDialog.Builder(context).setMessage("删除直播源「${selected.name}」？").setPositiveButton("删除"){_,_->
+                        val removed=repo.removeSource(selected.url,selected)
+                        refresh()
+                        if(removed)all.firstOrNull()?.let{play(it,true)}
+                        else NativeUi.notice(context,"直播源已变化，请重新选择")
+                    }.setNegativeButton("取消",null))
                 }
             }
         },maxVisible)
@@ -826,8 +873,8 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         }
         if(isDlnaCastActive)scheduleCastHide()else if(!focus)ui.postDelayed(hide,5000)
     }
-    private fun hideControls(){closeCastSpeedList(false);stopCastSeekEditing();noteControlFocus();ui.removeCallbacks(hide);overlay.visibility=View.GONE;fullTitle.visibility=View.GONE;isFocusableInTouchMode=true;requestFocus()}
-    private fun showDrawer(){if(current?.id=="cast")return;noteControlFocus();ui.removeCallbacks(hide);overlay.visibility=View.GONE;fullTitle.visibility=View.GONE;current?.let{ch->if(all.any{it.group==ch.group}&&(favoritesOnly||category!=ch.group)){favoritesOnly=false;category=ch.group;refresh()}};drawer.visibility=View.VISIBLE;val playingIndex=shown.indexOfFirst{it.id==current?.id};drawerList.post{drawerList.focusRow(playingIndex.coerceAtLeast(0))}}
+    private fun hideControls(){ui.removeCallbacks(castOsdTick);closeCastSpeedList(false);stopCastSeekEditing();noteControlFocus();ui.removeCallbacks(hide);overlay.visibility=View.GONE;fullTitle.visibility=View.GONE;isFocusableInTouchMode=true;requestFocus()}
+    private fun showDrawer(){if(current?.id=="cast")return;noteControlFocus();ui.removeCallbacks(hide);overlay.visibility=View.GONE;fullTitle.visibility=View.GONE;current?.let{ch->if(all.any{it.group==ch.group}&&(favoritesOnly||category!=ch.group)){favoritesOnly=false;category=ch.group;refresh()}};drawer.visibility=View.VISIBLE;val playingIndex=shown.indexOfFirst{it.id==current?.id};drawerList.post{if(drawer.isShown){if(shown.isEmpty())rail.focusInitial() else drawerList.focusRow(playingIndex)}}}
     fun back():Boolean{if(isDlnaCastActive){if(castSpeedList!=null){closeCastSpeedList();return true};if(castSeekEditing){stopCastSeekEditing();scheduleCastHide();return true};if(overlay.visibility==View.VISIBLE){hideControls();return true};(onCastInterrupted?:exit)();return true};if(groupPopup?.isShowing==true){groupPopup?.dismiss();return true};if(drawer.visibility==View.VISIBLE){drawer.visibility=View.GONE;hideControls();return true};if(overlay.visibility==View.VISIBLE){hideControls();return true};return false}
     private var channelDigits=""
     private val selectNumber=Runnable{
@@ -868,12 +915,29 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
                 return false
             }
             if(code==KeyEvent.KEYCODE_DPAD_RIGHT){
-                if(inRail){drawerList.focusInitial();return true}
+                if(inRail){
+                    pendingGroupSelect?.let{ui.removeCallbacks(it);it.run()}
+                    drawerList.focusInitial()
+                    return true
+                }
                 if(drawerList.listView.hasFocus())return true
                 return false
             }
             if(code==KeyEvent.KEYCODE_DPAD_UP||code==KeyEvent.KEYCODE_DPAD_DOWN||code==KeyEvent.KEYCODE_DPAD_CENTER||code==KeyEvent.KEYCODE_ENTER){
-                if(rail.listView.hasFocus())return rail.handleKeyCode(code,repeatCount)
+                if(sourceButton.hasFocus()){
+                    when(code){
+                        KeyEvent.KEYCODE_DPAD_DOWN->rail.focusRow(0)
+                        KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER->if(repeatCount==0)sourceButton.performClick()
+                    }
+                    return true
+                }
+                if(rail.listView.hasFocus()){
+                    if(code==KeyEvent.KEYCODE_DPAD_UP&&rail.focusedPosition==0){
+                        sourceButton.requestFocusFromTouch()
+                        return true
+                    }
+                    return rail.handleKeyCode(code,repeatCount)
+                }
                 if(drawerList.listView.hasFocus())return drawerList.handleKeyCode(code,repeatCount)
                 return false
             }
@@ -1022,7 +1086,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         castTrack.progress=played
         castTrack.secondaryProgress=buffered.coerceIn(played,1000)
     }
-    fun command(cmd:String,value:String):Boolean{if(released)return false;if(externalPlayer&&cmd in listOf("liveNext","livePrev","liveLine","liveFull"))return false;return when(cmd){"videoToggle"->{if(isDlnaCastActive){val s=CastReceiver.castSession();when(s?.state){TransportState.PLAYING->s.pause();TransportState.PAUSED_PLAYBACK->s.resume();else->{}}}else{if(player.playWhenReady)player.pause()else player.play()};updateCastToggleLabel();true};"videoPause"->{if(isDlnaCastActive)CastReceiver.castSession()?.pause()else player.pause();updateCastToggleLabel();true};"videoBack"->{castSeekBy(-10000);true};"videoForward"->{castSeekBy(10000);true};"videoFull"->{showControls();true};"liveNext"->{stepChannel(1);true};"livePrev"->{stepChannel(-1);true};"liveLine"->{nextLine();true};"liveFull"->{showDrawer();true};"volumeUp","volumeDown"->{adjustVolume(cmd=="volumeUp");true};else->false}}
+    fun command(cmd:String,value:String):Boolean{if(released)return false;if(externalPlayer&&cmd in listOf("liveNext","livePrev","liveLine","liveFull"))return false;return when(cmd){"videoToggle"->{if(isDlnaCastActive){val s=CastReceiver.castSession();when(s?.state){TransportState.PLAYING->s.pause();TransportState.PAUSED_PLAYBACK->s.resume();else->{}}}else{val active=nativePlayer;if(active!=null){if(active.playWhenReady)active.pause()else active.play()}else if(current!=null)startLine()};updateCastToggleLabel();true};"videoPause"->{if(isDlnaCastActive)CastReceiver.castSession()?.pause()else nativePlayer?.pause();updateCastToggleLabel();true};"videoBack"->{castSeekBy(-10000);true};"videoForward"->{castSeekBy(10000);true};"videoFull"->{showControls();true};"liveNext"->{stepChannel(1);true};"livePrev"->{stepChannel(-1);true};"liveLine"->{nextLine();true};"liveFull"->{showDrawer();true};"volumeUp","volumeDown"->{adjustVolume(cmd=="volumeUp");true};else->false}}
     private fun adjustVolume(up: Boolean) {
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         runCatching {
@@ -1036,14 +1100,65 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         }
     }
     private fun updateAwake(){keepScreenOn=!released&&!paused&&nativePlayer?.let{it.isPlaying||(it.playWhenReady&&it.playbackState==Player.STATE_BUFFERING)}==true}
-    fun pause(){readySince=0;rebufferAt=null;ui.removeCallbacks(rebufferCover);ui.removeCallbacks(stablePlayback);ui.removeCallbacks(commitChannel);pendingChannel=null;ui.removeCallbacks(selectNumber);channelDigits="";multicastFor(null);resumePlayback=nativePlayer?.playWhenReady==true;paused=true;cancelRecovery();if(isDlnaCastActive)CastReceiver.castSession()?.pause()else nativePlayer?.pause();updateAwake();ui.removeCallbacks(timeout);ui.removeCallbacks(hide)}
+    fun pause(){
+        if(released||paused)return
+        paused=true
+        resumePlayback=nativePlayer?.playWhenReady==true
+        readySince=0;rebufferAt=null;pendingChannel=null;channelDigits=""
+        ui.removeCallbacks(rebufferCover)
+        ui.removeCallbacks(stablePlayback)
+        ui.removeCallbacks(commitChannel)
+        ui.removeCallbacks(selectNumber)
+        ui.removeCallbacks(castOsdTick)
+        ui.removeCallbacks(timeout)
+        ui.removeCallbacks(hide)
+        multicastFor(null)
+        cancelRecovery()
+        if(isDlnaCastActive)CastReceiver.castSession()?.pause() else nativePlayer?.pause()
+        updateAwake()
+    }
     fun releaseInBackground(){
         if(released||!paused||externalPlayer)return
         parkedPosition=if(current?.id=="cast")nativePlayer?.currentPosition?:parkedPosition else 0L
+        if(afrEnabled)PlaybackFrameRate.clear(playerView)
         playerView.player=null
         val previous=nativePlayer;nativePlayer=null;previous?.release()
         softwarePlayer=0;keepScreenOn=false
     }
-    fun resume(){if(!released&&paused&&current!=null){paused=false;multicastFor(current?.streams?.getOrNull(line));if(nativePlayer==null){startLine();if(!resumePlayback)nativePlayer?.pause()}else if(resumePlayback){if(current?.id!="cast")player.seekToDefaultPosition();if(isDlnaCastActive)CastReceiver.castSession()?.resume()else{if(player.playerError!=null)player.prepare();player.play()};if(!externalPlayer)ui.postDelayed(timeout,20000)};updateAwake()}}
-    fun stop(){ui.removeCallbacks(selectNumber);channelDigits="";multicastFor(null);groupPopup?.dismiss();released=true;keepScreenOn=false;loading.visibility=View.GONE;ui.removeCallbacksAndMessages(null);playerView.player=null;if(externalPlayer){nativePlayer?.let{detachCastListener(it)};nativePlayer=null;externalPlayer=false}else{nativePlayer?.release();nativePlayer=null}}
+    fun resume(){
+        if(released||!paused)return
+        paused=false
+        val channel=current?:return
+        multicastFor(channel.streams.getOrNull(line))
+        if(nativePlayer==null){
+            if(resumePlayback)startLine()
+        }else if(resumePlayback){
+            val now=SystemClock.elapsedRealtime();bufferingAt=now;mediaProgressAt=now
+            if(channel.id!="cast")player.seekToDefaultPosition()
+            if(isDlnaCastActive)CastReceiver.castSession()?.resume() else{
+                if(player.playerError!=null)player.prepare()
+                player.play()
+                ui.postDelayed(timeout,20000)
+            }
+        }
+        if(isDlnaCastActive&&overlay.visibility==View.VISIBLE)showControls(false)
+        updateAwake()
+    }
+    fun stop(){
+        if(released)return
+        released=true
+        pendingGroupSelect?.let{ui.removeCallbacks(it)};pendingGroupSelect=null
+        multicastFor(null)
+        groupPopup?.dismiss()
+        keepScreenOn=false
+        loading.visibility=View.GONE
+        if(afrEnabled)PlaybackFrameRate.clear(playerView)
+        if(externalPlayer)releaseCastPlayer() else{
+            playerView.player=null
+            nativePlayer?.release()
+            nativePlayer=null
+        }
+        ui.removeCallbacksAndMessages(null)
+        maybeAutoRefreshSubscription()
+    }
 }

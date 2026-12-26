@@ -47,7 +47,11 @@ class MulticastDnsResponder(
             multicastSocket.timeToLive = 255
             if (networkInterface != null) {
                 multicastSocket.networkInterface = networkInterface
-                multicastSocket.joinGroup(InetSocketAddress(InetAddress.getByName(GROUP), PORT), networkInterface)
+                try {
+                    multicastSocket.joinGroup(InetSocketAddress(InetAddress.getByName(GROUP), PORT), networkInterface)
+                } catch (_: IOException) {
+                    multicastSocket.joinGroup(InetAddress.getByName(GROUP))
+                }
             } else {
                 multicastSocket.joinGroup(InetAddress.getByName(GROUP))
             }
@@ -143,6 +147,7 @@ class MulticastDnsResponder(
         while (i < questionCount && position < length) {
             val name = StringBuilder()
             position = readName(data, position, length, name)
+            if (position + 4 > length) break
             val type = readShort(data, position)
             val questionClass = readShort(data, position + 2)
             position += 4
@@ -404,15 +409,21 @@ class MulticastDnsResponder(
                     break
                 }
                 if ((length and 0xC0) == 0xC0) {
-                    if (++jumps > 16) {
-                        throw IOException("Name compression loop")
+                    if (++jumps > 16 || position + 1 >= limit) {
+                        throw IOException("Invalid name compression pointer")
                     }
                     val pointer = ((length and 0x3F) shl 8) or (data[position + 1].toInt() and 0xFF)
+                    if (pointer >= limit) {
+                        throw IOException("Name compression pointer out of bounds")
+                    }
                     if (end < 0) {
                         end = position + 2
                     }
                     position = pointer
                     continue
+                }
+                if (position + 1 + length > limit) {
+                    throw IOException("DNS label exceeds packet bounds")
                 }
                 if (name.isNotEmpty()) {
                     name.append('.')

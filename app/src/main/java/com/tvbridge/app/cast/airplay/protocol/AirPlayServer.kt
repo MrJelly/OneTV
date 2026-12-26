@@ -25,9 +25,6 @@ class AirPlayServer(
     private val raopTxtRecord: ByteArray = MulticastDnsResponder.encodeTxtRecord(configuration.raopTxt())
 
     private var serverSocket: ServerSocket? = null
-    private var acceptThread: Thread? = null
-    @Volatile
-    private var running = false
     private val connections = ArrayList<Connection>()
     private var streamingConnection: Connection? = null
     private var activeAudioReceiver: AudioStreamReceiver? = null
@@ -40,24 +37,26 @@ class AirPlayServer(
     @Synchronized
     @Throws(IOException::class)
     fun start() {
+        if (serverSocket != null) return
         val socket = ServerSocket()
-        socket.reuseAddress = true
-        socket.bind(InetSocketAddress(configuration.controlPort))
-        serverSocket = socket
-        running = true
-        val thread = Thread({ acceptLoop() }, "AirPlayAccept")
-        acceptThread = thread
-        thread.start()
+        try {
+            socket.reuseAddress = true
+            socket.bind(InetSocketAddress(configuration.controlPort))
+            Thread({ acceptLoop(socket) }, "AirPlayAccept").start()
+            serverSocket = socket
+        } finally {
+            if (serverSocket !== socket) socket.close()
+        }
     }
 
     fun stop() {
         val open: List<Connection>
         synchronized(this) {
-            running = false
             try {
                 serverSocket?.close()
             } catch (_: IOException) {
             }
+            serverSocket = null
             open = ArrayList(connections)
         }
         for (connection in open) {
@@ -70,14 +69,17 @@ class AirPlayServer(
         current?.close()
     }
 
-    private fun acceptLoop() {
-        while (running) {
+    private fun acceptLoop(server: ServerSocket) {
+        while (!server.isClosed) {
             try {
-                val socket = serverSocket!!.accept()
+                val socket = server.accept()
                 socket.tcpNoDelay = true
                 val connection = Connection(socket)
                 val accepted = synchronized(this) {
-                    if (connections.size >= MAXIMUM_CONNECTIONS) {
+                    if (serverSocket !== server) {
+                        socket.close()
+                        false
+                    } else if (connections.size >= MAXIMUM_CONNECTIONS) {
                         ReceiverLog.w(TAG, "Refusing connection from " + connection.remoteAddress + ": too many open")
                         socket.close()
                         false
@@ -90,19 +92,17 @@ class AirPlayServer(
                 val thread = Thread({ connection.run() }, "AirPlayConnection-" + socket.inetAddress.hostAddress)
                 thread.start()
             } catch (error: IOException) {
-                if (running) {
+                if (!server.isClosed) {
                     ReceiverLog.w(TAG, "Accept failed", error)
                 }
             }
         }
     }
 
-    @Synchronized
-    private fun claimStreaming(connection: Connection) {
-        val previous = streamingConnection
-        streamingConnection = connection
-        if (previous != null && previous !== connection) {
-            previous.stopStreams()
+    private fun stopAudioReceiver(receiver: AudioStreamReceiver) {
+        synchronized(audioLock) {
+            receiver.stop()
+            if (activeAudioReceiver === receiver) activeAudioReceiver = null
         }
     }
 
@@ -206,10 +206,10 @@ class AirPlayServer(
         }
 
         fun close() {
-            if (closed) {
-                return
+            synchronized(this) {
+                if (closed) return
+                closed = true
             }
-            closed = true
             try {
                 socket.close()
             } catch (_: IOException) {
@@ -233,7 +233,7 @@ class AirPlayServer(
             }
             val audio = audioReceiver
             if (audio != null) {
-                audio.stop()
+                stopAudioReceiver(audio)
                 audioReceiver = null
                 listener.onAudioStopped()
                 any = true
@@ -247,15 +247,20 @@ class AirPlayServer(
         }
 
         private fun acquireClaim(response: ControlMessage.Response): Boolean {
-            if (arbiter.isOwner(claim)) return true
-            val granted = arbiter.tryClaim(CastKind.AIRPLAY, this, pairing.isVerified())
-            if (granted == null) {
-                response.status(453, "Not Enough Bandwidth")
-                response.closeAfterSending = true
-                return false
+            val previous = synchronized(this) {
+                if (closed) return false
+                if (arbiter.isOwner(claim)) return true
+                synchronized(this@AirPlayServer) {
+                    claim = arbiter.tryClaim(CastKind.AIRPLAY, this, pairing.isVerified())
+                    if (claim == null) {
+                        response.status(453, "Not Enough Bandwidth")
+                        response.closeAfterSending = true
+                        return false
+                    }
+                    streamingConnection.also { streamingConnection = this }
+                }
             }
-            claim = granted
-            claimStreaming(this)
+            if (previous !== this) previous?.stopStreams()
             return true
         }
 
@@ -468,9 +473,10 @@ class AirPlayServer(
 
                 val clientTimingPort = portValue(body["timingPort"])
                 synchronized(this) {
+                    check(!closed && arbiter.isOwner(claim))
                     val timing = TimingClient(socket.inetAddress, clientTimingPort)
-                    timing.start()
                     timingClient = timing
+                    timing.start()
                     reply["timingPort"] = timing.localPort().toLong()
                 }
                 reply["eventPort"] = 0L
@@ -497,7 +503,7 @@ class AirPlayServer(
                         val connectionIdentifier = longValue(stream["streamConnectionID"])
                         val decryptor = MediaKeys.MirrorDecryptor(key, connectionIdentifier)
                         synchronized(this) {
-                            check(!closed) { "Connection already closed" }
+                            check(!closed && arbiter.isOwner(claim))
                             val mirror = MirrorStreamReceiver(decryptor, listener, socket.inetAddress) { ended ->
                                 synchronized(this) {
                                     if (mirrorReceiver === ended) {
@@ -515,8 +521,8 @@ class AirPlayServer(
                             mirrorReceiver?.stop()
                             mirrorReceiver = mirror
                             replyStream["dataPort"] = mirror.localPort().toLong()
+                            listener.onMirroringStarted()
                         }
-                        listener.onMirroringStarted()
                         replyStream["type"] = 110L
                     } else if (type == 96L) {
                         val compressionType = longValue(stream["ct"]).toInt()
@@ -529,9 +535,9 @@ class AirPlayServer(
                         val reorderWindow = if (compressionType == 8) 6 else 24
                         val iv = audioInitializationVector ?: throw IllegalStateException("Audio SETUP before session SETUP")
                         val decryptor = MediaKeys.AudioDecryptor(key, iv)
-                        listener.onAudioStarted(compressionType, samplesPerFrame, usingScreen || compressionType == 8)
                         synchronized(this) {
-                            audioReceiver?.stop()
+                            check(!closed && arbiter.isOwner(claim))
+                            audioReceiver?.let(::stopAudioReceiver)
                             val audio = AudioStreamReceiver(
                                 decryptor,
                                 listener,
@@ -540,6 +546,7 @@ class AirPlayServer(
                                 reorderWindow
                             )
                             audioReceiver = audio
+                            listener.onAudioStarted(compressionType, samplesPerFrame, usingScreen || compressionType == 8)
                             activateAudioReceiver(audio)
                             audio.start()
                             replyStream["dataPort"] = audio.dataPort().toLong()
@@ -592,7 +599,7 @@ class AirPlayServer(
             synchronized(this) {
                 val audio = audioReceiver
                 if (teardownAudio && audio != null) {
-                    audio.stop()
+                    stopAudioReceiver(audio)
                     audioReceiver = null
                     listener.onAudioStopped()
                 }

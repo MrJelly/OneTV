@@ -169,7 +169,7 @@ object SystemCleaner {
         val protected = systemProtectedPackages(appContext)
         val pm = appContext.packageManager
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        if (am != null) {
+        if (am != null && Build.VERSION.SDK_INT < 34) {
             val installed = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
             for (app in installed) {
                 val isSystemOnly = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&

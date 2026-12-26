@@ -19,6 +19,7 @@ internal object AirPlayReceiver {
     private var app: Context? = null
     private var deviceName: String? = null
     private var pending: MirrorReceiver? = null
+    private val finishPicture = Runnable { clearPicture() }
     private val surfaceTimeout = Runnable { if (pending != null) disconnect() }
     private var width = 0
     private var height = 0
@@ -35,7 +36,8 @@ internal object AirPlayReceiver {
             lateinit var source: MirrorReceiver
             source = MirrorReceiver(application, name, { _, playing ->
                 if (receiver === source) {
-                    if (playing) requestPicture(source) else clearPicture()
+                    main.removeCallbacks(finishPicture)
+                    if (playing) requestPicture(source) else main.postDelayed(finishPicture, 250L)
                 }
             }, { w, h ->
                 if (receiver === source) {
@@ -43,6 +45,8 @@ internal object AirPlayReceiver {
                     height = h
                     Hub.activity?.updateMirrorSize(w, h)
                 }
+            }, {
+                if (receiver === source) Hub.activity?.mirrorFirstFrame()
             })
             receiver = source
             source.start()
@@ -80,6 +84,7 @@ internal object AirPlayReceiver {
     }
 
     private fun clearPicture() {
+        main.removeCallbacks(finishPicture)
         main.removeCallbacks(surfaceTimeout)
         (pending ?: receiver)?.onPanelHidden()
         pending = null

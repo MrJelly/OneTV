@@ -16,7 +16,7 @@ internal object BrowserChromeStyle {
     fun background(view: View) = PlaybackButtonStyle.panelBackground(NativeUi.scale(view.context), RADIUS_DP)
 }
 
-internal object BrowserDropdown {
+internal class BrowserDropdown {
     class Row(
         val label: String,
         val value: String? = null,
@@ -66,7 +66,7 @@ internal object BrowserDropdown {
         if (focused is android.widget.EditText) focused.clearFocus()
         (anchor.context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
             ?.hideSoftInputFromWindow(anchor.windowToken, 0)
-        if (anchor.isShown) { anchor.isFocusable = true; anchor.isFocusableInTouchMode = true; anchor.requestFocusFromTouch() }
+        if (anchor.isShown) anchor.requestFocusFromTouch()
     }
 
     fun dismiss() {
@@ -169,6 +169,7 @@ internal object BrowserDropdown {
     }
 
     fun show(activity: Activity, anchor: View, widthDp: Int, rows: List<Row>, outsideTouchable: Boolean = true, showAbove: Boolean = false): Boolean {
+        if (activity.isFinishing || activity.isDestroyed || !anchor.isAttachedToWindow) return false
         if (isShowingFor(anchor)) {
             dismiss()
             return false
@@ -205,7 +206,7 @@ internal object BrowserDropdown {
         val totalH = panel.contentHeight(visibleRows)
         val shell = object : android.widget.FrameLayout(activity) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-                handleKey(event) || super.dispatchKeyEvent(event)
+                com.tvbridge.browserui.RemotePress.shared.consume(event,DesktopGuardService::checkKeyDelivery) || handleKey(event) || super.dispatchKeyEvent(event)
         }
         shell.systemUiVisibility = activity.window.decorView.systemUiVisibility
         shell.addView(panel, android.widget.FrameLayout.LayoutParams(-1, -2))
@@ -251,6 +252,12 @@ internal object BrowserDropdown {
                 visibilityListener?.invoke(false)
             }
         }
+        try {
+            val y = if (showAbove) -(totalH + anchor.height + dp(4)) else dp(4)
+            popup.showAsDropDown(anchor, anchor.width - popupWidth, y)
+        } catch (_: android.view.WindowManager.BadTokenException) {
+            return false
+        }
         window = popup
         owner = anchor
         panelView = panel
@@ -258,11 +265,6 @@ internal object BrowserDropdown {
         dotView = dot
         outsideAnchor.clear()
         outsideAt = 0L
-        if (showAbove) {
-            popup.showAsDropDown(anchor, anchor.width - popupWidth, -(totalH + anchor.height + dp(4)))
-        } else {
-            popup.showAsDropDown(anchor, anchor.width - popupWidth, dp(4))
-        }
         visibilityListener?.invoke(true)
         shell.post { applyDot() }
         shell.post { if (window === popup) panel.focusInitial() }

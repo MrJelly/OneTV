@@ -10,6 +10,9 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.common.C
 import androidx.media3.common.ParserException
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
@@ -33,28 +36,39 @@ object NativePlayback {
     }
 
     fun softwareAvailable():Boolean=NativeDecoders.available()
-    internal fun lowRam(context: Context): Boolean = android.os.Build.VERSION.SDK_INT <= 21 ||
-        (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
-
     fun loadControl(context:Context,startupMs:Int=2000,live:Boolean=false):DefaultLoadControl {
-        val lowRam = lowRam(context)
+        val lowRam = DeviceProfile.lowRam(context) || Runtime.getRuntime().maxMemory() <= 128L * 1024 * 1024
         val lowLatency = live && android.os.Build.VERSION.SDK_INT > 23 && !lowRam
         return DefaultLoadControl.Builder()
-            .setBufferDurationsMs(if(lowLatency)8_000 else 15_000,if(lowLatency)20_000 else if(lowRam)30_000 else 45_000,startupMs,if(lowLatency)3_000 else 5_000)
-            .setTargetBufferBytes((if(lowRam)24 else 48)*1024*1024)
+            .setBufferDurationsMs(if(lowLatency)8_000 else 15_000,if(lowLatency)20_000 else if(lowRam)25_000 else 40_000,startupMs,if(lowLatency)3_000 else 5_000)
+            .setTargetBufferBytes((if(lowRam)12 else 24)*1024*1024)
             .setPrioritizeTimeOverSizeThresholds(lowLatency).build()
     }
     fun liveConfiguration():MediaItem.LiveConfiguration = MediaItem.LiveConfiguration.Builder()
         .setTargetOffsetMs(12_000).setMinPlaybackSpeed(0.98f).setMaxPlaybackSpeed(1.02f).build()
-    fun player(context:Context,softwareTracks:Int=0,startupMs:Int=2000,live:Boolean=false,asyncCodecQueue:Boolean=false):ExoPlayer {
+    fun player(context:Context,softwareTracks:Int=0,startupMs:Int=2000,live:Boolean=false,asyncCodecQueue:Boolean=false,television:Boolean=false):ExoPlayer {
         val renderers=NativeDecoders.renderers(context,softwareTracks,asyncCodecQueue)
         renderers.setEnableDecoderFallback(true)
         return ExoPlayer.Builder(context,renderers)
-            .setLoadControl(loadControl(context,startupMs,live))
+            .setLoadControl(loadControl(context,startupMs,live && !television))
+            .apply {
+                if(television) setLivePlaybackSpeedControl(androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl.Builder()
+                    .setTargetLiveOffsetIncrementOnRebufferMs(2000L).build())
+            }
             .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
             .build()
     }
-    fun source(context:Context,url:String,attempt:PlaybackAttempts):MediaSource {
+    class TransferProgress : TransferListener {
+        @Volatile var lastByteAt=0L
+            private set
+        override fun onTransferInitializing(source:DataSource,dataSpec:DataSpec,isNetwork:Boolean) {}
+        override fun onTransferStart(source:DataSource,dataSpec:DataSpec,isNetwork:Boolean) {}
+        override fun onTransferEnd(source:DataSource,dataSpec:DataSpec,isNetwork:Boolean) {}
+        override fun onBytesTransferred(source:DataSource,dataSpec:DataSpec,isNetwork:Boolean,bytesTransferred:Int) {
+            if(isNetwork && bytesTransferred>0) lastByteAt=android.os.SystemClock.elapsedRealtime()
+        }
+    }
+    fun source(context:Context,url:String,attempt:PlaybackAttempts,progress:TransferProgress?=null):MediaSource {
         val request=StreamRequest.parse(url)
         val item=MediaItem.Builder()
             .setUri(request.url)
@@ -68,6 +82,7 @@ object NativePlayback {
             .setDefaultRequestProperties(request.headers)
             .setUserAgent(request.headers["User-Agent"]?:"One/0.16 AndroidTV").setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(8000).setReadTimeoutMs(30000)
+        if(progress!=null)http.setTransferListener(progress)
         val data=DefaultDataSource.Factory(context,http)
         return DefaultMediaSourceFactory(data).setLoadErrorHandlingPolicy(loadPolicy).createMediaSource(item)
     }

@@ -63,7 +63,7 @@ internal object LegacyTls {
         val certificates = mutableListOf<java.security.cert.Certificate>()
         var offset = 0
         while (offset < bundle.size) {
-            require(bundle[offset] == 0x30.toByte()) { "根证书包格式错误" }
+            require(offset + 2 <= bundle.size && bundle[offset] == 0x30.toByte()) { "根证书包格式错误" }
             val lengthByte = bundle[offset + 1].toInt() and 0xff
             val headerSize: Int
             val length: Int
@@ -72,7 +72,7 @@ internal object LegacyTls {
                 length = lengthByte
             } else {
                 val lengthBytes = lengthByte and 0x7f
-                require(lengthBytes in 1..3) { "根证书包格式错误" }
+                require(lengthBytes in 1..3 && offset + 2 + lengthBytes <= bundle.size) { "根证书包格式错误" }
                 headerSize = 2 + lengthBytes
                 length = (0 until lengthBytes).fold(0) { acc, i ->
                     (acc shl 8) or (bundle[offset + 2 + i].toInt() and 0xff)
@@ -106,7 +106,7 @@ internal object LegacyTls {
     internal class Factory(private val delegate: SSLSocketFactory = compatibleFactory()) : SSLSocketFactory() {
         private fun enabled(socket: java.net.Socket) = socket.also {
             if (it is SSLSocket) {
-                val allowed = if (Build.VERSION.SDK_INT < 21) setOf("TLSv1.2") else setOf("TLSv1.3", "TLSv1.2")
+                val allowed = setOf("TLSv1.3", "TLSv1.2")
                 val protocols = it.supportedProtocols.filter { v -> v in allowed }.toTypedArray()
                 if (protocols.isEmpty()) throw SSLProtocolException("此设备不支持 TLS 1.2")
                 it.enabledProtocols = protocols

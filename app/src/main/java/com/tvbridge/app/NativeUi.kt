@@ -33,13 +33,13 @@ object NativeUi {
             val unit=scale(activity)
             val inBrowser=activity.javaClass.name=="com.tvbridge.app.BrowserActivity"
             val label=android.widget.TextView(activity).apply{
-                text=message;gravity=Gravity.CENTER;maxLines=3;setTextColor(if(inBrowser)Color.WHITE else GlassUi.ink(activity));NativeUi.textSize(this,30f)
+                text=message;gravity=Gravity.CENTER;maxLines=3;if(inBrowser)maxWidth=((root.width.takeIf{it>0}?:(1920*unit).toInt())-(64*unit).toInt()).coerceAtMost((1280*unit).toInt()).coerceAtLeast((320*unit).toInt());setTextColor(if(inBrowser)Color.WHITE else GlassUi.ink(activity));NativeUi.textSize(this,30f)
                 setPadding((24*unit).toInt(),(16*unit).toInt(),(24*unit).toInt(),(16*unit).toInt())
                 background=if(inBrowser)com.tvbridge.browserui.PlaybackButtonStyle.panelBackground(unit,18f) else GlassUi.surface(this,22f,dense=true);isFocusable=false;isClickable=false
                 accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
                 alpha=0f;translationY=-24*unit
             }
-            root.addView(label,android.widget.FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply{topMargin=(28*unit).toInt();leftMargin=(32*unit).toInt();rightMargin=(32*unit).toInt()})
+            root.addView(label,android.widget.FrameLayout.LayoutParams(-2,-2,if(inBrowser)Gravity.CENTER else Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply{if(!inBrowser)topMargin=(28*unit).toInt();leftMargin=(32*unit).toInt();rightMargin=(32*unit).toInt()})
             noticeView=WeakReference(label);label.animate().alpha(1f).translationY(0f).setDuration(160).start()
             dismissNotice=Runnable{
                 dismissNotice=null
@@ -67,6 +67,10 @@ object NativeUi {
         view.isFocusableInTouchMode=false
         var longClicked=false
         val longPress=Runnable{if(view.isPressed&&view.isLongClickable)longClicked=view.performLongClick()}
+        view.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(v:View){}
+            override fun onViewDetachedFromWindow(v:View){v.removeCallbacks(longPress);v.isPressed=false}
+        })
         view.setOnTouchListener{target,event->
             if(!target.isEnabled)return@setOnTouchListener false
             when(event.actionMasked){
@@ -131,7 +135,7 @@ object NativeUi {
         if(video)button.setTextColor(Color.WHITE)else button.setTextColor(GlassUi.colors(context,dark?:HomeAppearance.dark(context)))
         button.setTypeface(null,android.graphics.Typeface.NORMAL)
     }
-    fun show(builder:AlertDialog.Builder,compact:Boolean=false,widthDp:Int?=null,anchor:View?=null,maxListHeightDp:Int?=null,initialFocus:View?=null,listIcons:List<String> = emptyList(),fillDetailWith:View?=null,browserStyle:Boolean=false,listItems:List<String>?=null,listAdapter:android.widget.ListAdapter?=null,onListItem:((Int)->Unit)?=null,listCurrentIndex:Int=-1):AlertDialog {
+    fun show(builder:AlertDialog.Builder,compact:Boolean=false,widthDp:Int?=null,anchor:View?=null,maxListHeightDp:Int?=null,initialFocus:View?=null,listIcons:List<String> = emptyList(),fillDetailWith:View?=null,browserStyle:Boolean=false,listItems:List<String>?=null,onListItem:((Int)->Unit)?=null,listCurrentIndex:Int=-1):AlertDialog {
         val video=browserStyle||GlassUi.video(builder.context)
         val dark=if(browserStyle)true else null
         val detail=GlassUi.activity(builder.context)?.window?.decorView?.findViewWithTag<View>(CONTROL_DETAIL)?.takeIf{it.isShown&&it.width>0&&it.height>0}
@@ -152,7 +156,7 @@ object NativeUi {
             value.window?.let{it.attributes=it.attributes.apply{alpha=0f;windowAnimations=0}}
             value.show()
         }
-        GlassUi.activity(value.context)?.let{activity->UiSounds.observe(activity,value.window!!.decorView);value.setOnKeyListener{_,_,event->UiSounds.key(activity,event);false}}
+        GlassUi.activity(value.context)?.let{activity->UiSounds.observe(activity,value.window!!.decorView);value.setOnKeyListener{_,_,event->if(com.tvbridge.browserui.RemotePress.shared.consume(event,DesktopGuardService::checkKeyDelivery))true else {UiSounds.key(activity,event);false}}}
         val context=value.context;val density=2*scale(context)
         fun dp(n:Int)=(n*density).toInt()
         fun detach(view:View){(view.parent as? ViewGroup)?.removeView(view)}
@@ -170,7 +174,7 @@ object NativeUi {
         val title=old.findViewById<android.widget.TextView>(titleId)
         val message=old.findViewById<android.widget.TextView>(android.R.id.message)
         val custom=old.findViewById<ViewGroup>(android.R.id.custom)?.takeIf{it.childCount>0}
-        val ownList=listItems!=null||listAdapter!=null
+        val ownList=listItems!=null
         val list=if(ownList)com.tvbridge.browserui.UnifiedList(context,scale(context),com.tvbridge.browserui.UnifiedList.Style(paddingDp=0,panelBackground=false,textColor=if(video)Color.WHITE else GlassUi.colors(context,dark?:HomeAppearance.dark(context)).defaultColor,rowBackground={rowView,_,current->if(video)com.tvbridge.browserui.PlaybackButtonStyle.listRowStateList(scale(context),16f,current=current) else GlassUi.settingsRow(rowView,video=video,dark=dark,heightPx=dp(40))},iconDrawable={key,color->AppIcons.Vector(key){color}})).apply{tag=LIST_TAG} else null
         fun hasEditText(view:View?):Boolean=view is android.widget.EditText||(view is ViewGroup&&(0 until view.childCount).any{hasEditText(view.getChildAt(it))})
         if(anchor !is android.widget.EditText&&!hasEditText(custom)){
@@ -203,7 +207,7 @@ object NativeUi {
             panel.addView(custom,android.widget.LinearLayout.LayoutParams(-1,customHeight).apply{bottomMargin=if(compact||buttons.isEmpty())0 else dp(12)})
         }
         if(list!=null){
-            val labels=listItems?:(0 until (listAdapter?.count?:0)).map{listAdapter?.getItem(it)?.toString().orEmpty()}
+            val labels=listItems.orEmpty()
             val capDp=maxListHeightDp?:((labels.size*46-6).coerceIn(44,300))
             val maxVisible=((capDp+6)/46).coerceAtLeast(1)
             list.onBeforeActivate={value.dismiss()};onListItem?.let{listHandlers[list]=it};listCaps[list]=maxVisible
@@ -420,16 +424,18 @@ object NativeUi {
 class SettingsSwitch(context:Context):android.widget.Switch(context){
     init{isSoundEffectsEnabled=false}
     override fun performClick():Boolean{UiSounds.click(context);return super.performClick()}
-    private val ink=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val ink=android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     private val track=android.graphics.RectF()
+    private val darkTrack=HomeAppearance.dark(context)
     override fun onDraw(canvas:android.graphics.Canvas){
         val unit=NativeUi.scale(context);ink.color=currentTextColor;ink.textSize=textSize;ink.typeface=typeface
-        val label=text
-        canvas.drawText(label,0,label.length,paddingLeft.toFloat(),height/2f-(ink.ascent()+ink.descent())/2,ink)
         val right=width-paddingRight.toFloat();val left=right-116*unit;val center=height/2f
+        val maxTextW=(left-paddingLeft-12*unit).coerceAtLeast(0f)
+        val label=android.text.TextUtils.ellipsize(text,ink,maxTextW,android.text.TextUtils.TruncateAt.END)
+        canvas.drawText(label,0,label.length,paddingLeft.toFloat(),height/2f-(ink.ascent()+ink.descent())/2,ink)
         track.set(left,center-30*unit,right,center+30*unit)
         ink.style=android.graphics.Paint.Style.FILL
-        ink.color=if(isChecked)0x9934c759.toInt()else if(HomeAppearance.dark(context))0x55ffffff else 0x558a8a8a.toInt()
+        ink.color=if(isChecked)0x9934c759.toInt()else if(darkTrack)0x55ffffff else 0x558a8a8a.toInt()
         canvas.drawRoundRect(track,30*unit,30*unit,ink)
         ink.style=android.graphics.Paint.Style.STROKE;ink.strokeWidth=unit
         ink.color=if(isChecked)0x99ffffff.toInt() else 0x66ffffff.toInt()

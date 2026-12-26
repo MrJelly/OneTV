@@ -157,7 +157,8 @@ class SsdpAgent(
 
         var sock: MulticastSocket? = null
         runCatching {
-            sock = MulticastSocket(null).apply {
+            sock = MulticastSocket(null)
+            sock.apply {
                 reuseAddress = true
                 runCatching { timeToLive = MULTICAST_TTL }
                 bind(InetSocketAddress(PORT))
@@ -199,14 +200,18 @@ class SsdpAgent(
         }
     }
 
-    @Synchronized
     fun stop() {
-        if (!running) return
-        running = false
-        val sock = socket
+        val sock: MulticastSocket?
+        synchronized(this) {
+            if (!running) return
+            running = false
+            sock = socket
+            socket = null
+            joinedIp = null
+            bindFailed = false
+        }
         if (sock != null && !sock.isClosed) {
             val group = InetAddress.getByAddress(GROUP_BYTES)
-
             val byebyeTask = runCatching {
                 scheduler.submit {
                     responder.byebyeMessages().forEach { bytes ->
@@ -219,9 +224,6 @@ class SsdpAgent(
         scheduler.shutdownNow()
         listenThread?.interrupt()
         runCatching { sock?.close() }
-        socket = null
-        joinedIp = null
-        bindFailed = false
     }
 
     private fun scheduleResponses(msg: SsdpInbound.MSearch) {

@@ -15,7 +15,8 @@ class PlaybackRoutes(context:Context) {
         manualAvoid = null
         val remembered = prefs.getString(PlaylistParser.digest(value.id),null)
         return value.streams.indices.minByOrNull { index ->
-            score(value.streams[index], PlaylistParser.digest(value.streams[index]) == remembered)
+            val key = PlaylistParser.digest(value.streams[index])
+            scoreByKey(key, key == remembered)
         } ?: 0
     }
 
@@ -57,8 +58,8 @@ class PlaybackRoutes(context:Context) {
 
     private data class Health(val at: Long, val latency: Long, val failures: Int)
 
-    private fun sample(url: String): Health? {
-        val parts = health.getString(PlaylistParser.digest(url), null)?.split(',') ?: return null
+    private fun sampleByKey(key: String): Health? {
+        val parts = health.getString(key, null)?.split(',') ?: return null
         if (parts.size != 3) return null
         val at = parts[0].toLongOrNull() ?: return null
         val elapsed = System.currentTimeMillis() - at
@@ -66,11 +67,15 @@ class PlaybackRoutes(context:Context) {
         return Health(at, parts[1].toLongOrNull() ?: return null, parts[2].toIntOrNull() ?: return null)
     }
 
-    private fun score(url: String, remembered: Boolean): Long {
-        val saved = sample(url)
+    private fun sample(url: String): Health? = sampleByKey(PlaylistParser.digest(url))
+
+    private fun scoreByKey(key: String, remembered: Boolean): Long {
+        val saved = sampleByKey(key)
         val latency = saved?.latency?.takeIf { it > 0 } ?: 4_000L
         return latency + (saved?.failures ?: 0) * 8_000L - if (remembered) 1_000L else 0L
     }
+
+    private fun score(url: String, remembered: Boolean): Long = scoreByKey(PlaylistParser.digest(url), remembered)
 
     private fun save(url: String, latency: Long, failures: Int) {
         val key = PlaylistParser.digest(url)

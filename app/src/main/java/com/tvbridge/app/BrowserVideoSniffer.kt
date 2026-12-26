@@ -335,7 +335,7 @@ internal class BrowserVideoSniffer {
               var ctRe=/(mpegurl|dash\+xml|^video\/)/i;
               function pushUrl(u){
                 if(typeof u!=='string')return;
-                try{u=new URL(u,location.href).href;}catch(e){return;}
+                try{u=new URL(u,location.href).href;}catch(e){try{var a=document.createElement('a');a.href=u;u=a.href;}catch(e2){return;}}
                 if(!/^https?:\/\//i.test(u))return;
                 var list=window.__oneSniffed;
                 var idx=list.indexOf(u);

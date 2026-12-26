@@ -967,9 +967,9 @@ function say(message,error=false){
   toast.textContent=message;
   toast.dataset.error=String(error);
   toast.hidden=false;
-  if(typeof toast.showPopover==='function')toast.showPopover();
+  if(typeof toast.showPopover==='function'){try{if(!toast.matches(':popover-open'))toast.showPopover()}catch{}}
   toastTimer=setTimeout(()=>{
-    if(typeof toast.hidePopover==='function')toast.hidePopover();
+    if(typeof toast.hidePopover==='function'){try{if(toast.matches(':popover-open'))toast.hidePopover()}catch{}}
     toast.hidden=true;
   },1000);
 }
@@ -977,7 +977,7 @@ function connection(state,label){document.body.dataset.connection=state;$('recon
 function render(){const paired=!!token;$('workspace').hidden=!paired;$('tabs').hidden=!paired;$('pairing').hidden=paired;if(!paired)connection('offline','未连接');}
 async function post(path,body='',timeout=15000){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{const r=await fetch(path,{method:'POST',headers:{'X-TV-Token':token,'Content-Type':'text/plain;charset=UTF-8'},body,signal:controller.signal,cache:'no-store'});const text=await r.text();if(r.status===401){token='';store.set('');render();throw Error('连接已过期，请重新扫描电视二维码。')}if(!r.ok){const error=Error(text||'操作失败');error.status=r.status;throw error;}return text;}catch(e){if(e.name==='AbortError')throw Error('连接超时，请检查手机与电视的网络。');if(e instanceof TypeError)throw Error('暂时无法连接电视，请检查同一 Wi-Fi 及本地网络权限。');throw e;}finally{clearTimeout(timer)}}
 let checkPending=null;
-let offlineFails=0;
+let manualRetryFails=0;
 async function ensurePad(status=null){
  if(!padMode||!token)return false;
  if(browserMode)return true;
@@ -1000,8 +1000,8 @@ async function check(){
  checkPending=(async()=>{
    let status;
    try{status=JSON.parse(await post('/status','',5000))}
-   catch(e){padReady=false;padForeground=false;refreshPadSetup();connection('offline','连接中断');if(token)offlineFails++;if(!token)say(e.message,true);return false}
-   offlineFails=0;connection('online','已连接');
+   catch(e){padReady=false;padForeground=false;refreshPadSetup();connection('offline','连接中断');if(!token)say(e.message,true);return false}
+   manualRetryFails=0;connection('online','已连接');
    $('weatherCityButton').hidden=typeof status.weatherCity!=='string';
    if(typeof status.weatherCity==='string')$('weatherCityLabel').textContent=status.weatherCity;
    if(browserMode)renderBrowser({...status.browser,settings:status.browserSettings||status.browser?.settings});
@@ -1013,7 +1013,7 @@ async function check(){
  try{return await checkPending}finally{checkPending=null}
 }
 async function pair(code){$('connecting').hidden=false;$('pairForm').hidden=true;try{token=await post('/pair',code);store.set(token);render();switchTab('remote');connection('online','已连接');if(await check())say('已连接电视，可以开始使用。')}catch(e){render();if(token)await check();else say(e.message,true)}finally{$('connecting').hidden=true;$('pairForm').hidden=false;}}
-$('retryConnection').onclick=async()=>{const button=$('retryConnection');button.disabled=true;try{if(await check())say('已重新连接');else if(token){if(offlineFails>=3){token='';store.set('');render();say('电视地址可能已变化，请重新扫描电视上的二维码',true)}else say('暂时无法连接电视，请确认电视地址和网络。',true)}}finally{button.disabled=false}};
+$('retryConnection').onclick=async()=>{const button=$('retryConnection');button.disabled=true;try{if(await check())say('已重新连接');else if(token){if(++manualRetryFails>=3){token='';store.set('');render();say('电视地址可能已变化，请重新扫描电视上的二维码',true)}else say('暂时无法连接电视，请确认电视地址和网络。',true)}}finally{button.disabled=false}};
 async function command(cmd,value='',quiet=false){try{await post('/command',cmd+'\n'+value);if(!quiet)say(cmd==='livePlay'?'已在电视全屏打开频道。':'已执行');return true;}catch(e){say(e.message,true);return false;}}
 
 let weatherRequest=0;
@@ -1123,7 +1123,7 @@ async function flushPad(){
   if(!browserMode&&!padReady){sendFocusSwipe(p);return}
   try{await post('/command',body,4000)}catch(e){
    padReady=false;
-   if(e.status!==409||p.scroll||!await ensurePad())throw e;
+   if(browserMode||e.status!==409||p.scroll||!await ensurePad())throw e;
    if(!browserMode&&!padReady)sendFocusSwipe(p);else await post('/command',body,4000);
   }
  }catch(e){padReady=false;padPending.x=padPending.y=0;say(e.message,true)}finally{padSending=false;if(padMode&&(padPending.x||padPending.y))padTimer=setTimeout(flushPad,40)}
@@ -1295,14 +1295,20 @@ $('browserSourceChoice').onchange=()=>{syncPicker('browserSourceChoice','browser
 $('browserProgress').addEventListener('input',()=>{browserDragging=true;$('browserTime').textContent=browserTime($('browserProgress').value)+' / '+browserTime($('browserProgress').max)});
 $('browserProgress').addEventListener('change',()=>{browserDragging=false;sendBrowser('browserSeek',$('browserProgress').value)});
 $('browserProgress').addEventListener('pointercancel',()=>{browserDragging=false});
+$('browserProgress').addEventListener('pointerup',()=>{browserDragging=false});
+$('browserProgress').addEventListener('touchend',()=>{browserDragging=false});
+$('browserProgress').addEventListener('blur',()=>{browserDragging=false});
 setInterval(()=>{if(!document.hidden&&token&&tab==='remote'&&browserMode)check()},1200);
 
 let pageScrollLock=null;
 function openDialog(id){
+ const d=$(id);
+ if(!d||d.open)return;
  if(!pageScrollLock){pageScrollLock={y:window.scrollY,position:document.body.style.position,top:document.body.style.top,width:document.body.style.width,overflow:document.body.style.overflow};Object.assign(document.body.style,{position:'fixed',top:-pageScrollLock.y+'px',width:'100%',overflow:'hidden'});}
- $(id).showModal();
+ d.showModal();
 }
 document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('close',()=>{
+ const toast=$('toast');if(toast&&dialog.contains(toast))document.body.append(toast);
  if(document.querySelector('dialog[open]')||!pageScrollLock)return;
  const saved=pageScrollLock;pageScrollLock=null;Object.assign(document.body.style,{position:saved.position,top:saved.top,width:saved.width,overflow:saved.overflow});window.scrollTo(0,saved.y);
 }));
@@ -1353,7 +1359,8 @@ $('confirmDeleteFile').onclick=async()=>{
   }catch(error){say(error.message,true)}
   finally{button.disabled=false}
 };
-async function loadFiles(silent=false){try{const files=JSON.parse(await post('/files'));$('receivedFiles').replaceChildren(...files.map(file=>{const row=fileRow(file);if(/\.(jpe?g|png|webp|bmp|gif)$/i.test(file.name)){const background=document.createElement('button');background.className='secondary compact set-background';background.textContent='设为背景';background.onclick=async()=>{if(await command('wallpaperSet',file.name))say('桌面背景已更新')};row.append(background)}const save=document.createElement('button');save.className='secondary compact';save.textContent='保存';save.setAttribute('aria-label','保存 '+file.name);save.onclick=async()=>{try{const ticket=await post('/files/download-ticket',file.name);const a=document.createElement('a');a.href='/files/download?ticket='+encodeURIComponent(ticket);a.download=file.name;document.body.append(a);a.click();a.remove();say('已开始下载 '+file.name);}catch(e){say(e.message,true)}};row.append(save);const remove=document.createElement('button');remove.className='channel-play';remove.textContent='删除';remove.setAttribute('aria-label','删除 '+file.name);remove.onclick=()=>{pendingDeleteFile=file.name;$('deleteFileName').textContent=file.name;openDialog('deleteFileDialog')};row.append(remove);return row}));if(!files.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='电视尚未收到文件';$('receivedFiles').append(empty);}}catch(e){if(!silent)say(e.message,true)}}
+let lastFilesSnapshot='';
+async function loadFiles(silent=false){try{const raw=await post('/files');if(silent&&raw===lastFilesSnapshot)return;lastFilesSnapshot=raw;const files=JSON.parse(raw);$('receivedFiles').replaceChildren(...files.map(file=>{const row=fileRow(file);if(/\.(jpe?g|png|webp|bmp|gif)$/i.test(file.name)){const background=document.createElement('button');background.className='secondary compact set-background';background.textContent='设为背景';background.onclick=async()=>{if(await command('wallpaperSet',file.name))say('桌面背景已更新')};row.append(background)}const save=document.createElement('button');save.className='secondary compact';save.textContent='保存';save.setAttribute('aria-label','保存 '+file.name);save.onclick=async()=>{try{const ticket=await post('/files/download-ticket',file.name);const a=document.createElement('a');a.href='/files/download?ticket='+encodeURIComponent(ticket);a.download=file.name;document.body.append(a);a.click();a.remove();say('已开始下载 '+file.name);}catch(e){say(e.message,true)}};row.append(save);const remove=document.createElement('button');remove.className='channel-play';remove.textContent='删除';remove.setAttribute('aria-label','删除 '+file.name);remove.onclick=()=>{pendingDeleteFile=file.name;$('deleteFileName').textContent=file.name;openDialog('deleteFileDialog')};row.append(remove);return row}));if(!files.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='电视尚未收到文件';$('receivedFiles').append(empty);}}catch(e){if(!silent)say(e.message,true)}}
 $('refreshFiles').onclick=()=>loadFiles();$('refreshApps').onclick=()=>loadApps(true);$('cancel').onclick=()=>activeUpload?.abort();
 $('upload').onclick=async()=>{const files=Array.from($('files').files);if(!files.length)return;$('upload').disabled=true;$('files').disabled=true;$('cancel').hidden=false;$('progress').hidden=false;
 try{for(const file of files){if(file.size>1073741824)throw Error(file.name+' 超过 1 GB');$('progress').value=0;await new Promise((resolve,reject)=>{const x=new XMLHttpRequest();activeUpload=x;x.open('POST','/upload?name='+encodeURIComponent(file.name));x.setRequestHeader('X-TV-Token',token);x.timeout=3600000;x.upload.onprogress=e=>{if(e.lengthComputable){$('progress').value=e.loaded/e.total*100;$('uploadState').textContent='正在发送 '+file.name+' · '+Math.round(e.loaded/e.total*100)+'%';}};x.onload=()=>{if(x.status===200){$('uploadState').textContent=x.responseText;resolve();}else{if(x.status===401){token='';store.set('');render();}reject(Error(x.responseText||'上传失败'));}};x.onerror=()=>reject(Error('网络中断，请检查 Wi-Fi 后重试。'));x.onabort=()=>reject(Error('发送已取消，未完成文件会清理。'));x.ontimeout=()=>reject(Error('上传超时，请重试。'));x.send(file);});}say('文件已送达电视。');$('uploadState').textContent='全部文件发送完成。';$('files').value='';$('selectedFiles').replaceChildren();await loadFiles();}catch(e){$('uploadState').textContent=e.message;say(e.message,true);}finally{activeUpload=null;$('upload').disabled=!$('files').files.length;$('files').disabled=false;$('cancel').hidden=true;}};
@@ -1498,10 +1505,24 @@ async function saveApps(action,value,onSaved){
   finally{appOrderBusy=false;await loadApps(true);if(ok)onSaved?.()}
 }
 function reorderHomeApp(id,target){
-  const ids=appsData.apps.map(a=>a.id),from=ids.indexOf(id),to=ids.indexOf(target);
+  const sourceApp=appsData.apps.find(a=>a.id===id);
+  const name=sourceApp?.folder;
+  const ids=appsData.apps.map(a=>a.id);
+  const from=ids.indexOf(id),to=ids.indexOf(target);
   if(from<0||to<0||from===to)return;
+  if(name&&!$('appEditDialog').open){
+    const group=appsData.apps.filter(a=>a.folder===name).map(a=>a.id);
+    if(group.length>1){
+      const groupSet=new Set(group);
+      const rest=ids.filter(x=>!groupSet.has(x));
+      const targetIndex=rest.indexOf(target);
+      if(targetIndex<0)return;
+      rest.splice(from<to?targetIndex+1:targetIndex,0,...group);
+      saveApps('appsOrder',rest);
+      return;
+    }
+  }
   ids.splice(to,0,ids.splice(from,1)[0]);
-  const name=appsData.apps.find(a=>a.id===id)?.folder;
   saveApps('appsOrder',ids,()=>{if(name&&$('appEditDialog').open)editFolder(name)});
 }
 $('appEditDialog').addEventListener('click',event=>{if(event.target===$('appEditDialog'))$('appEditDialog').close()});

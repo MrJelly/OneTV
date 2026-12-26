@@ -72,7 +72,7 @@
             <meta-data android:name="android.view.im" android:resource="@xml/remote_input_method" />
         </service>
         <receiver android:name=".BootAttemptReceiver" android:exported="false" />
-        <service android:name=".DesktopGuardService" android:label="One 桌面接管" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true" android:directBootAware="true">
+        <service android:name=".DesktopGuardService" android:label="One 桌面守护" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true" android:directBootAware="true">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/desktop_guard" />
         </service>

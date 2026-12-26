@@ -21,10 +21,10 @@ object PlaylistParser {
     private val groupTitle=Regex("group-title=\"([^\"]*)\"")
     private val tvgId=Regex("tvg-id=\"([^\"]*)\"")
     private val qualitySuffix=Regex("@(SD|HD|FHD|UHD|4K)$",RegexOption.IGNORE_CASE)
+    private val routeSeparator=Regex("#(?=(?:https?|rtsp|udp)://)",RegexOption.IGNORE_CASE)
     private val numericId=Regex("\\d+")
     private val udpAtPrefix=Regex("(?i)^udp://@")
     private val githubBlobPath=Regex("^/[^/]+/[^/]+/blob/")
-    private val hlsManifestTag=Regex("#EXT-X-(TARGETDURATION|STREAM-INF|MEDIA-SEQUENCE)")
     private val xspfPlaylistTag=Regex("<(?:\\w+:)?playlist\\b")
     private val xmlEntityDecl=Regex("<!DOCTYPE|<!ENTITY",RegexOption.IGNORE_CASE)
     internal fun fitsUtf8Limit(value:String,limit:Int):Boolean{
@@ -55,17 +55,42 @@ object PlaylistParser {
         return if(uri.host=="github.com" && githubBlobPath.containsMatchIn(uri.path)) "https://raw.githubusercontent.com"+uri.path.replaceFirst("/blob/","/")
         else url
     }
-    fun digest(text:String)=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).take(12).joinToString(""){"%02x".format(it)}
+    private val sha256 = object : ThreadLocal<MessageDigest>() {
+        override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
+    }
+    private val hexChars = "0123456789abcdef".toCharArray()
+    private fun hex12(bytes: ByteArray): String {
+        val n = minOf(12, bytes.size)
+        val out = CharArray(n * 2)
+        for (i in 0 until n) {
+            val v = bytes[i].toInt() and 0xff
+            out[i * 2] = hexChars[v ushr 4]
+            out[i * 2 + 1] = hexChars[v and 0x0f]
+        }
+        return String(out)
+    }
+    fun digest(text:String):String{
+        val d=sha256.get()!!;d.reset()
+        return hex12(d.digest(text.toByteArray()))
+    }
     fun digest(input:java.io.InputStream):String{
-        val digest=MessageDigest.getInstance("SHA-256");val bytes=ByteArray(65536)
+        val digest=sha256.get()!!;digest.reset();val bytes=ByteArray(65536)
         while(true){val n=input.read(bytes);if(n<0)break;digest.update(bytes,0,n)}
-        return digest.digest().take(12).joinToString(""){"%02x".format(it)}
+        return hex12(digest.digest())
     }
     @JvmStatic fun parse(input:String,scope:String="local",baseUrl:String?=streamUrl(scope)):List<LiveChannel> {
         require(fitsUtf8Limit(input,MAX_BYTES)){"节目单超过 20 MB，请使用精简版订阅。"}
-        val text=input.removePrefix("\uFEFF").trim()
-        require(!hlsManifestTag.containsMatchIn(text)){"这是视频流清单，请使用在线地址添加为直播直链。"}
-        val channels=linkedMapOf<String,LiveChannel>()
+        return PlaylistTextReader.parse(input.reader(),scope,baseUrl)
+    }
+
+    internal class Channels(private val scope:String,private val baseUrl:String?,private val previous:((String)->LiveChannel?)?){
+        private val channels=linkedMapOf<String,LiveChannel>()
+        private val names=mutableSetOf<String>()
+        private fun syntheticName():String{
+            var n=channels.size+1
+            while("频道 $n" in names)n++
+            return "频道 $n"
+        }
         fun add(nameValue:String,groupValue:String,urls:List<String>,keyValue:String=nameValue) {
             val streams=urls.mapNotNull {value->
                 val clean=value.trim().replace(streamDecoration,"")
@@ -74,61 +99,97 @@ object PlaylistParser {
             if(streams.isEmpty())return
             val group=groupValue.trim().take(60).ifEmpty{"未分组"}
             if(noticeGroup.containsMatchIn(group))return
-            val name=nameValue.trim().take(160).ifEmpty{"频道 ${channels.size+1}"}
-            val id=digest("$scope:${keyValue.ifEmpty{name}}")
+            val rawName=nameValue.trim().take(160)
+            val key=keyValue.trim().ifEmpty{rawName}
+            val generated=if(rawName.isEmpty()&&key.isEmpty())syntheticName() else null
+            val base=digest("$scope:${key.ifEmpty{generated.orEmpty()}}")
+            val owner=channels[base]?:previous?.invoke(base)
+            val name=rawName.ifEmpty{owner?.name?:generated?:syntheticName()}
+            val sameIdentity=owner!=null&&owner.group==group&&
+                (rawName.isEmpty()||owner.name==rawName)
+            val id=when{
+                owner==null && previous==null -> base
+                sameIdentity -> base
+                else -> {
+                    val alternate=digest("$base\n$group\n$name")
+                    if(owner!=null||previous?.invoke(alternate)!=null)alternate else base
+                }
+            }
             val previous=channels[id]
-            if(previous!=null)channels[id]=previous.copy(streams=(previous.streams+streams).distinct().take(100))
-            else if(channels.size<MAX_CHANNELS)channels[id]=LiveChannel(id,name,group,streams)
+            if(previous!=null){
+                if(previous.streams.size<100&&streams.any{it !in previous.streams})channels[id]=previous.copy(streams=(previous.streams+streams).distinct().take(100))
+            }
+            else if(channels.size<MAX_CHANNELS){
+                channels[id]=LiveChannel(id,name,group,streams)
+                names.add(name)
+            }
         }
+        fun result()=channels.values.toList()
+        private var name=""
+        private var group=""
+        private var key=""
+        private val headers=linkedMapOf<String,String>()
+        var inEntry=false
+            private set
+        fun entry(line:String){
+            inEntry=true
+            headers.clear()
+            val comma=infComma.find(line)?.range?.first
+                ?: line.lastIndexOf(',').takeIf{it>=0}
+            name=if(comma!=null)line.substring(comma+1).trim() else ""
+            group=groupTitle.find(line)?.groupValues?.get(1)?:"未分组"
+            key=(tvgId.find(line)?.groupValues?.get(1)?:name).replace(qualitySuffix,"")
+            if(key.matches(numericId))key=name
+            if(name.isBlank()&&key.isBlank())name=syntheticName()
+        }
+        fun endEntry(){
+            inEntry=false
+            headers.clear()
+        }
+        fun option(line:String){
+            val option=line.substringAfter(':').substringBefore('=').lowercase(Locale.ROOT)
+            val header=when(option){"http-user-agent"->"User-Agent";"http-referrer","http-referer"->"Referer";"http-origin"->"Origin";else->null}
+            if(header!=null)headers[header]=line.substringAfter('=',"")
+        }
+        fun route(line:String){
+            val clean=line.trim('"')
+            val urls=if('#' in clean)routeSeparator.split(clean,limit=101).take(100) else listOf(clean)
+            add(name,group,if(headers.isEmpty())urls else urls.map{url->
+                runCatching{
+                    val request=StreamRequest.parse(url)
+                    request.copy(headers=headers+request.headers).encoded()
+                }.getOrDefault(url)
+            },key)
+        }
+    }
+
+    internal fun structured(text:String,result:Channels){
         when {
             text.startsWith("{")||text.startsWith("[")&&!text.startsWith("[playlist]",true)->{
                 val list=if(text.startsWith("["))JSONArray(text) else JSONObject(text).optJSONArray("channels")?:error("JSON 需要 channels 数组")
                 for(i in 0 until minOf(list.length(),MAX_CHANNELS)){
                     val item=list.optJSONObject(i)?:continue
                     val streams=item.optJSONArray("streams")?.let{a->(0 until a.length()).map{a.optString(it)}}?:listOf(item.optString("url",item.optString("location")))
-                    add(item.optString("name",item.optString("title")),item.optString("group"),streams)
+                    result.add(item.optString("name",item.optString("title")),item.optString("group"),streams)
                 }
             }
-            xspfPlaylistTag.containsMatchIn(text)->{
+            text.startsWith("<")->{
                 require(!xmlEntityDecl.containsMatchIn(text)){"不支持含外部实体的 XML 节目单"}
+                require(xspfPlaylistTag.containsMatchIn(text)){"不支持的 XML 节目单"}
                 val factory=DocumentBuilderFactory.newInstance().apply {isNamespaceAware=true;isExpandEntityReferences=false}
                 val doc=factory.newDocumentBuilder().parse(text.byteInputStream())
                 val tracks=doc.getElementsByTagNameNS("*","track")
                 for(i in 0 until minOf(tracks.length,MAX_CHANNELS)){
                     val track=tracks.item(i) as org.w3c.dom.Element
                     val locations=track.getElementsByTagNameNS("*","location")
-                    add(track.getElementsByTagNameNS("*","title").item(0)?.textContent?:"","未分组",(0 until locations.length).map{locations.item(it).textContent})
+                    result.add(track.getElementsByTagNameNS("*","title").item(0)?.textContent?:"","未分组",(0 until locations.length).map{locations.item(it).textContent})
                 }
             }
             text.startsWith("[playlist]",true)->{
                 val entries=linkedMapOf<String,Pair<String,MutableList<String>>>()
                 text.lineSequence().forEach{line->val m=plsEntry.find(line.trim());if(m!=null){val key=m.groupValues[2];val entry=entries.getOrPut(key){"" to mutableListOf()};if(m.groupValues[1].equals("File",true))entry.second.add(m.groupValues[3].trim())else entries[key]=m.groupValues[3].trim() to entry.second}}
-                entries.values.forEach{add(it.first,"未分组",it.second)}
+                entries.values.forEach{result.add(it.first,"未分组",it.second)}
             }
-            text.contains("#EXTINF:")->{
-                var name="";var group="未分组";var key="";val headers=linkedMapOf<String,String>()
-                text.lineSequence().forEach {raw->val line=raw.trim()
-                    if(line.startsWith("#EXTINF:")){
-                        headers.clear()
-                        val comma=infComma.find(line)?.range?.first
-                            ?: line.lastIndexOf(',').takeIf{it>=0}
-                        name=if(comma!=null)line.substring(comma+1).trim() else ""
-                        group=groupTitle.find(line)?.groupValues?.get(1)?:"未分组"
-                        key=(tvgId.find(line)?.groupValues?.get(1)?:name).replace(qualitySuffix,"")
-                        if(key.matches(numericId))key=name
-                    }else if(line.startsWith("#EXTVLCOPT:")){
-                        val option=line.substringAfter(':').substringBefore('=').lowercase(Locale.ROOT)
-                        val header=when(option){"http-user-agent"->"User-Agent";"http-referrer","http-referer"->"Referer";"http-origin"->"Origin";else->null}
-                        if(header!=null)headers[header]=line.substringAfter('=',"")
-                    }else if(line.isNotEmpty()&&!line.startsWith("#")){
-                        val stream=if(headers.isEmpty())line else runCatching{val request=StreamRequest.parse(line);request.copy(headers=headers+request.headers).encoded()}.getOrDefault(line)
-                        if(name.isNotEmpty())add(name,group,listOf(stream),key)
-                        name="";group="未分组";key=""
-                    }
-                }
-            }
-            else->{var group="未分组";text.lineSequence().forEach{line->val comma=line.indexOf(',');if(comma>=0){val name=line.substring(0,comma).trim().trim('"');val location=line.substring(comma+1).trim().trim('"');if(location=="#genre#")group=name else add(name,group,location.split('#'))}}}
         }
-        return channels.values.toList()
     }
 }

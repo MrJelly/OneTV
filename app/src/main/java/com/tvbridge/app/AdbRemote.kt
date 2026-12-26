@@ -73,17 +73,24 @@ class AdbRemote(context:Context){
         val now=SystemClock.elapsedRealtime()
         if(now-lastAutoProbeAt<10_000L)return false
         lastAutoProbeAt=now
-        if(connect(port()))return true
-        if(WirelessAdbBackend.supported()){
-            val discovered=WirelessAdbBackend.discoverConnectPort(appContext)
-            if(discovered in 1024..65535&&discovered!=port())return connect(discovered)
-        }
-        return false
-    }
-    fun connect(port:Int):Boolean = synchronized(adbLock) {
-        if(port !in 1024..65535){message="端口应为 1024–65535";return false}
         val generation=connectionGeneration
-        try{val result=shell("echo tvbridge-adb-ready",port,true);check(result.contains("tvbridge-adb-ready")){"ADB 测试未通过"};synchronized(connectionStateLock){check(generation==connectionGeneration){"连接已取消"};prefs.edit().putInt("port",port).putBoolean("enabled",true).putBoolean("manual_disconnect",false).apply();ready=true};message="ADB 已授权，可跨应用遥控";true}catch(e:Exception){if(generation!=connectionGeneration){closeAdb();return@synchronized false};ready=false;message=when(e){is EOFException->"ADB 端口被其他设备占用或连接被断开，请先断开电脑 ADB 后重试";is ConnectException->"ADB 调试未开启，请先开启设备 ADB 或无线调试";else->"ADB 不可用：${e.message?:"请检查调试端口和屏幕授权"}"};false}
+        val deadline=now+12_000L
+        fun remaining()=(deadline-SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        val connected=connect(port(),generation,remaining().toInt())||run {
+            if(generation!=connectionGeneration||prefs.getBoolean("manual_disconnect",false)||remaining()<=0L)false
+            else if(WirelessAdbBackend.supported()){
+                val discovered=WirelessAdbBackend.discoverConnectPort(appContext,minOf(2500L,remaining()))
+                discovered in 1024..65535&&discovered!=port()&&remaining()>0L&&connect(discovered,generation,remaining().toInt())
+            }else false
+        }
+        if(!connected)lastAutoProbeAt=SystemClock.elapsedRealtime()
+        return connected
+    }
+    fun connect(port:Int):Boolean = connect(port,connectionGeneration,60_000)
+    private fun connect(port:Int,generation:Long,timeoutMs:Int):Boolean = synchronized(adbLock) {
+        if(port !in 1024..65535){message="端口应为 1024–65535";return false}
+        if(generation!=connectionGeneration||timeoutMs<=0)return false
+        try{val result=shell("echo tvbridge-adb-ready",port,true,timeoutMs);check(result.contains("tvbridge-adb-ready")){"ADB 测试未通过"};synchronized(connectionStateLock){check(generation==connectionGeneration){"连接已取消"};prefs.edit().putInt("port",port).putBoolean("enabled",true).putBoolean("manual_disconnect",false).apply();ready=true};message="ADB 已授权，可跨应用遥控";true}catch(e:Exception){if(generation!=connectionGeneration){closeAdb();return@synchronized false};ready=false;message=when(e){is EOFException->"ADB 端口被其他设备占用或连接被断开，请先断开电脑 ADB 后重试";is ConnectException->"ADB 调试未开启，请先开启设备 ADB 或无线调试";else->"ADB 不可用：${e.message?:"请检查调试端口和屏幕授权"}"};false}
     }
     @Volatile var authReport:List<Pair<String,Boolean>> = emptyList()
         private set
@@ -140,7 +147,7 @@ class AdbRemote(context:Context){
                 }
                 shell("settings put secure accessibility_enabled 1",port(),false)
             }
-            report["无障碍接管"]=runCatching{
+            report["无障碍 · One 桌面守护"]=runCatching{
                 val guard=ComponentName(appContext,DesktopGuardService::class.java)
                 val now=android.provider.Settings.Secure.getString(appContext.contentResolver,android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
                 now.split(':').any{ComponentName.unflattenFromString(it)==guard}&&
@@ -391,6 +398,10 @@ class AdbRemote(context:Context){
     }
     fun installApk(file:File):Boolean {
         if(!enabled()||!ready)return false
+        if(android.os.Build.VERSION.SDK_INT<21){
+            message="Android 4.4 不支持 ADB 流式静默安装，请使用系统安装器"
+            return false
+        }
         return try{
             check(file.isFile&&file.extension.equals("apk",true)&&file.canonicalFile.parentFile==File(appContext.filesDir,"received").canonicalFile)
             shell("pm install -r -S ${file.length()}",port(),false,120000,file).trim().endsWith("Success")
@@ -423,7 +434,7 @@ class AdbRemote(context:Context){
                 "STLS"->{
                     check(WirelessAdbBackend.supported()&&!tlsUpgraded){"这是配对码无线调试端口，需要 Android 11+ 并先完成无线配对。"}
                     AdbWire.write(output,"STLS",0x01000000,0)
-                    activeSocket=WirelessAdbBackend.upgradeToTls(activeSocket,keyPair,keyDir,if(authorize)30000 else timeout)
+                    activeSocket=WirelessAdbBackend.upgradeToTls(activeSocket,keyPair,keyDir,minOf(30000,timeout))
                     input=DataInputStream(BufferedInputStream(activeSocket.getInputStream()))
                     output=activeSocket.getOutputStream()
                     tlsUpgraded=true
@@ -455,7 +466,7 @@ class AdbRemote(context:Context){
         output
     }
     private fun shellExchange(command:String,port:Int,authorize:Boolean,timeout:Int,payload:File?):String {
-        val budget=if(payload!=null)timeout else if(authorize)60000 else 30000
+        val budget=if(payload!=null||authorize)timeout else 30000
         val deadline=SystemClock.elapsedRealtime()+budget
         try{
             ensureAdb(port,authorize,deadline,timeout)

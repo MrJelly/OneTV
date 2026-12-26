@@ -87,9 +87,6 @@ class PointerGestures : AccessibilityService() {
 @RequiresApi(24)
 private object GestureDispatcher {
     fun send(service: AccessibilityService, path: Path, duration: Long): Boolean? {
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, duration))
-            .build()
         val done = CountDownLatch(1)
         var completed = false
         val callback = object : AccessibilityService.GestureResultCallback() {
@@ -103,6 +100,9 @@ private object GestureDispatcher {
             }
         }
         val accepted = try {
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, duration.coerceAtLeast(1L)))
+                .build()
             service.dispatchGesture(gesture, callback, null)
         } catch (_: RuntimeException) {
             return false

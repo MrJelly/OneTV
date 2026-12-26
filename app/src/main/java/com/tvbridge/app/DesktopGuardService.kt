@@ -20,12 +20,25 @@ class DesktopGuardService:AccessibilityService(){
         private var oneResumed=false
         @Volatile private var allowedAway=false
         private var onePausedAt=0L
-        fun allowStockLauncher(value:Boolean=true,pkg:String?=null){
+        fun allowStockLauncher(value:Boolean=true,pkg:String?=null,context:Context?=instance){
             allowStockUntil=if(value)SystemClock.uptimeMillis()+3600000 else 0
             stockVisitStartedAt=if(value)SystemClock.uptimeMillis() else 0
             allowedAway=value&&!oneResumed
             allowStockFrom=if(value)pkg else null
-            instance?.let{DesktopRecovery.noteStockVisit(it,if(value)SystemClock.elapsedRealtime()+3600000L else null,pkg)}
+            context?.let{DesktopRecovery.noteStockVisit(it,if(value)SystemClock.elapsedRealtime()+3600000L else null,pkg)}
+        }
+        fun policyChanged(){
+            instance?.let { s -> s.ui.post { if(instance===s && connected)s.configureKeys() } }
+        }
+        fun checkKeyDelivery(){
+            val s=instance?:return
+            s.ui.post {
+                if(instance!==s || !connected || s.mode()!=Mode.GUARDING || s.homeDown)return@post
+                val flags=runCatching{s.serviceInfo?.flags}.getOrNull()?:return@post
+                if(flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS != 0 &&
+                    SystemClock.uptimeMillis()-s.lastKeyAt>=2000)
+                    DesktopTakeover.rebindIfStalled(s,unresponsive=true)
+            }
         }
         fun onOneResumed(){
             val opening=allowedAway&&stockVisitStartedAt!=0L&&SystemClock.uptimeMillis()-stockVisitStartedAt<=2000
@@ -74,15 +87,16 @@ class DesktopGuardService:AccessibilityService(){
         }
         fun sourceSwitchStarted(){instance?.let{it.sourceGraceUntil=SystemClock.uptimeMillis()+3000;it.cancelWakeInputCheck()}}
         fun openStock(context:Context,component:ComponentName,direct:()->Boolean):Boolean {
-            allowStockLauncher(true,component.packageName)
-            DesktopRecovery.noteStockVisit(context,SystemClock.elapsedRealtime()+3600000L,component.packageName)
+            allowStockLauncher(true,component.packageName,context)
             val s=instance
             fun home():Boolean {
                 if(s!=null){s.ownHomeAt=SystemClock.uptimeMillis();if(s.performGlobalAction(GLOBAL_ACTION_HOME))return true}
                 return runCatching{context.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));true}.getOrDefault(false)
             }
             if(DesktopTakeover.defaultHome(context)?.packageName==component.packageName&&home())return true
-            return direct()||home()
+            val opened=direct()||home()
+            if(!opened)allowStockLauncher(false,context=context)
+            return opened
         }
     }
     private val ui=Handler(Looper.getMainLooper())
@@ -107,6 +121,7 @@ class DesktopGuardService:AccessibilityService(){
     private var recentsRequestedAt=-3000L
     private var homeAt=-3000L
     private var keySeen=false
+    private var lastKeyAt=-10000L
     private var bootStockHolding=false
     private var bootStockShown=false
     private var bootStockMs=0
@@ -155,8 +170,15 @@ class DesktopGuardService:AccessibilityService(){
         lockedBootCheckRunning=true
         AppThreads.onState{
             val stopped=runCatching{
-                ProcessBuilder("/system/bin/getprop","init.svc.bootanim").start()
-                    .inputStream.bufferedReader().use{it.readLine()?.trim()}=="stopped"
+                val reflected=runCatching{
+                    Class.forName("android.os.SystemProperties").getMethod("get",String::class.java)
+                        .invoke(null,"init.svc.bootanim") as? String
+                }.getOrNull()?.trim()
+                if(!reflected.isNullOrEmpty()) reflected=="stopped"
+                else {
+                    val proc=ProcessBuilder("/system/bin/getprop","init.svc.bootanim").start()
+                    try{proc.inputStream.bufferedReader().use{it.readLine()?.trim()}=="stopped"}finally{proc.destroy()}
+                }
             }.getOrDefault(false)
             ui.post{
                 lockedBootCheckRunning=false
@@ -193,12 +215,18 @@ class DesktopGuardService:AccessibilityService(){
     private var dreaming=false
     private var dreamRevision=0L
     private var activeCacheAt=0L
+    private val miui by lazy { DesktopPolicy.stockHomeMustRemainDefault(this) }
+    private var backgroundDenied=false
     private var activeCache=false
     private fun active():Boolean{
         if(screenOff||dreaming)return false
         val now=SystemClock.uptimeMillis()
         if(now-activeCacheAt<1000)return activeCache
         activeCacheAt=now
+        backgroundDenied=miui && when(DesktopPolicy.backgroundStartMode(this)){
+            android.app.AppOpsManager.MODE_IGNORED,android.app.AppOpsManager.MODE_ERRORED->true
+            else->false
+        }
         activeCache=DesktopTakeover.wanted(this)&&(!InstallHandoff.active(this)||InstallHandoff.pendingAfterSelfUpdate(this))&&DesktopTakeover.screenReady(this)
         return activeCache
     }
@@ -217,6 +245,7 @@ class DesktopGuardService:AccessibilityService(){
         if(leftMs>0L){
             allowStockUntil=SystemClock.uptimeMillis()+leftMs
             allowStockFrom=DesktopRecovery.stockVisitPackage(this)
+            allowedAway=!oneResumed && DesktopRecovery.stockVisitAgeMs(this)<=2000
             stockVisitStartedAt=SystemClock.uptimeMillis()-DesktopRecovery.stockVisitAgeMs(this).coerceAtMost(SystemClock.uptimeMillis())
         }
     }
@@ -242,7 +271,7 @@ class DesktopGuardService:AccessibilityService(){
             hasScanned=true
             refreshed=SystemClock.elapsedRealtime()
             AppThreads.onState{
-                activities.clear()
+                if(force)activities.clear()
                 if((firstScan||force)&&SystemClock.elapsedRealtime()<180000){
                     ui.post{if(instance===this)inspectFront(woke=true)}
                 }
@@ -556,9 +585,11 @@ class DesktopGuardService:AccessibilityService(){
     }
     override fun onKeyEvent(event:KeyEvent):Boolean{
         keySeen=true
+        lastKeyAt=SystemClock.uptimeMillis()
         if(event.action==KeyEvent.ACTION_DOWN)cancelWakeInputCheck()
         if(event.action==KeyEvent.ACTION_DOWN&&SystemClock.uptimeMillis()-ownHomeAt>1500)BootRemotePromptState.input()
         if(event.keyCode!=KeyEvent.KEYCODE_HOME||(!homeDown&&mode()!=Mode.GUARDING))return false
+        if(!homeDown && backgroundDenied && !oneResumed)return false
         if(SystemClock.uptimeMillis()-ownHomeAt<=1500)return false
         if(!homeDown&&!TakeoverPolicy.resolve(this).filterHomeWhenDefault&&DesktopTakeover.defaultHome(this)?.packageName==packageName)return false
         if(event.action==KeyEvent.ACTION_DOWN){if(event.repeatCount==0){
@@ -669,6 +700,7 @@ class DesktopGuardService:AccessibilityService(){
             }
             return
         }
+        if(backgroundDenied)return
         recheckAttempts=0
         if(SystemClock.uptimeMillis()-lastLaunch<700){ui.removeCallbacks(recheck);ui.postDelayed(recheck,750);return}
         if (!explicit) {

@@ -8,8 +8,11 @@ import org.json.JSONObject
 import java.util.concurrent.*
 
 object Hub {
-    private val artworkCache=object:android.util.LruCache<String,ByteArray>(8*1024*1024){override fun sizeOf(key:String,value:ByteArray)=value.size}
-    fun trimMemory(){artworkCache.evictAll();if(::live.isInitialized)live.trimMemory()}
+    private val artworkCache=object:android.util.LruCache<String,ByteArray>(OneApplication.cacheBytes(8,2)){override fun sizeOf(key:String,value:ByteArray)=value.size}
+    fun trimMemory(low:Boolean){
+        if(low)artworkCache.evictAll() else artworkCache.trimToSize(artworkCache.maxSize()/2)
+        if(low && ::live.isInitialized)live.trimMemory()
+    }
     @Volatile private var activityRef: java.lang.ref.WeakReference<MainActivity>? = null
     var activity: MainActivity?
         get() = activityRef?.get()
@@ -41,7 +44,7 @@ object Hub {
                 return@FutureTask when(value){
                     "off"->{GlobalPointer.hide();true}
                     "on"->if(pointerInputReady&&GlobalPointer.canShow(app)){
-                        androidx.core.content.ContextCompat.startForegroundService(app,Intent(app,RemoteHostService::class.java))
+                        if(!RemoteHostService.running)runCatching{androidx.core.content.ContextCompat.startForegroundService(app,Intent(app,RemoteHostService::class.java))}
                         GlobalPointer.show(app)
                     }else false
                     else->false
@@ -88,11 +91,12 @@ object Hub {
         val versionName=runCatching{app.packageManager.getPackageInfo(app.packageName,0).versionName}.getOrNull()
         fun webp(drawable:android.graphics.drawable.Drawable):ByteArray{
             val bitmap=android.graphics.Bitmap.createBitmap(192,192,android.graphics.Bitmap.Config.ARGB_8888)
-            drawable.setBounds(0,0,192,192);drawable.draw(android.graphics.Canvas(bitmap))
-            val output=java.io.ByteArrayOutputStream()
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP,90,output)
-            bitmap.recycle()
-            return output.toByteArray()
+            return try{
+                drawable.setBounds(0,0,192,192);drawable.draw(android.graphics.Canvas(bitmap))
+                val output=java.io.ByteArrayOutputStream()
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP,90,output)
+                output.toByteArray()
+            }finally{bitmap.recycle()}
         }
         fun appArtwork(id:String):ByteArray?{
             if(id=="one:icon-glass"){
@@ -109,12 +113,13 @@ object Hub {
                 artworkCache.put(versioned, cached)
                 return cached
             }
-            return runCatching{webp(repository.squareIcon(entry)).also{artworkCache.put(versioned,it)}}.getOrNull()
+            return runCatching{repository.squareIcon(entry)?.let{webp(it).also{bytes->artworkCache.put(versioned,bytes)}}}.getOrNull()
         }
         fun appsSnapshot(known:String):String{
             val repository=LauncherApps(app)
-            val ids=repository.orderedIds()
-            val byId=repository.installed().associateBy{it.component.flattenToString()}
+            val snapshot=repository.installed()
+            val ids=repository.orderedIds(snapshot)
+            val byId=snapshot.associateBy{it.component.flattenToString()}
             val modules=AppModules.all.associateBy{it.id}
             val hidden=repository.hiddenIds().toSet()
             val folders=JSONObject()
@@ -236,7 +241,9 @@ object Hub {
                         "liveRemove"->live.removeSource(value).also{done->
                             if(!done)textMessage.set("删除失败：直播源不存在")
                         }
-                        else->{val item=JSONObject(value);live.addDirect(item.optString("name"),item.optString("url"))}
+                        else->runCatching{val item=JSONObject(value);live.addDirect(item.optString("name"),item.optString("url"))}.getOrDefault(false).also{done->
+                            if(!done)textMessage.set(live.lastMessage)
+                        }
                     }
                     if(ok)main.post{activity?.liveUpdated(cmd=="liveSource")}
                     return@LanServer ok

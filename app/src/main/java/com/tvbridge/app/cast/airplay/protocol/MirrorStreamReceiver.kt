@@ -5,7 +5,6 @@ import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
@@ -17,10 +16,7 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
     private val onEnded: (MirrorStreamReceiver) -> Unit,
 ) {
 
-    private val serverSocket: ServerSocket = ServerSocket().apply {
-        reuseAddress = true
-        bind(InetSocketAddress(0))
-    }
+    private val serverSocket: ServerSocket = ServerSocket(0)
     private var thread: Thread? = null
     @Volatile
     private var running = false
@@ -52,7 +48,7 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
         }
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         running = false
         closeQuietly()
         thread?.interrupt()
@@ -94,11 +90,10 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
             return
         }
         socket.tcpNoDelay = true
+        socket.soTimeout = IDLE_TIMEOUT_MS
         socket.receiveBufferSize = 1024 * 1024
         val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 256 * 1024))
         val header = ByteArray(HEADER_SIZE)
-        var stopping = false
-
         while (running) {
             try {
                 input.readFully(header)
@@ -118,20 +113,13 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
 
             when (payloadType) {
                 0x00 -> {
-                    if (stopping) {
-                        stopping = false
-                        socket.soTimeout = 0
-                    }
                     decryptor.decrypt(payload, 0, payloadSize)
                     handleVideo(payload, readLongLittleEndian(header, 8))
                 }
                 0x01 -> {
-                    val stop = payloadOption == 0x56 || payloadOption == 0x5E
-                    if (stop != stopping) {
-                        stopping = stop
-                        socket.soTimeout = if (stop) 3000 else 0
+                    if (payloadOption != 0x56 && payloadOption != 0x5E) {
+                        handleParameterSets(header, payload, payloadOption)
                     }
-                    if (!stop) handleParameterSets(header, payload, payloadOption)
                 }
             }
         }
@@ -162,7 +150,9 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
             }
             position += 4 + nalLength
         }
-        listener.onVideoFrame(payload, TimingClient.ntpToNanoseconds(timestamp), keyFrame)
+        synchronized(this) {
+            if (running) listener.onVideoFrame(payload, TimingClient.ntpToNanoseconds(timestamp), keyFrame)
+        }
     }
 
     private fun handleParameterSets(header: ByteArray, payload: ByteArray, payloadOption: Int) {
@@ -190,13 +180,16 @@ internal class MirrorStreamReceiver @Throws(IOException::class) constructor(
         val sourceWidth = Float.fromBits(readIntLittleEndian(header, 40)).toInt()
         val sourceHeight = Float.fromBits(readIntLittleEndian(header, 44)).toInt()
         ReceiverLog.i(TAG, "Video parameters option=$payloadOption size=${width}x$height source=${sourceWidth}x$sourceHeight")
-        listener.onVideoParameters(sps, pps, width, height)
+        synchronized(this) {
+            if (running) listener.onVideoParameters(sps, pps, width, height)
+        }
     }
 
     companion object {
         private const val TAG = "Mirror"
         private const val HEADER_SIZE = 128
         private const val MAXIMUM_PAYLOAD = 8 * 1024 * 1024
+        private const val IDLE_TIMEOUT_MS = 90_000
 
         private fun readIntLittleEndian(data: ByteArray, offset: Int): Int {
             return (data[offset].toInt() and 0xFF) or

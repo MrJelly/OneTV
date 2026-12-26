@@ -2,6 +2,7 @@ package com.tvbridge.app
 
 import android.app.Application
 import android.content.Context
+import android.content.ComponentCallbacks2
 import android.util.Log
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -14,29 +15,41 @@ class OneApplication : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) trimCaches()
+        trimCaches(level)
+    }
+
+    private fun trimCaches(level: Int) {
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
+        if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) return
+        val low = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        val critical = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        Hub.trimMemory(low)
+        if (low) {
+            LauncherApps.trimMemory(critical)
+            HomeAppearance.trimMemory(critical)
+        }
+        if (critical) {
+            GlassUi.trimMemory()
+            UiSounds.release()
+        }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        trimCaches()
-    }
-
-    private fun trimCaches() {
-        Hub.trimMemory()
-        LauncherApps.trimMemory()
-        HomeAppearance.trimMemory()
-        GlassUi.trimMemory()
+        trimCaches(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
     }
 
     override fun onCreate() {
         super.onCreate()
+        smallHeap = DeviceProfile.lowRam(this) || Runtime.getRuntime().maxMemory() <= 128L * 1024 * 1024
         installCrashRecorder(this)
         if(DesktopTakeover.unlocked(this))runCatching{getSharedPreferences("startup",0).edit().remove("focus_trace").apply()}
     }
 
     companion object {
+        @Volatile private var smallHeap = false
+        internal fun byHeap(normal: Int, small: Int) = if (smallHeap) small else normal
+        internal fun cacheBytes(normal: Int, small: Int) = byHeap(normal, small) * 1024 * 1024
         private const val CRASH_FILE = "last-crash.txt"
         private val installed = AtomicBoolean(false)
 

@@ -16,7 +16,7 @@ class LockedBootActivity : Activity() {
             when {
                 DesktopTakeover.unlocked(this@LockedBootActivity) -> {
                     if(DesktopTakeover.wanted(this@LockedBootActivity)){
-                        startActivity(Intent(this@LockedBootActivity,MainActivity::class.java).putExtra("from_boot",true))
+                        runCatching{startActivity(Intent(this@LockedBootActivity,MainActivity::class.java).putExtra("from_boot",true))}
                     }
                     finish()
                 }
@@ -35,7 +35,17 @@ class LockedBootActivity : Activity() {
             gravity=Gravity.CENTER
             text="正在启动系统…"
         })
+    }
+
+    override fun onStart(){
+        super.onStart()
+        handler.removeCallbacks(waitForUnlock)
         handler.post(waitForUnlock)
+    }
+
+    override fun onStop(){
+        handler.removeCallbacks(waitForUnlock)
+        super.onStop()
     }
 
     override fun onDestroy(){

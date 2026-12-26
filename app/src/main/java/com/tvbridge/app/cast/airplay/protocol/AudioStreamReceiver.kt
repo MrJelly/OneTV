@@ -14,12 +14,17 @@ internal class AudioStreamReceiver @Throws(IOException::class) constructor(
     private val clientControlPort: Int,
     private val reorderWindow: Int
 ) {
-    private val dataSocket: DatagramSocket = DatagramSocket(InetSocketAddress(0)).apply {
-        receiveBufferSize = 1024 * 1024
-        soTimeout = 1000
-    }
-    private val controlSocket: DatagramSocket = DatagramSocket(InetSocketAddress(0)).apply {
-        soTimeout = 1000
+    private val dataSocket = DatagramSocket(InetSocketAddress(0))
+    private val controlSocket: DatagramSocket
+    init {
+        try {
+            dataSocket.receiveBufferSize = 1024 * 1024
+            dataSocket.soTimeout = 1000
+            controlSocket = DatagramSocket(InetSocketAddress(0))
+        } catch (e: Exception) {
+            dataSocket.close()
+            throw e
+        }
     }
     private var dataThread: Thread? = null
     private var controlThread: Thread? = null
@@ -44,6 +49,7 @@ internal class AudioStreamReceiver @Throws(IOException::class) constructor(
     }
 
     fun start() {
+        controlSocket.soTimeout = 1000
         running = true
         dataThread = Thread({ receive(dataSocket, false) }, "AudioData").apply {
             priority = Thread.MAX_PRIORITY
@@ -58,9 +64,6 @@ internal class AudioStreamReceiver @Throws(IOException::class) constructor(
     }
 
     fun stop() {
-        if (!running) {
-            return
-        }
         running = false
         dataSocket.close()
         controlSocket.close()
@@ -86,6 +89,9 @@ internal class AudioStreamReceiver @Throws(IOException::class) constructor(
                 continue
             } catch (error: IOException) {
                 if (running) ReceiverLog.w(TAG, "Receive failed: $error")
+                continue
+            }
+            if (packet.address != clientAddress) {
                 continue
             }
             val length = packet.length

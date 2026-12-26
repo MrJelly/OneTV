@@ -12,18 +12,14 @@ object HomeAppearance {
     private val importLock=Any()
     @Volatile private var writingImagePath:String?=null
     private class CachedBackdrop(val key: String, val bitmap: Bitmap)
-    @Volatile private var lastBackdrop: CachedBackdrop? = null
+    @Volatile private var wallpaper: CachedBackdrop? = null
+    @Volatile private var preview: CachedBackdrop? = null
     private val pendingDraws=mutableMapOf<String,MutableList<()->Unit>>()
-    private val backdropCache = object : android.util.LruCache<String, Bitmap>(12 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
-    }
-    @Volatile private var backdropKeyPrefix: String? = null
-    fun trimMemory() {
-        synchronized(backdropCache) {
-            lastBackdrop = null
-            backdropKeyPrefix = null
-            backdropCache.evictAll()
-        }
+    private fun cached(key:String,width:Int) = (if(width==320)preview else wallpaper)
+        ?.takeIf{it.key==key && !it.bitmap.isRecycled}?.bitmap
+    fun trimMemory(critical:Boolean) {
+        preview = null
+        if(critical)wallpaper = null
     }
     private class PhotoShade(val height: Int) {
         val top = Paint().apply { shader = LinearGradient(0f, 0f, 0f, height * 0.28f, intArrayOf(0x66000000, 0), null, Shader.TileMode.CLAMP) }
@@ -36,7 +32,7 @@ object HomeAppearance {
         val w=if(currentMode=="custom")width.coerceIn(1,1920) else width.coerceIn(1,1280)
         val h=(height.toFloat()*w/width.coerceAtLeast(1)).toInt().coerceAtLeast(1)
         val requested="${key(context)}:$w:$h:$dark"
-        val image=synchronized(backdropCache){backdropCache.get(requested)?.takeUnless{it.isRecycled}}
+        val image=cached(requested,w)
         if(image!=null){
             backdropRect.set(0,0,width,height)
             canvas.drawBitmap(image,null,backdropRect,paint)
@@ -63,36 +59,44 @@ object HomeAppearance {
             canvas.drawRect(0f,height*0.62f,width.toFloat(),height.toFloat(),shade.bottom)
         }
     }
-    private fun modeRaw(context:Context):String{
+    private data class PrefsSnap(val pkg:String,val mode:String,val dark:Boolean,val revision:Long,val columns:Int,val key:String)
+    @Volatile private var prefsSnap:PrefsSnap?=null
+    private fun invalidatePrefsCache(){prefsSnap=null}
+    private fun readPrefs(context:Context):PrefsSnap{
+        val pkg=context.packageName
+        prefsSnap?.let{if(it.pkg==pkg)return it}
         val prefs=context.getSharedPreferences("appearance",0)
-        return when(val raw=prefs.getString("wallpaper_mode",null)){
-            null,"light","dark"->"gradient";else->raw
-        }
+        val m=when(val raw=prefs.getString("wallpaper_mode",null)){null,"light","dark"->"gradient";else->raw}
+        val d=when(m){"bing"->true;"custom"->prefs.getBoolean("custom_dark",prefs.getBoolean("dark_home",true));else->true}
+        val rev=prefs.getLong("wallpaper_revision",0)
+        val cols=prefs.getInt("home_columns",6).takeIf{it in columnRange}?:6
+        val snap=PrefsSnap(pkg,m,d,rev,cols,"$pkg:$m:$d:$rev:cols$cols")
+        prefsSnap=snap
+        return snap
     }
-    fun dark(context:Context):Boolean{
-        val prefs=context.getSharedPreferences("appearance",0)
-        return when(modeRaw(context)){
-            "bing"->true
-            "custom"->prefs.getBoolean("custom_dark",prefs.getBoolean("dark_home",true))
-            else->true
-        }
-    }
-    fun mode(context:Context)=modeRaw(context)
+    fun dark(context:Context):Boolean=readPrefs(context).dark
+    fun mode(context:Context)=readPrefs(context).mode
     fun customFile(context:Context)=File(context.filesDir,"wallpapers/custom.jpg")
     fun hasCustom(context:Context)=customFile(context).isFile||File(customFile(context).path+".bak").isFile
     fun bingFile(context:Context)=File(context.filesDir,"wallpapers/bing.jpg")
     fun hasBing(context:Context)=bingFile(context).isFile
     fun bingThumbnail(context:Context):Bitmap? = try{BitmapFactory.Options().apply{inSampleSize=8}.let{BitmapFactory.decodeFile(bingFile(context).path,it)}}catch(_:Exception){null}
     fun bingDate(context:Context)=context.getSharedPreferences("appearance",0).getString("bing_date","").orEmpty()
-    fun bingStale(context:Context):Boolean= !hasBing(context)
-    fun setBing(context:Context){val prefs=context.getSharedPreferences("appearance",0);prefs.edit().putString("wallpaper_mode","bing").putLong("wallpaper_revision",System.nanoTime()).apply()}
+    fun bingStale(context:Context):Boolean{
+        if(!hasBing(context))return true
+        val today=java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.US).format(java.util.Date())
+        return bingDate(context)!=today
+    }
+    fun setBing(context:Context){val prefs=context.getSharedPreferences("appearance",0);prefs.edit().putString("wallpaper_mode","bing").putLong("wallpaper_revision",System.nanoTime()).apply();invalidatePrefsCache()}
     @Volatile private var bingAttemptMs=0L
     fun refreshBingIfStale(context:Context,changed:()->Unit){
         if(!bingStale(context))return
         val now=System.currentTimeMillis();if(now-bingAttemptMs<3600*1000)return;bingAttemptMs=now
-        AppThreads.onIo(onRejected={bingAttemptMs=0L}){
-            val error=downloadBing(context)
-            if(error==null)(context as? android.app.Activity)?.runOnUiThread{changed()}
+        val app=context.applicationContext
+        AppThreads.onNet(onRejected={bingAttemptMs=0L}){
+            val error=downloadBing(app)
+            if(error==null)AppThreads.main.post{changed()}
+            else bingAttemptMs=System.currentTimeMillis()-3300*1000L
         }
     }
     fun bingIdx(context:Context)=context.getSharedPreferences("appearance",0).getInt("bing_idx",0)
@@ -112,6 +116,7 @@ object HomeAppearance {
             try{check(decoded.compress(Bitmap.CompressFormat.JPEG,90,output));file.finishWrite(output)}catch(e:Exception){file.failWrite(output);throw e}finally{decoded.recycle()}
             val today=java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.US).format(java.util.Date())
             context.getSharedPreferences("appearance",0).edit().putBoolean("dark_home",luminance/count<.48).putBoolean("bing_dark",luminance/count<.48).putString("bing_date",today).putLong("wallpaper_revision",System.nanoTime()).apply()
+            invalidatePrefsCache()
             OnlineWallpapers.used(context,picture)
             null
         }catch(e:Exception){e.message?:"今日壁纸下载失败"}
@@ -139,27 +144,20 @@ object HomeAppearance {
         context.getSharedPreferences("appearance",0).edit()
             .putBoolean("bing_dark",prefs.getBoolean("bing_dark",true))
             .putString("bing_date",bingDate(draft)).putInt("bing_idx",bingIdx(draft)).apply()
+        invalidatePrefsCache()
     }
     fun label(context:Context)=when(mode(context)){"custom"->"自定义";"bing"->"壁纸";else->"默认"}
-    private data class AppearanceKey(val mode:String,val dark:Boolean,val revision:Long,val columns:Int)
-    @Volatile private var keyMemo:Pair<AppearanceKey,String>?=null
-    fun key(context:Context):String{
-        val mode=mode(context);val dark=dark(context);val revision=context.getSharedPreferences("appearance",0).getLong("wallpaper_revision",0);val cols=homeColumns(context)
-        val inputs=AppearanceKey(mode,dark,revision,cols)
-        keyMemo?.let{if(it.first==inputs)return it.second}
-        val built="${context.packageName}:$mode:$dark:$revision:cols$cols"
-        keyMemo=inputs to built
-        return built
-    }
+    fun key(context:Context):String=readPrefs(context).key
     val columnRange = 4..8
-    fun homeColumns(context:Context)=context.getSharedPreferences("appearance",0).getInt("home_columns",6).takeIf{it in columnRange}?:6
+    fun homeColumns(context:Context)=readPrefs(context).columns
     fun setHomeColumns(context: Context, value: Int) {
         require(value in columnRange)
         context.getSharedPreferences("appearance", 0).edit().putInt("home_columns", value).apply()
+        invalidatePrefsCache()
     }
 
-    fun setGradient(context:Context){context.getSharedPreferences("appearance",0).edit().putString("wallpaper_mode","gradient").putLong("wallpaper_revision",System.nanoTime()).apply()}
-    fun useCustom(context:Context){require(hasCustom(context));val prefs=context.getSharedPreferences("appearance",0);prefs.edit().putBoolean("dark_home",prefs.getBoolean("custom_dark",dark(context))).putString("wallpaper_mode","custom").putLong("wallpaper_revision",System.nanoTime()).apply()}
+    fun setGradient(context:Context){context.getSharedPreferences("appearance",0).edit().putString("wallpaper_mode","gradient").putLong("wallpaper_revision",System.nanoTime()).apply();invalidatePrefsCache()}
+    fun useCustom(context:Context){require(hasCustom(context));val prefs=context.getSharedPreferences("appearance",0);prefs.edit().putBoolean("dark_home",prefs.getBoolean("custom_dark",dark(context))).putString("wallpaper_mode","custom").putLong("wallpaper_revision",System.nanoTime()).apply();invalidatePrefsCache()}
     fun importImage(context:Context,input:InputStream)=synchronized(importLock){
         val directory=File(context.filesDir,"wallpapers").apply{check(isDirectory||mkdirs())}
         val temp=File.createTempFile("import-",".image",directory)
@@ -188,6 +186,7 @@ object HomeAppearance {
             val file=AtomicFile(customTarget);writingImagePath=customTarget.path
             try{val output=file.startWrite();try{check(target!!.compress(Bitmap.CompressFormat.JPEG,90,output));file.finishWrite(output)}catch(e:Exception){file.failWrite(output);throw e}}finally{writingImagePath=null}
             context.getSharedPreferences("appearance",0).edit().putBoolean("dark_home",luminance/count<.48).putBoolean("custom_dark",luminance/count<.48).putString("wallpaper_mode","custom").putLong("wallpaper_revision",System.nanoTime()).apply()
+            invalidatePrefsCache()
         }finally{target?.recycle();decoded?.recycle();temp.delete()}
     }
     fun prewarm(context:Context){
@@ -213,24 +212,11 @@ object HomeAppearance {
         val capH = if (width > 1920) (height.toLong() * 1920 / width).toInt().coerceAtLeast(1) else height.coerceAtLeast(1)
         val prefix = key(context)
         val requested = "$prefix:$capW:$capH:$dark"
-        lastBackdrop?.let { if (it.key == requested && !it.bitmap.isRecycled) return it.bitmap }
-        synchronized(backdropCache) {
-            if (backdropKeyPrefix != prefix && key(context) == prefix) {
-                backdropKeyPrefix = prefix
-                backdropCache.snapshot().keys.filter { !it.startsWith("$prefix:") }.forEach { backdropCache.remove(it) }
-                if (lastBackdrop?.key?.startsWith("$prefix:") != true) lastBackdrop = null
-            }
-            backdropCache.get(requested)?.takeUnless { it.isRecycled }?.let { hit ->
-                lastBackdrop = CachedBackdrop(requested, hit)
-                return hit
-            }
-        }
+        cached(requested,capW)?.let { return it }
         val target = renderBackdrop(context, capW, capH, dark)
-        synchronized(backdropCache) {
-            if (key(context) == prefix) {
-                backdropCache.put(requested, target)
-                lastBackdrop = CachedBackdrop(requested, target)
-            }
+        if (key(context) == prefix) {
+            val entry = CachedBackdrop(requested, target)
+            if (capW == 320) preview = entry else wallpaper = entry
         }
         return target
     }

@@ -563,7 +563,7 @@ class GeckoBrowserActivity : Activity() {
             setOnFocusChangeListener { _, hasFocus -> addressGroup.isActivated = hasFocus || addressInput.hasFocus() }
         }
         addressGroup.addView(searchBtn, LinearLayout.LayoutParams(toolbarPx(36), toolbarPx(40)))
-        bar.addView(addressGroup, LinearLayout.LayoutParams(0, toolbarPx(40), 1f))
+        bar.addView(addressGroup, LinearLayout.LayoutParams(0, toolbarPx(40), 1f).apply { setMargins(toolbarPx(2), 0, toolbarPx(2), 0) })
 
         bar.addView(iconBtn("home", "主页") { showSavedPages(toolbar.getChildAt(2), false) }, slot())
         takeoverBtn = iconBtn("play", "全屏播放") {

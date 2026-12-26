@@ -9,7 +9,7 @@ import android.graphics.PixelFormat
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 
-internal class HomeFolderArtwork(previews: List<Pair<Drawable, Boolean>>) : Drawable() {
+internal class HomeFolderArtwork(previews: List<Drawable>) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val baked: Bitmap = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888).also { bmp ->
         val c = Canvas(bmp)
@@ -24,7 +24,7 @@ internal class HomeFolderArtwork(previews: List<Pair<Drawable, Boolean>>) : Draw
             Shader.TileMode.CLAMP
         )
         val outline = roundedRectPath(0f, 0f, 46f, 46f, 10f)
-        previews.take(9).forEachIndexed { index, (art, _) ->
+        previews.take(9).forEachIndexed { index, art ->
             val fx = 13f + (index % 3) * 54f
             val fy = 13f + (index / 3) * 54f
             val cellSave = c.save()

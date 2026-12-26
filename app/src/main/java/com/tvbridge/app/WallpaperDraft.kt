@@ -55,8 +55,13 @@ internal class WallpaperDraft(private val owner: Context) {
         }
     }
     fun dispose() {
-        directory.deleteRecursively()
-        if (Build.VERSION.SDK_INT >= 24) owner.deleteSharedPreferences(preferencesName)
-        else context.getSharedPreferences("appearance", 0).edit().clear().apply()
+        val app = owner.applicationContext
+        val dir = directory
+        val name = preferencesName
+        AppThreads.onPersist {
+            dir.deleteRecursively()
+            if (Build.VERSION.SDK_INT >= 24) app.deleteSharedPreferences(name)
+            else app.getSharedPreferences(name, 0).edit().clear().apply()
+        }
     }
 }

@@ -35,13 +35,14 @@ internal object DesktopPolicy {
     fun stockHomeMustRemainDefault(context:Context)=installed(context,"com.miui.home")
     fun keepStockHome(context:Context)=stockHomeMustRemainDefault(context)
     const val MIUI_BACKGROUND_START_OP=10021
-    fun stockHomeBackgroundAllowed(context:Context):Boolean {
-        if(!stockHomeMustRemainDefault(context))return true
+    fun stockHomeBackgroundAllowed(context:Context)=backgroundStartMode(context)==android.app.AppOpsManager.MODE_ALLOWED
+    fun backgroundStartMode(context:Context):Int? {
+        if(!stockHomeMustRemainDefault(context))return android.app.AppOpsManager.MODE_ALLOWED
         return runCatching{
             val ops=context.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
             val check=ops.javaClass.getMethod("checkOpNoThrow",Int::class.javaPrimitiveType,Int::class.javaPrimitiveType,String::class.java)
-            check.invoke(ops,MIUI_BACKGROUND_START_OP,android.os.Process.myUid(),context.packageName)==android.app.AppOpsManager.MODE_ALLOWED
-        }.getOrDefault(false)
+            check.invoke(ops,MIUI_BACKGROUND_START_OP,android.os.Process.myUid(),context.packageName) as? Int
+        }.getOrNull()
     }
     fun passKeys(context:Context)=vidaa.any{installed(context,it)}
     fun xgimiLockedBootFallback()=Build.VERSION.SDK_INT==28&&Build.DEVICE.equals("pig_chivalrous",true)

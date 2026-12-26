@@ -11,8 +11,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 object AppThreads {
-    private val ioSeq = AtomicInteger(1)
-
     private fun daemonFactory(prefix: String): ThreadFactory = ThreadFactory { runnable ->
         Thread(runnable, prefix).apply { isDaemon = true }
     }
@@ -23,16 +21,15 @@ object AppThreads {
 
     val persist: ExecutorService = Executors.newSingleThreadExecutor(daemonFactory("app-persist"))
 
-    private val io: ExecutorService = ThreadPoolExecutor(
-        8,
-        8,
-        30L,
-        TimeUnit.SECONDS,
-        LinkedBlockingQueue(256),
-        ThreadFactory { runnable ->
-            Thread(runnable, "app-io-${ioSeq.getAndIncrement()}").apply { isDaemon = true }
-        }
-    ).apply { allowCoreThreadTimeOut(true) }
+    private fun pool(name: String, size: Int, capacity: Int): ExecutorService {
+        val seq = AtomicInteger(1)
+        return ThreadPoolExecutor(size, size, 30L, TimeUnit.SECONDS, LinkedBlockingQueue(capacity),
+            ThreadFactory { task -> Thread(task, "app-$name-${seq.getAndIncrement()}").apply { isDaemon = true } }
+        ).apply { allowCoreThreadTimeOut(true) }
+    }
+
+    private val io = pool("io", OneApplication.byHeap(8, 4), 256)
+    private val net = pool("net", OneApplication.byHeap(6, 3), 128)
 
     val main = Handler(Looper.getMainLooper())
 
@@ -41,6 +38,10 @@ object AppThreads {
     fun onPersist(block: () -> Unit) = persist.execute(block)
     fun onIo(onRejected:()->Unit = {}, block: () -> Unit):Boolean = TaskSubmission.submit(io,{
         android.util.Log.w("AppThreads","IO queue full; task rejected")
+        onRejected()
+    },block)
+    fun onNet(onRejected:()->Unit = {}, block: () -> Unit):Boolean = TaskSubmission.submit(net,{
+        android.util.Log.w("AppThreads","Network queue full; task rejected")
         onRejected()
     },block)
 }

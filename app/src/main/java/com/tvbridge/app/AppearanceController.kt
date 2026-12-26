@@ -64,20 +64,28 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
                     if(error==null){
                         val wasDismissed=draft.dismissed
                         if(wasDismissed)draft.dispose()else dialog?.dismiss()
-                        if(!activity.isFinishing)changed(wasDismissed)
+                        if(!activity.isFinishing&&!activity.isDestroyed)changed(wasDismissed)
                     }else if(draft.dismissed)draft.dispose()else message(error)
                 }
             }
         }
         fun refreshTiles(){
+            val gen=System.nanoTime()
             for((mode,tile) in tiles){
                 tile.isSelected=mode==draft.selection
-                val preview=previews.getValue(mode);preview.removeAllViews()
-                val bitmap=draft.thumbnail(mode)
-                if(bitmap!=null)preview.addView(ImageView(activity).apply{scaleType=ImageView.ScaleType.CENTER_CROP;setImageBitmap(bitmap)},FrameLayout.LayoutParams(-1,-1))
-                else preview.addView(TextView(activity).apply{text="暂无";gravity=Gravity.CENTER;NativeUi.textSize(this,30f);setTextColor(GlassUi.muted(activity))},FrameLayout.LayoutParams(-1,-1))
                 tile.isEnabled=draft.available(mode);tile.isFocusable=tile.isEnabled
-                preview.invalidate()
+                val preview=previews.getValue(mode)
+                preview.tag=gen
+                AppThreads.onIo{
+                    val bitmap=runCatching{draft.thumbnail(mode)}.getOrNull()
+                    activity.runOnUiThread{
+                        if(draft.dismissed||activity.isFinishing||activity.isDestroyed||preview.tag!=gen){bitmap?.recycle();return@runOnUiThread}
+                        preview.removeAllViews()
+                        if(bitmap!=null)preview.addView(ImageView(activity).apply{scaleType=ImageView.ScaleType.CENTER_CROP;setImageBitmap(bitmap)},FrameLayout.LayoutParams(-1,-1))
+                        else preview.addView(TextView(activity).apply{text="暂无";gravity=Gravity.CENTER;NativeUi.textSize(this,30f);setTextColor(GlassUi.muted(activity))},FrameLayout.LayoutParams(-1,-1))
+                        preview.invalidate()
+                    }
+                }
             }
         }
         for(mode in listOf("gradient","bing","custom")){
@@ -143,7 +151,7 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
             activity.runOnUiThread{
                 importing=false;draft.busy=false
                 if(draft.dismissed){draft.dispose();return@runOnUiThread}
-                if(!activity.isFinishing){if(error==null){
+                if(!activity.isFinishing&&!activity.isDestroyed){if(error==null){
                     uploadDialog?.dismiss();uploadDialog=null
                     draft.selection="custom";wallpaperRefresh?.invoke();message("图片已就绪，点击确认应用")
                 }else message(error)}

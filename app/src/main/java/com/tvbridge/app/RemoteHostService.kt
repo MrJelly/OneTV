@@ -44,5 +44,5 @@ class RemoteHostService:Service(){
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int)=if(running)START_STICKY else START_NOT_STICKY
     override fun onBind(intent:Intent?)=null
-    override fun onDestroy(){started=false;screenReceiver?.let{try{unregisterReceiver(it)}catch(_:Throwable){}};screenReceiver=null;health.removeCallbacksAndMessages(null);GlobalPointer.hide();running=false;if(Hub.activity==null)Hub.stop();super.onDestroy()}
+    override fun onDestroy(){started=false;screenReceiver?.let{try{unregisterReceiver(it)}catch(_:Throwable){}};screenReceiver=null;health.removeCallbacksAndMessages(null);GlobalPointer.hide();running=false;if(Hub.activity==null&&BrowserActivity.active==null)Hub.stop();super.onDestroy()}
 }

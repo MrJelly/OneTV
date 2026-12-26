@@ -27,7 +27,7 @@ internal object OnlineWallpapers {
         val list=JSONArray(prefs(context).getString("bing_seen","[]"))
         (0 until list.length()).map{list.getString(it)}
     }catch(_:Exception){emptyList()}
-    fun select(context:Context,random:Boolean,fetch:(String)->String={read(it,1024*1024).toString(Charsets.UTF_8)}):Picture {
+    fun select(context:Context,random:Boolean,fetch:(String)->String={LegacyTls.install(context.applicationContext);read(it,1024*1024).toString(Charsets.UTF_8)}):Picture {
         val p=prefs(context);val old=pictures(p.getString("bing_pool","[]").orEmpty())
         val age=System.currentTimeMillis()-p.getLong("bing_pool_checked",0)
         val pool=if(old.isNotEmpty()&&age in 0 until 6*60*60_000L)old else {
@@ -65,16 +65,27 @@ internal object OnlineWallpapers {
         edit.apply()
     }
     fun read(url:String,limit:Int=8*1024*1024):ByteArray {
-        val connection=URL(url).openConnection() as HttpURLConnection
-        try{
-            LegacyTls.configure(connection);connection.connectTimeout=5000;connection.readTimeout=8000
-            if(connection.responseCode !in 200..299)throw IOException("壁纸下载暂时不可用")
-            if(connection.contentLength>limit)throw IOException("壁纸文件过大")
-            return connection.inputStream.use{input->
-                val out=ByteArrayOutputStream();val buffer=ByteArray(16384)
-                while(true){val n=input.read(buffer);if(n<0)break;if(out.size()+n>limit)throw IOException("壁纸文件过大");out.write(buffer,0,n)}
-                out.toByteArray()
-            }
-        }finally{connection.disconnect()}
+        var current=url
+        for(hop in 0..3){
+            if(!valid(current))throw IOException("壁纸地址无效")
+            val connection=URL(current).openConnection() as HttpURLConnection
+            try{
+                LegacyTls.configure(connection);connection.instanceFollowRedirects=false;connection.connectTimeout=5000;connection.readTimeout=8000
+                val code=connection.responseCode
+                if(code in listOf(301,302,303,307,308)){
+                    val loc=connection.getHeaderField("Location")?:throw IOException("壁纸下载暂时不可用")
+                    current=URI(current).resolve(loc).toString()
+                    continue
+                }
+                if(code !in 200..299)throw IOException("壁纸下载暂时不可用")
+                if(connection.contentLength>limit)throw IOException("壁纸文件过大")
+                return connection.inputStream.use{input->
+                    val out=ByteArrayOutputStream();val buffer=ByteArray(16384)
+                    while(true){val n=input.read(buffer);if(n<0)break;if(out.size()+n>limit)throw IOException("壁纸文件过大");out.write(buffer,0,n)}
+                    out.toByteArray()
+                }
+            }finally{connection.disconnect()}
+        }
+        throw IOException("壁纸重定向次数过多")
     }
 }

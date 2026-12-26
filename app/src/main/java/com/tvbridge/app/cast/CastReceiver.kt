@@ -55,7 +55,17 @@ object CastReceiver {
     @Volatile private var session: CastSession? = null
     @Volatile private var port: CastPlayerPort? = null
     @Volatile private var appContext: Context? = null
+    private val surfaceTimeout = Runnable {
+        val request = pendingSurface ?: return@Runnable
+        pendingSurface = null
+        cancelNotification()
+        if (session === request.session && request.session.mediaGeneration() == request.generation) request.session.stop()
+    }
     private var pendingSurface: SurfaceRequest? = null
+        set(value) {
+            mainHandler.removeCallbacks(surfaceTimeout)
+            field = value
+        }
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun playerPort(): CastPlayerPort? = port
@@ -182,7 +192,7 @@ object CastReceiver {
             }
         }
         appContext = null
-        lock?.let { if (it.isHeld) it.release() }
+        runCatching { lock?.release() }
         lock = null
         audio = null
         lastLegacyMuted = null
@@ -200,13 +210,7 @@ object CastReceiver {
         if (activity != null && presentPending(activity)) return
         val ctx = appContext ?: return
         requestCastScreen(ctx, CAST_NOTIFICATION, "收到投屏请求")
-        mainHandler.postDelayed({
-            if (pendingSurface === request) {
-                pendingSurface = null
-                cancelNotification()
-                if (session === request.session && request.session.mediaGeneration() == request.generation) request.session.stop()
-            }
-        }, SURFACE_TIMEOUT_MS)
+        mainHandler.postDelayed(surfaceTimeout, SURFACE_TIMEOUT_MS)
     }
 
     internal fun requestCastScreen(context: Context, notificationId: Int, title: String) {
@@ -220,7 +224,8 @@ object CastReceiver {
                 manager.createNotificationChannel(NotificationChannel("cast", "投屏请求", NotificationManager.IMPORTANCE_DEFAULT))
                 Notification.Builder(context, "cast")
             } else Notification.Builder(context)
-            val intent = PendingIntent.getActivity(context, notificationId, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+            val intent = PendingIntent.getActivity(context, notificationId, open, flags)
             manager.notify(notificationId, builder.setSmallIcon(R.drawable.notification_icon)
                 .setContentTitle(title).setContentText("打开 One 播放").setContentIntent(intent).setAutoCancel(true).build())
         }
@@ -358,7 +363,7 @@ object CastReceiver {
 
     private fun acquireLock(app: Context) {
         try {
-            val wifi = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val wifi = app.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             lock = wifi?.createMulticastLock("One:ssdp")?.also {
                 it.setReferenceCounted(false)
                 it.acquire()

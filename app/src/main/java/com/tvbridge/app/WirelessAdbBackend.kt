@@ -34,8 +34,47 @@ object WirelessAdbBackend {
     fun discoverConnectPort(context: Context, timeoutMs: Long = 2500L): Int {
         if (Build.VERSION.SDK_INT < 30) return -1
         val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return -1
+        val localAddresses = runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces()?.asSequence()
+                ?.flatMap { it.inetAddresses.asSequence() }
+                ?.mapNotNull { it.hostAddress?.substringBefore('%') }
+                ?.toSet()
+        }.getOrNull().orEmpty()
         val foundPort = AtomicInteger(-1)
+        val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
         val done = CountDownLatch(1)
+        val pending = java.util.ArrayDeque<NsdServiceInfo>()
+        var resolving = false
+        fun resolveNext() {
+            val next: NsdServiceInfo
+            synchronized(pending) {
+                if (stopped.get() || resolving || foundPort.get() > 0) return
+                next = pending.poll() ?: return
+                resolving = true
+            }
+            runCatching {
+                nsd.resolveService(next, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(info: NsdServiceInfo?, errorCode: Int) {
+                        synchronized(pending) { resolving = false }
+                        resolveNext()
+                    }
+                    override fun onServiceResolved(info: NsdServiceInfo?) {
+                        val port = info?.port ?: -1
+                        val host = info?.host
+                        val isLocal = host != null && (host.isLoopbackAddress ||
+                            host.hostAddress?.substringBefore('%') in localAddresses)
+                        if (isLocal && port in 1024..65535 && foundPort.compareAndSet(-1, port)) {
+                            done.countDown()
+                        }
+                        synchronized(pending) { resolving = false }
+                        resolveNext()
+                    }
+                })
+            }.onFailure {
+                synchronized(pending) { resolving = false }
+                resolveNext()
+            }
+        }
         val listener = object : NsdManager.DiscoveryListener {
             override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) { done.countDown() }
             override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {}
@@ -43,18 +82,9 @@ object WirelessAdbBackend {
             override fun onDiscoveryStopped(serviceType: String?) {}
             override fun onServiceLost(serviceInfo: NsdServiceInfo?) {}
             override fun onServiceFound(serviceInfo: NsdServiceInfo?) {
-                if (serviceInfo == null || foundPort.get() > 0) return
-                runCatching {
-                    nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(info: NsdServiceInfo?, errorCode: Int) {}
-                        override fun onServiceResolved(info: NsdServiceInfo?) {
-                            val port = info?.port ?: -1
-                            if (port in 1024..65535 && foundPort.compareAndSet(-1, port)) {
-                                done.countDown()
-                            }
-                        }
-                    })
-                }
+                if (serviceInfo == null || stopped.get() || foundPort.get() > 0) return
+                synchronized(pending) { if (!stopped.get()) pending.add(serviceInfo) }
+                resolveNext()
             }
         }
         return try {
@@ -64,6 +94,8 @@ object WirelessAdbBackend {
         } catch (_: Throwable) {
             -1
         } finally {
+            stopped.set(true)
+            synchronized(pending) { pending.clear() }
             runCatching { nsd.stopServiceDiscovery(listener) }
         }
     }

@@ -34,7 +34,7 @@ object BinaryPropertyList {
     private class Reader(
         private val data: ByteArray,
         private val base: Int,
-        length: Int
+        private val length: Int
     ) {
         private val offsetSize: Int
         private val referenceSize: Int
@@ -46,9 +46,16 @@ object BinaryPropertyList {
             val trailer = base + length - 32
             offsetSize = data[trailer + 6].toInt() and 0xFF
             referenceSize = data[trailer + 7].toInt() and 0xFF
-            objectCount = readUnsigned(trailer + 8, 8).toInt()
-            topObject = readUnsigned(trailer + 16, 8).toInt()
-            offsetTable = readUnsigned(trailer + 24, 8).toInt()
+            require(offsetSize in 1..8 && referenceSize in 1..8) { "Invalid bplist trailer sizes" }
+            val rawCount = readUnsigned(trailer + 8, 8)
+            val rawTop = readUnsigned(trailer + 16, 8)
+            val rawOffsetTable = readUnsigned(trailer + 24, 8)
+            require(rawCount in 0..65536 && rawOffsetTable in 8..(length - 32).toLong()) { "Invalid bplist table" }
+            require(rawOffsetTable + rawCount * offsetSize <= (length - 32).toLong()) { "bplist offset table out of bounds" }
+            require(rawTop in 0 until rawCount) { "bplist top object out of bounds" }
+            objectCount = rawCount.toInt()
+            topObject = rawTop.toInt()
+            offsetTable = rawOffsetTable.toInt()
         }
 
         private fun readUnsigned(position: Int, size: Int): Long {
@@ -67,17 +74,23 @@ object BinaryPropertyList {
         }
 
         private fun readLength(position: Int): IntArray {
+            require(position in base until base + length) { "bplist position out of range" }
             val lowNibble = data[position].toInt() and 0x0F
             if (lowNibble != 0x0F) {
                 return intArrayOf(lowNibble, 1)
             }
+            require(position + 2 <= base + length) { "bplist length marker truncated" }
             val intMarker = data[position + 1].toInt() and 0xFF
-            val byteCount = 1 shl (intMarker and 0x0F)
-            val length = readUnsigned(position + 2, Math.min(byteCount, 8))
-            if (length < 0 || length > data.size) {
-                throw IllegalArgumentException("Property list length out of range: $length")
+            require((intMarker and 0xF0) == 0x10) { "Invalid bplist length marker" }
+            val shift = intMarker and 0x0F
+            require(shift <= 3) { "bplist length byteCount too large" }
+            val byteCount = 1 shl shift
+            require(position + 2 + byteCount <= base + length) { "bplist length value truncated" }
+            val len = readUnsigned(position + 2, byteCount)
+            if (len < 0 || len > length) {
+                throw IllegalArgumentException("Property list length out of range: $len")
             }
-            return intArrayOf(length.toInt(), 2 + byteCount)
+            return intArrayOf(len.toInt(), 2 + byteCount)
         }
 
         private var remainingNodes = 16_384

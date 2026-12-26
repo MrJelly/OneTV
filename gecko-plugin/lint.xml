@@ -1,0 +1,8 @@
+<lint>
+    <issue id="MissingLeanbackLauncher">
+        <ignore path="src/main/AndroidManifest.xml" />
+    </issue>
+    <issue id="NotificationPermission">
+        <ignore regexp="usage from org\.mozilla\.thirdparty\.com\.google\.android\.exoplayer2\.util\.NotificationUtil\)" />
+    </issue>
+</lint>

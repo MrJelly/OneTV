@@ -26,16 +26,17 @@ internal class HomeScreenSaver(private val activity:Activity,private val homeVis
     fun resume(){
         resumed=true;lastInput=SystemClock.uptimeMillis()
         val ticket=++generation
+        val app=activity.applicationContext
         AppThreads.onIo{
             val target=runCatching{
-                val resolver=activity.contentResolver
+                val resolver=app.contentResolver
                 val dream=Settings.Secure.getString(resolver,"screensaver_components").orEmpty()
                 val timeout=Settings.System.getLong(resolver,Settings.System.SCREEN_OFF_TIMEOUT,0L)
                 if(!dream.startsWith("com.dangbei.")||Settings.Secure.getInt(resolver,"screensaver_enabled",0)!=1||timeout<=30*60_000L)null
                 else{
                     val entry=ComponentName("com.android.systemui","com.android.systemui.Somnambulator")
-                    activity.packageManager.getActivityInfo(entry,0).takeIf{it.enabled&&it.exported&&
-                        (it.permission.isNullOrEmpty()||activity.checkCallingOrSelfPermission(it.permission)==PackageManager.PERMISSION_GRANTED)}?.let{entry}
+                    app.packageManager.getActivityInfo(entry,0).takeIf{it.enabled&&it.exported&&
+                        (it.permission.isNullOrEmpty()||app.checkCallingOrSelfPermission(it.permission)==PackageManager.PERMISSION_GRANTED)}?.let{entry}
                 }
             }.getOrNull()
             ui.post{if(resumed&&ticket==generation){component=target;arm()}}

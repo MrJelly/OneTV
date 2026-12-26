@@ -30,6 +30,7 @@ class ControlServer(
 
     @Volatile private var socket: ServerSocket? = null
     @Volatile private var running = false
+    private val clients = HashSet<Socket>()
     private val workerSeq = AtomicInteger(1)
     private val workers = ThreadPoolExecutor(
         CORE_WORKERS,
@@ -59,16 +60,22 @@ class ControlServer(
         runCatching { socket?.close() }
         socket = null
         workers.shutdownNow()
+        val open = synchronized(clients) { clients.toList().also { clients.clear() } }
+        open.forEach { runCatching { it.close() } }
     }
 
-    private fun bind(candidate: Int): ServerSocket? = try {
-        ServerSocket().apply {
-            reuseAddress = true
-            bind(InetSocketAddress(candidate), BACKLOG)
+    private fun bind(candidate: Int): ServerSocket? {
+        var bound: ServerSocket? = null
+        return try {
+            bound = ServerSocket()
+            bound.reuseAddress = true
+            bound.bind(InetSocketAddress(candidate), BACKLOG)
+            bound
+        } catch (e: Exception) {
+            runCatching { bound?.close() }
+            Log.w(TAG, "port $candidate unavailable: ${e.javaClass.simpleName}")
+            null
         }
-    } catch (e: Exception) {
-        Log.w(TAG, "port $candidate unavailable: ${e.javaClass.simpleName}")
-        null
     }
 
     private fun acceptLoop(server: ServerSocket) {
@@ -81,9 +88,14 @@ class ControlServer(
                 runCatching { Thread.sleep(50) }
                 continue
             }
+            if (!synchronized(clients) { running && clients.add(client) }) {
+                runCatching { client.close() }
+                break
+            }
             try {
                 workers.execute { serve(client) }
             } catch (_: RejectedExecutionException) {
+                synchronized(clients) { clients.remove(client) }
                 Log.w(TAG, "http worker pool saturated, dropping connection")
                 runCatching { client.close() }
             }
@@ -132,6 +144,7 @@ class ControlServer(
             response.afterSend?.invoke()
         } catch (e: Exception) {
         } finally {
+            synchronized(clients) { clients.remove(client) }
             runCatching { client.close() }
         }
     }
@@ -292,9 +305,11 @@ class ControlServer(
             val sizeLine = readLineCrlf(input)?.substringBefore(';')?.trim() ?: break
             val size = sizeLine.toIntOrNull(16) ?: break
             if (size <= 0) {
+                var trailers = 0
                 while (true) {
                     val trailer = readLineCrlf(input)
                     if (trailer.isNullOrEmpty()) break
+                    if (++trailers > 32) return null
                 }
                 break
             }

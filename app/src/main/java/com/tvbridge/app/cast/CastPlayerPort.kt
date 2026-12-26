@@ -229,7 +229,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
         cachedIsLive = false
         PlaybackDiagnostics.start(session?.currentTitle ?: uri, uri, 0)
         main.post {
-            if (released || gen != latestRequestedGeneration) return@post
+            if (released || gen != latestRequestedGeneration || gen != session?.mediaGeneration()) return@post
             cancelPendingRetry()
             retryCountForGeneration = 0
             playbackRetryCount = 0
@@ -275,6 +275,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
     }
 
     override fun stop() {
+        latestRequestedGeneration = -1L
         main.post {
             if (released) return@post
             main.removeCallbacks(poller)
@@ -447,7 +448,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
     }
 
     private fun formatUserError(classification: PlaybackErrorClassifier.Classification): String = when (classification.kind) {
-        PlaybackErrorClassifier.Kind.HTTP -> "投屏链接被源站拒绝（HTTP ${classification.code}），请换个源"
+        PlaybackErrorClassifier.Kind.HTTP -> "投屏链接被源站拒绝（${classification.code}），请换个源"
         PlaybackErrorClassifier.Kind.TLS_CERT, PlaybackErrorClassifier.Kind.TLS -> "投屏源安全连接失败"
         PlaybackErrorClassifier.Kind.TIMEOUT -> "投屏连接超时，请检查网络"
         PlaybackErrorClassifier.Kind.DNS -> "无法解析投屏地址"

@@ -113,7 +113,9 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
             while(!closed){
                 try{
                     val server=listener?:throw IllegalStateException("LanServer listener is gone")
-                    val socket=server.accept().apply{soTimeout=30000};connections.add(socket)
+                    val socket=server.accept()
+                    connections.add(socket)
+                    if(closed){connections.remove(socket);socket.close();return@Thread}
                     failures=0
                     try{pool.execute{handle(socket)}}catch(_:RejectedExecutionException){
                         try{reply(socket.getOutputStream(),503,"服务器繁忙，请稍后再试")}catch(_:Throwable){}
@@ -148,6 +150,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
         var holdingKeepAlive = false
         try {
             socket.use { s ->
+                s.soTimeout=30000
                 val input = BufferedInputStream(s.getInputStream())
                 val out = s.getOutputStream()
                 var handled = 0
@@ -202,7 +205,10 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                     reply(out, 400, "Bad header", keepAlive = false)
                     return false
                 }
-                if (headers.put(value.substring(0, colon).lowercase(Locale.ROOT), value.substring(colon + 1).trim()) != null) {
+                val headerName = value.substring(0, colon).lowercase(Locale.ROOT)
+                val headerVal = value.substring(colon + 1).trim()
+                val existingHeader = headers.put(headerName, headerVal)
+                if (existingHeader != null && headerName in setOf("content-length", "host", "origin", "sec-fetch-site", "x-tv-token", "transfer-encoding", "connection")) {
                     reply(out, 400, "Duplicate header", keepAlive = false)
                     return false
                 }
@@ -468,19 +474,27 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                 reply(out, 507, "电视存储空间不足", keepAlive = false)
                 return
             }
-            val name = URLDecoder.decode(path.substringAfter("/upload?name="), "UTF-8")
-                .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
-                .takeLast(120)
+            val rawName = try {
+                URLDecoder.decode(path.substringAfter("/upload?name="), "UTF-8")
+            } catch (_: IllegalArgumentException) {
+                reply(out, 400, "无效文件名", keepAlive = false)
+                return
+            }
+            var name = rawName.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            while (name.endsWith(".part")) name = name.removeSuffix(".part")
+            name = name.takeLast(120)
             if (name.isBlank() || name == "." || name == "..") {
                 reply(out, 400, "无效文件名", keepAlive = false)
                 return
             }
             val id = UUID.randomUUID().toString()
             partial = File(directory, "$id.part")
+            val uploadDeadline = System.nanoTime() + 10L * 60L * 1_000_000_000L
             partial.outputStream().buffered().use { file ->
                 val buffer = ByteArray(65536)
                 var remaining = length
                 while (remaining > 0) {
+                    if (System.nanoTime() > uploadDeadline) throw SocketTimeoutException("Upload timeout")
                     val n = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                     if (n < 0) throw EOFException()
                     file.write(buffer, 0, n)

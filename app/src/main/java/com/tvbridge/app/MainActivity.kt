@@ -30,14 +30,16 @@ class MainActivity:Activity() {
     private var controlQrLabel:TextView?=null
     private var controlQrDot:View?=null
     private var catalogReceiverRegistered=false
-    private var hasResumed=false
     private val catalogReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.data?.schemeSpecificPart == GeckoPluginBridge.PLUGIN_PACKAGE &&
                 (intent.action == Intent.ACTION_PACKAGE_REPLACED || intent.action == Intent.ACTION_PACKAGE_REMOVED)) {
                 GeckoPluginBridge.clearRemoteConnection()
             }
-            LauncherApps.invalidate(context)
+            if(intent.action==Intent.ACTION_PACKAGE_REMOVED && intent.getBooleanExtra(Intent.EXTRA_REPLACING,false))return
+            val pkg=intent.data?.schemeSpecificPart
+            if(pkg==null)LauncherApps.invalidateCatalog()
+            else LauncherApps(context).packageChanged(pkg,intent.action==Intent.ACTION_PACKAGE_REMOVED)
             if (::home.isInitialized) home.refreshApps()
         }
     }
@@ -83,7 +85,7 @@ class MainActivity:Activity() {
             }
         }
         window.decorView.systemUiVisibility=5894 or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-        root=FrameLayout(this);sceneBackground(false);setContentView(root);UiSounds.attach(this)
+        root=FrameLayout(this);setContentView(root);UiSounds.attach(this)
         val packages=IntentFilter().apply{addAction(Intent.ACTION_PACKAGE_ADDED);addAction(Intent.ACTION_PACKAGE_REMOVED);addAction(Intent.ACTION_PACKAGE_CHANGED);addAction(Intent.ACTION_PACKAGE_REPLACED);addDataScheme("package")}
         if(Build.VERSION.SDK_INT>=33)registerReceiver(catalogReceiver,packages,Context.RECEIVER_NOT_EXPORTED)else registerReceiver(catalogReceiver,packages);catalogReceiverRegistered=true
         val storageApps=IntentFilter(Intent.ACTION_EXTERNAL_APPLICATIONS_AVAILABLE).apply{addAction(Intent.ACTION_EXTERNAL_APPLICATIONS_UNAVAILABLE)}
@@ -92,7 +94,7 @@ class MainActivity:Activity() {
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }
         Receivers.register(this, clockReceiver, clockChanges, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
-        home=TvHomeView(this,{openTelevision()},{showFiles()},{showAppSettings()},::refreshInvite,{BootOpen.done(this);startActivity(Intent(this,BrowserActivity::class.java))}).apply{drawsBackdrop=false}
+        home=TvHomeView(this,{openTelevision()},{showFiles()},{showAppSettings()},::refreshInvite,{BootOpen.done(this);startActivity(Intent(this,BrowserActivity::class.java))})
         root.addView(home,FrameLayout.LayoutParams(-1,-1));updateHome();home.focusFirst()
         root.post{
             Hub.activity=this;Hub.start(this){if(!isDestroyed)updateHome()}
@@ -109,7 +111,21 @@ class MainActivity:Activity() {
             intent.removeExtra("pointer_setup")
             root.post{requestGlobalPointer()}
         }
-        if(intent.getBooleanExtra("open_live",false))root.post{openSelectedLive()}
+        if(state?.getBoolean("guardDialog")==true)root.post{
+            if(isFinishing||isDestroyed)return@post
+            showAppSettings()
+            desktopButton?.let{button->
+                button.viewTreeObserver.addOnGlobalLayoutListener(object:android.view.ViewTreeObserver.OnGlobalLayoutListener{
+                    override fun onGlobalLayout(){
+                        button.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                        if(button===desktopButton&&button.isShown&&!isFinishing&&!isDestroyed){
+                            NativeUi.selectControl(button)
+                            openGuardDialog(state.getInt("guardAttempts",-1))
+                        }
+                    }
+                })
+            }
+        }else if(intent.getBooleanExtra("open_live",false))root.post{openSelectedLive()}
         else if(state==null&&!intent.getBooleanExtra("show_home",false))scheduleBootApp()
         if(BuildConfig.DEBUG&&intent.getBooleanExtra("preview_connection_hint",false))root.post{showHome();bootRemotePrompt.preview()}
     }
@@ -117,6 +133,7 @@ class MainActivity:Activity() {
     private var bootLookupPending=false
     private var bootStability:Runnable?=null
     private var homeReturnKey:String?=null
+    private var pausedAtElapsed=-1L
     private var homeEnteredAt=0L
     internal fun onBootSignal(){scheduleBootApp()}
 
@@ -209,10 +226,16 @@ class MainActivity:Activity() {
     }
     private fun isDefaultHome():Boolean=packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),0)?.activityInfo?.packageName==packageName
     private var desktopButton:Button?=null
+    private var guardDialog:java.lang.ref.WeakReference<AlertDialog>?=null
+    private var guardSetup=GuardSetup()
+    private fun openGuardDialog(attempts:Int = -1){
+        guardSetup=GuardSetup(attempts)
+        guardDialog=java.lang.ref.WeakReference(DesktopTakeover.settings(this,guardSetup){desktopConnectionChanged()})
+    }
     private var lastHomeBackMs=0L
     private val homeBackExitDelay=Runnable{showExitDialog()}
     private fun desktopLabel()=if(DesktopTakeover.configured(this))"已设置"else "未设置"
-    internal fun desktopConnectionChanged(){runOnUiThread{if(!isDestroyed)desktopButton?.let{val label=desktopLabel();it.setCompoundDrawablesRelative(null,null,NativeUi.trailing(it,label,ink=true),null);it.contentDescription="桌面应用，"+label}}}
+    internal fun desktopConnectionChanged(){runOnUiThread{if(!isDestroyed)desktopButton?.let{val label=desktopLabel();it.setCompoundDrawablesRelative(null,null,NativeUi.trailing(it,label,ink=true),null);it.contentDescription="桌面守护，"+label}}}
     internal fun openSelectedLive(){showHome();openTelevision()}
     private fun openTelevision(){
         BootOpen.done(this)
@@ -225,6 +248,7 @@ class MainActivity:Activity() {
         val restoreFocus = settingsFocusLabel.takeIf { screen == "settings" }
         showHome(keepDialog);homeReturnKey=home.focusedKey();screen="settings";home.visibility=View.GONE
         val page=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(48),dp(28),dp(48),dp(28))}
+        page.background=GlassUi.backdrop(page)
         appsPanel=page;root.addView(page,FrameLayout.LayoutParams(-1,-1))
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         page.addView(header,LinearLayout.LayoutParams(-1,dp(48)))
@@ -257,7 +281,7 @@ class MainActivity:Activity() {
             val v=SettingsSwitch(this).apply{text=label;isChecked=checked;NativeUi.textSize(this,30f);setTextColor(GlassUi.colors(this@MainActivity));setPadding(dp(16),0,dp(16),0);background=GlassUi.settingsRow(this);if(Build.VERSION.SDK_INT>=21){backgroundTintList=null;stateListAnimator=null};if(Build.VERSION.SDK_INT>=26)defaultFocusHighlightEnabled=false;setOnCheckedChangeListener{_,on->change(on)};NativeUi.touchClicks(this)}
             parent.addView(v,LinearLayout.LayoutParams(-1,NativeUi.settingsRowHeight(this@MainActivity)).apply{bottomMargin=NativeUi.settingsRowGap(this@MainActivity)})
         }
-        val desktop=action(rows,"桌面应用",desktopLabel()){DesktopTakeover.settings(this){desktopConnectionChanged()}}
+        val desktop=action(rows,"桌面守护",desktopLabel()){openGuardDialog()}
         action(rows,"桌面背景",HomeAppearance.label(this)){appearanceUi.wallpaper()}
         action(rows,"每行应用数","${HomeAppearance.homeColumns(this)} 个"){appearanceUi.homeColumns()}
         val apps=LauncherApps(this)
@@ -357,7 +381,13 @@ class MainActivity:Activity() {
         val focusTarget=settingsRows.firstOrNull{(it as? TextView)?.text?.toString()==restoreFocus}?:desktop
         focusTarget.post{if(!NativeUi.isDialogShowing())focusTarget.requestFocus()}
     }
-    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);if(BuildConfig.DEBUG&&intent.getBooleanExtra("preview_connection_hint",false)){showHome();handler.post{bootRemotePrompt.preview()};return};if(intent.getBooleanExtra("from_boot",false))BootReceiver.markArrived(this);if(intent.getBooleanExtra("pointer_setup",false)){intent.removeExtra("pointer_setup");requestGlobalPointer();return};if(::home.isInitialized){if(intent.getBooleanExtra("open_live",false))openSelectedLive()else if(intent.getBooleanExtra("show_home",false)||intent.hasCategory(Intent.CATEGORY_HOME)||(intent.action==null&&intent.component?.packageName==packageName)){showHome(resetHome=screen=="home"&&android.os.SystemClock.elapsedRealtime()-homeEnteredAt>800);scheduleBootApp()}else scheduleBootApp()}}
+    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent)
+        if(android.os.Build.VERSION.SDK_INT>=22 && intent.hasCategory(Intent.CATEGORY_HOME) &&
+            !intent.hasExtra("android.intent.extra.FROM_HOME_KEY") && !intent.hasExtra("show_home") &&
+            !intent.hasExtra("from_boot") && pausedAtElapsed>=0 &&
+            android.os.SystemClock.elapsedRealtime()-pausedAtElapsed>=500 &&
+            referrer?.host=="com.android.systemui" && !DesktopRecovery.screenOffSince(this,pausedAtElapsed))return
+        if(BuildConfig.DEBUG&&intent.getBooleanExtra("preview_connection_hint",false)){showHome();handler.post{bootRemotePrompt.preview()};return};if(intent.getBooleanExtra("from_boot",false))BootReceiver.markArrived(this);if(intent.getBooleanExtra("pointer_setup",false)){intent.removeExtra("pointer_setup");requestGlobalPointer();return};if(::home.isInitialized){if(intent.getBooleanExtra("open_live",false))openSelectedLive()else if(intent.getBooleanExtra("show_home",false)||intent.hasCategory(Intent.CATEGORY_HOME)||(intent.action==null&&intent.component?.packageName==packageName)){showHome(resetHome=screen=="home"&&android.os.SystemClock.elapsedRealtime()-homeEnteredAt>800);scheduleBootApp()}else scheduleBootApp()}}
     private fun addresses(): List<String> = ConnectionState.addresses(
         this,
         Hub.server?.port()?.takeIf { it > 0 } ?: 8888
@@ -403,16 +433,13 @@ class MainActivity:Activity() {
         val connected=home.connectionCount()>0
         if(lastControlConnected!=connected){controlQrDot?.background=GradientDrawable().apply{shape=GradientDrawable.OVAL;setColor(if(connected)0xff4caf50.toInt() else Color.WHITE)};lastControlConnected=connected}
     }
-    private fun sceneBackground(live:Boolean){
-        if(::root.isInitialized)root.background=if(live)null else GlassUi.backdrop(root)
-    }
     internal fun returnToOneHome():Boolean {
         if(!visible||screen=="home"&&!isCasting)return false
         NativeUi.dismissDialogs()
         showHome()
         return true
     }
-    fun showHome(keepDialog:Boolean=false,resetHome:Boolean=false){home.focusMemoryFrozen=true;screenSaver.input();liveOpenGeneration++;liveOpenPending=false;sceneBackground(false);appsPanel?.let{root.removeView(it)};appsPanel=null;desktopButton=null;controlQr=null;controlQrLabel=null;controlQrDot=null;lastControlQr=null;lastControlSummary="";if(!keepDialog&&startupDialog?.isShowing!=true)NativeUi.dialogCommand("back");if(screen!="home")homeEnteredAt=android.os.SystemClock.elapsedRealtime();screen="home";stopCastIfActive();livePanel?.stop();livePanel?.let{root.removeView(it)};livePanel=null;home.visibility=View.VISIBLE;home.refreshAppearance();home.refreshApps();if(resetHome){homeReturnKey=null;home.resetToInitial()}else{val key=homeReturnKey;homeReturnKey=null;if(key!=null&&key!="控制中心")home.focusKey(key)else home.focusFirst()};handler.post{home.focusMemoryFrozen=false};window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);weather.refreshIfMissing();updateHome();if(HomeAppearance.mode(this)=="bing")HomeAppearance.refreshBingIfStale(this){if(!isDestroyed){home.refreshAppearance();home.invalidate()}}}
+    fun showHome(keepDialog:Boolean=false,resetHome:Boolean=false){home.focusMemoryFrozen=true;screenSaver.input();liveOpenGeneration++;liveOpenPending=false;appsPanel?.let{root.removeView(it)};appsPanel=null;desktopButton=null;controlQr=null;controlQrLabel=null;controlQrDot=null;lastControlQr=null;lastControlSummary="";if(!keepDialog&&startupDialog?.isShowing!=true)NativeUi.dialogCommand("back");if(screen!="home")homeEnteredAt=android.os.SystemClock.elapsedRealtime();screen="home";stopCastIfActive();livePanel?.stop();livePanel?.let{root.removeView(it)};livePanel=null;pendingLiveUpdate=null;home.visibility=View.VISIBLE;home.refreshAppearance();home.refreshApps();if(resetHome){homeReturnKey=null;home.resetToInitial()}else{val key=homeReturnKey;homeReturnKey=null;if(key!=null&&key!="控制中心")home.focusKey(key)else home.focusFirst()};handler.post{home.focusMemoryFrozen=false};window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);weather.refreshIfMissing();updateHome();if(HomeAppearance.mode(this)=="bing")HomeAppearance.refreshBingIfStale(this){if(!isDestroyed){home.refreshAppearance();home.invalidate()}}}
     private var castPanel:LivePanel?=null
     private var castReturnFocus:View?=null
     private var mirrorPanel:MirrorPanel?=null
@@ -430,6 +457,7 @@ class MainActivity:Activity() {
     }
 
     internal fun updateMirrorSize(width:Int,height:Int){mirrorPanel?.videoSize(width,height)}
+    internal fun mirrorFirstFrame(){mirrorPanel?.firstFrame()}
 
     internal fun closeMirror(){
         val panel=mirrorPanel?:return
@@ -474,7 +502,7 @@ class MainActivity:Activity() {
         val previous=castReturnFocus
         castReturnFocus=null
         if(restore&&visible&&!isDestroyed){
-            if(screen=="live")livePanel?.resume()
+            resumeLivePanel()
             if(previous?.isShown==true)previous.requestFocus()
             if(screen=="home"&&currentFocus==null)home.focusFirst()
         }
@@ -503,7 +531,6 @@ class MainActivity:Activity() {
         if(screen=="live")return
         if(screen!="home"){showHome()}
         homeReturnKey=home.focusedKey()
-        sceneBackground(true)
         home.visibility=View.GONE
         screen="live"
         livePanel=LivePanel(this,Hub.live,{showHome()},noSources={showLiveSetup()},onCastInterrupted={CastReceiver.stopSession()});root.addView(livePanel,FrameLayout.LayoutParams(-1,-1))
@@ -521,7 +548,19 @@ class MainActivity:Activity() {
         card.findViewWithTag<View>("refresh-connection")?.requestFocus()
     }
     fun appsUpdated(){home.refreshApps()}
+    private var pendingLiveUpdate:Boolean?=null
+    private fun resumeLivePanel(){
+        val changed=pendingLiveUpdate
+        pendingLiveUpdate=null
+        if(changed!=null)liveUpdated(changed)
+        livePanel?.resume()
+    }
     fun liveUpdated(sourceChanged:Boolean=false){
+        if(screen!="liveSetup"&&screen!="live")return
+        if(!visible||isCasting){
+            pendingLiveUpdate=sourceChanged||pendingLiveUpdate==true
+            return
+        }
         if(sourceChanged){
             if(screen=="liveSetup"&&Hub.live.isLoaded&&Hub.live.allChannels().isNotEmpty())showLive(false)
             livePanel?.selectSourceChannel()
@@ -529,7 +568,7 @@ class MainActivity:Activity() {
     }
     fun hasRemotePopup()=castPanel?.hasRemotePopup==true||livePanel?.hasRemotePopup==true
     fun appearanceUpdated(keepDialog:Boolean=false){if(!keepDialog)NativeUi.dismissBackgroundDialogs();home.refreshAppearance();if(screen=="control"||screen=="settings")showAppSettings(keepDialog=true)else root.invalidate();HomeAppearance.prewarm(this)}
-    fun playChannel(id:String):Boolean{if(!Hub.live.isLoaded)return false;val channel=Hub.live.findChannel(id)?:return false;showLive(false);livePanel?.play(channel,true);return true}
+    fun playChannel(id:String):Boolean{if(!Hub.live.isLoaded)return false;val channel=Hub.live.findChannel(id)?:return false;pendingLiveUpdate=null;stopCastIfActive();showLive(false);livePanel?.play(channel,true);return true}
     private fun isInSettings(view:View):Boolean{var current:View?=view;while(current!=null){if(current===appsPanel)return true;current=current.parent as? View};return false}
     private fun moveSettingsFocus(cmd:String):Boolean{
         val panel=appsPanel?:return false
@@ -654,9 +693,9 @@ class MainActivity:Activity() {
         if(Hub.adb.ready){NativeUi.notice(this,"手机遥控已就绪");return}
         if(remoteConnecting)return
         remoteConnecting=true
-        AppThreads.onIo(onRejected={remoteConnecting=false;NativeUi.notice(this,"任务繁忙，请稍后重试")}){val ok=Hub.adb.connect(Hub.adb.port());runOnUiThread{
+        AppThreads.onNet(onRejected={remoteConnecting=false;NativeUi.notice(this,"任务繁忙，请稍后重试")}){val ok=Hub.adb.connect(Hub.adb.port());runOnUiThread{
             remoteConnecting=false
-            if(!isFinishing)NativeUi.notice(this,if(ok)"ADB 系统遥控已连接" else Hub.adb.message)
+            if(!isFinishing&&!isDestroyed)NativeUi.notice(this,if(ok)"ADB 系统遥控已连接" else Hub.adb.message)
         }}
     }
     private fun previewFile(file:File){
@@ -679,23 +718,33 @@ class MainActivity:Activity() {
     private fun showFiles(manual:Boolean=true){
         if(manual)BootOpen.done(this)
         val receivedDir=File(filesDir,"received").apply{if(!isDirectory)mkdirs()}
-        fun currentFiles()=receivedDir.listFiles{f->!f.name.endsWith(".part")}.orEmpty().sortedByDescending{it.lastModified()}
-        var files=currentFiles()
-        fun label(file:File)="${file.name}  (${file.length()/1024} KB)"
-        val fileAdapter=android.widget.ArrayAdapter(this,android.R.layout.simple_list_item_1,files.map(::label).toMutableList())
+        data class Item(val file:File,val size:Long,val modified:Long)
+        var files=emptyList<Item>()
         var filesDialog:AlertDialog?=null
-        var fileObserver:android.os.FileObserver?=null
+        var scanning=false
+        var dirty=false
         fun refreshFiles(){
-            val dialog=filesDialog?.takeIf{it.isShowing}?:run{fileObserver?.stopWatching();return}
-            val updated=currentFiles()
-            if(updated.map{it.name to it.length()}==files.map{it.name to it.length()})return
-            files=updated
-            NativeUi.refreshListItems(dialog,files.map(::label))
+            val dialog=filesDialog?.takeIf{it.isShowing}?:return
+            if(scanning){dirty=true;return}
+            scanning=true
+            AppThreads.onIo(onRejected={scanning=false;handler.postDelayed({refreshFiles()},300)}){
+                val updated=receivedDir.listFiles{f->!f.name.endsWith(".part")}.orEmpty()
+                    .map{Item(it,it.length(),it.lastModified())}.sortedByDescending{it.modified}
+                val labels=updated.map{"${it.file.name}  (${it.size/1024} KB)"}
+                handler.post{
+                    scanning=false
+                    if(!dialog.isShowing)return@post
+                    if(dirty){dirty=false;refreshFiles();return@post}
+                    if(updated==files)return@post
+                    files=updated
+                    NativeUi.refreshListItems(dialog,labels)
+                }
+            }
         }
-        fileObserver=object:android.os.FileObserver(receivedDir.path,android.os.FileObserver.CREATE or android.os.FileObserver.MOVED_TO or android.os.FileObserver.DELETE or android.os.FileObserver.MOVED_FROM){
-            override fun onEvent(event:Int,path:String?){handler.post{refreshFiles()}}
+        val fileObserver=object:android.os.FileObserver(receivedDir.path,android.os.FileObserver.CREATE or android.os.FileObserver.CLOSE_WRITE or android.os.FileObserver.MOVED_TO or android.os.FileObserver.DELETE or android.os.FileObserver.MOVED_FROM){
+            override fun onEvent(event:Int,path:String?){if(path?.endsWith(".part")!=true)handler.post{refreshFiles()}}
         }
-        filesDialog=NativeUi.show(AlertDialog.Builder(this).setTitle("收到的文件").setNegativeButton("关闭",null),maxListHeightDp=240,listAdapter=fileAdapter,onListItem=onListItem@{which->val file=files.getOrNull(which)?:return@onListItem
+        filesDialog=NativeUi.show(AlertDialog.Builder(this).setTitle("收到的文件").setNegativeButton("关闭",null),maxListHeightDp=240,listItems=emptyList(),onListItem=onListItem@{which->val file=files.getOrNull(which)?.file?:return@onListItem
             val extension=file.extension.lowercase()
             val options=(if(extension in listOf("jpg","jpeg","png","webp","gif","bmp","mp4","mkv","webm","mov","m4v","ts"))listOf("预览")else emptyList())+(if(extension in listOf("jpg","jpeg","png","webp","gif","bmp"))listOf("设为桌面背景")else emptyList())+(if(extension=="apk")listOf("安装 APK")else emptyList())+(if(extension in listOf("m3u","m3u8","txt","json","csv","pls","xspf"))listOf("导入直播节目单")else emptyList())+listOf("保存到下载","删除")
             NativeUi.show(AlertDialog.Builder(this).setTitle(file.name).setNegativeButton("关闭",null),listItems=options,onListItem={index->when(options[index]){
@@ -709,14 +758,15 @@ class MainActivity:Activity() {
         })
         filesDialog?.setOnDismissListener{dialog->
             (dialog as? AlertDialog)?.let(NativeUi::handleExternalDismiss)
-            fileObserver?.stopWatching()
+            fileObserver.stopWatching()
         }
-        fileObserver?.startWatching()
+        fileObserver.startWatching()
+        refreshFiles()
     }
     override fun onActivityResult(request:Int,result:Int,data:Intent?){super.onActivityResult(request,result,data);if(request==overlayRequest||request==gestureRequest){pointerSettingsReturned(request);return};if(ApkInstaller.attached(this)?.onResult(request)==true)return;if(request==20){desktopConnectionChanged();return};if(request==52){if(::home.isInitialized)home.refreshApps();return}}
     internal fun exportFile(file:java.io.File){fileExporter.request(file)}
     override fun onRequestPermissionsResult(request:Int,permissions:Array<out String>,results:IntArray){super.onRequestPermissionsResult(request,permissions,results);fileExporter.onPermissionResult(request,results)}
-    override fun dispatchKeyEvent(event:KeyEvent):Boolean = dispatchOneKey(event)
+    override fun dispatchKeyEvent(event:KeyEvent):Boolean = com.tvbridge.browserui.RemotePress.shared.consume(event,DesktopGuardService::checkKeyDelivery) || dispatchOneKey(event)
     private fun dispatchOneKey(event:KeyEvent):Boolean {
         mirrorPanel?.let{
             if(event.action==KeyEvent.ACTION_DOWN&&it.handleKey(event.keyCode))return true
@@ -745,25 +795,25 @@ class MainActivity:Activity() {
         return result
     }
     private fun exitOne(){DesktopTakeover.cancel(this);DesktopGuardService.allowStockLauncher();runCatching{startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))};if(Build.VERSION.SDK_INT>=21)finishAndRemoveTask()else finish()}
-    private fun showExitDialog(){NativeUi.show(AlertDialog.Builder(this).setMessage("退出One？").setPositiveButton("退出"){_,_->exitOne()}.setNegativeButton("继续使用",null))}
+    private fun showExitDialog(){if(!visible||isFinishing||isDestroyed)return;NativeUi.show(AlertDialog.Builder(this).setMessage("退出One？").setPositiveButton("退出"){_,_->exitOne()}.setNegativeButton("继续使用",null))}
     override fun onBackPressed(){mirrorPanel?.let{it.back();return};if(castPanel!=null){if(castPanel?.back()!=true)CastReceiver.stopSession();return};when(screen){"settings","control","liveSetup"->showHome();"live"->if(livePanel?.back()!=true)showHome();else->if(!isDefaultHome()&&!DesktopTakeover.wanted(this)){
         val now=System.currentTimeMillis()
         if(now-lastHomeBackMs<500){handler.removeCallbacks(homeBackExitDelay);lastHomeBackMs=0;exitOne()}
         else{lastHomeBackMs=now;handler.removeCallbacks(homeBackExitDelay);handler.postDelayed(homeBackExitDelay,500)}
     }}}
-    override fun onSaveInstanceState(state:Bundle){super.onSaveInstanceState(state);ApkInstaller.attached(this)?.save(state);state.putInt("pointerSettingsRequest",pointerSettingsRequest);state.putBoolean("waitingForGestures",waitingForGestures)}
+    override fun onSaveInstanceState(state:Bundle){super.onSaveInstanceState(state);if(screen=="settings"&&guardDialog?.get()?.isShowing==true){state.putBoolean("guardDialog",true);state.putInt("guardAttempts",guardSetup.attempts)};ApkInstaller.attached(this)?.save(state);state.putInt("pointerSettingsRequest",pointerSettingsRequest);state.putBoolean("waitingForGestures",waitingForGestures)}
     internal fun remoteInputReceived(){bootRemotePrompt.input()}
     override fun onUserInteraction(){super.onUserInteraction();screenSaver.input();bootRemotePrompt.interaction()}
-    override fun onResume(){super.onResume();if(hasResumed)LauncherApps.invalidateCatalog(this);hasResumed=true;InstallHandoff.acknowledgeSelfUpdate(this);screenSaver.resume();Hub.activity=this;GlassUi.invalidateScene();resumeTakeover();ApkInstaller.of(this).apply{onResume();checkInstallStatus()};resumeLiveEntry();visible=true;if(PointerGestures.ready)onPointerServiceConnected();resumeHomeFront();if(::home.isInitialized&&screen=="home"){home.refreshApps();home.focusFirst()};if(::home.isInitialized){handler.removeCallbacks(ticker);handler.post(ticker)};if(!isCasting)livePanel?.resume()else castPanel?.resume();if(!AirPlayReceiver.presentPending(this))CastReceiver.presentPending(this);if(screen=="home")scheduleBootApp();bootRemotePrompt.resume();SystemControls.resumeSettingsFallback(this)}
+    override fun onResume(){super.onResume();LauncherApps.refreshIfStale();InstallHandoff.acknowledgeSelfUpdate(this);screenSaver.resume();Hub.activity=this;GlassUi.invalidateScene();DesktopTakeover.recover(this);ApkInstaller.of(this).apply{onResume();checkInstallStatus()};visible=true;if(!isCasting&&pendingLiveUpdate==null)resumeLiveEntry();if(PointerGestures.ready)onPointerServiceConnected();resumeHomeFront();if(::home.isInitialized&&screen=="home"){home.refreshApps();home.focusFirst()};if(::home.isInitialized){handler.removeCallbacks(ticker);handler.post(ticker)};if(!isCasting)resumeLivePanel()else castPanel?.resume();if(!AirPlayReceiver.presentPending(this))CastReceiver.presentPending(this);if(screen=="home")scheduleBootApp();bootRemotePrompt.resume();SystemControls.resumeSettingsFallback(this)}
     override fun onPostResume() {
         super.onPostResume()
         if (SystemClock.elapsedRealtime() < 180000) onBootSignal()
         CrashReporter.flush(this)
     }
-    private fun resumeTakeover(){DesktopTakeover.recover(this);DesktopTakeover.finishSetup(this){}}
+
     private fun resumeLiveEntry(){if(::home.isInitialized&&screen=="liveSetup"&&Hub.live.isLoaded&&Hub.live.resumeChannel()!=null){showLive(false);livePanel?.command("liveFull","")}}
-    private fun resumeHomeFront(){DesktopRecovery.setHomeInFront(this,true);if(startupPrefs.getBoolean("boot",false)&&!BootReceiver.arrivedThisBoot(this))BootReceiver.markArrived(this);DesktopGuardService.onOneResumed();desktopConnectionChanged()}
-    override fun onPause(){bootRemotePrompt.pause();screenSaver.pause();ApkInstaller.attached(this)?.onPause();bootStability?.let{handler.removeCallbacks(it)};bootStability=null;startupDialog?.dismiss();visible=false;if(mirrorPanel!=null)AirPlayReceiver.disconnect();DesktopRecovery.setHomeInFront(this,false);DesktopGuardService.onOnePaused();handler.removeCallbacks(ticker);(castPanel?:livePanel)?.pause();super.onPause()}
+    private fun resumeHomeFront(){SystemControls.homeResumed();DesktopRecovery.setHomeInFront(this,true);if(startupPrefs.getBoolean("boot",false)&&!BootReceiver.arrivedThisBoot(this))BootReceiver.markArrived(this);DesktopGuardService.onOneResumed();desktopConnectionChanged()}
+    override fun onPause(){pausedAtElapsed=android.os.SystemClock.elapsedRealtime();handler.removeCallbacks(homeBackExitDelay);bootRemotePrompt.pause();screenSaver.pause();ApkInstaller.attached(this)?.onPause();bootStability?.let{handler.removeCallbacks(it)};bootStability=null;startupDialog?.dismiss();visible=false;if(mirrorPanel!=null)AirPlayReceiver.disconnect();DesktopRecovery.setHomeInFront(this,false);DesktopGuardService.onOnePaused();handler.removeCallbacks(ticker);(castPanel?:livePanel)?.pause();super.onPause()}
     private fun isInHome(view:View):Boolean{var current:View?=view;while(current!=null){if(current===home)return true;current=current.parent as? View};return false}
     override fun onWindowFocusChanged(hasFocus:Boolean){
         super.onWindowFocusChanged(hasFocus)

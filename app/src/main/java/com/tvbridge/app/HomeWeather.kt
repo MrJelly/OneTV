@@ -80,10 +80,12 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
     @Volatile private var selectionGeneration = 0L
     private var nextAttempt = 0L
     private var retryAfter = 0L
+    private var consecutiveFailures = 0
+    private var lastRecoveryAt = 0L
     private var networkCallback: Any? = null
     private val recoveryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            refreshIfMissing()
+            onEnvironmentRecovered()
         }
     }
 
@@ -95,7 +97,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             val manager = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: android.net.Network) {
-                    activity.runOnUiThread { if (alive()) refreshIfMissing() }
+                    AppThreads.main.post { if (alive()) onEnvironmentRecovered() }
                 }
             }
             networkCallback = callback
@@ -116,6 +118,16 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             if (callback != null) runCatching { manager?.unregisterNetworkCallback(callback) }
         }
         networkCallback = null
+    }
+
+    private fun onEnvironmentRecovered() {
+        if (busy || hasFreshReading()) return
+        val elapsed = SystemClock.elapsedRealtime()
+        if (elapsed - lastRecoveryAt < 3_000L) return
+        lastRecoveryAt = elapsed
+        retryAfter = 0L
+        nextAttempt = 0L
+        update()
     }
 
     fun refreshIfMissing() {
@@ -150,6 +162,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         reading = loadCachedWeather()
         nextAttempt = 0
         retryAfter = 0
+        consecutiveFailures = 0
         update()
     }
 
@@ -165,12 +178,12 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             if (hasFreshReading() && current()?.high != null && fresh(prefs.getLong("fetched", 0), now, REFRESH)) return
             nextAttempt = elapsed + REFRESH
             busy = true
-            AppThreads.onIo(onRejected = { busy = false; nextAttempt = 0 }) {
+            AppThreads.onNet(onRejected = { busy = false; nextAttempt = 0 }) {
                 val result = runCatching { fetchForecast(manual) }
-                activity.runOnUiThread {
+                AppThreads.main.post {
                     busy = false
-                    if (!alive()) return@runOnUiThread
-                    if (generation != selectionGeneration) { update(); return@runOnUiThread }
+                    if (!alive()) return@post
+                    if (generation != selectionGeneration) { update(); return@post }
                     applyResult(result, "forecast")
                 }
             }
@@ -186,12 +199,12 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             !fresh(prefs.getLong("auto_at", 0), now, LOCATION_AGE)
         nextAttempt = elapsed + REFRESH
         busy = true
-        AppThreads.onIo(onRejected = { busy = false; nextAttempt = 0 }) {
+        AppThreads.onNet(onRejected = { busy = false; nextAttempt = 0 }) {
             val result = runCatching { fetch(locate, autoLat, autoLon, city.orEmpty(), localize, generation) }
-            activity.runOnUiThread {
+            AppThreads.main.post {
                 busy = false
-                if (!alive()) return@runOnUiThread
-                if (generation != selectionGeneration) { update(); return@runOnUiThread }
+                if (!alive()) return@post
+                if (generation != selectionGeneration) { update(); return@post }
                 val stage = if (result.exceptionOrNull()?.message == "IP lookup failed") "location" else "forecast"
                 applyResult(result, stage)
             }
@@ -201,7 +214,13 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
     private fun applyResult(result: Result<Pair<Reading, JSONObject>>, stage: String) {
         val error = result.exceptionOrNull()
         if (error != null) {
-            retryAfter = SystemClock.elapsedRealtime() + RETRY
+            val backoff = when (++consecutiveFailures) {
+                1 -> 15_000L
+                2 -> 45_000L
+                3 -> 120_000L
+                else -> RETRY
+            }
+            retryAfter = SystemClock.elapsedRealtime() + backoff
             nextAttempt = retryAfter
             val failed = generateSequence(error) { it.cause }.last()
             CrashReporter.signal(activity, CrashReporter.Signal.WEATHER_FETCH_ERROR,
@@ -211,6 +230,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             return
         }
         val pair = result.getOrNull() ?: return
+        consecutiveFailures = 0
         retryAfter = 0
         reading = pair.first
         val now = System.currentTimeMillis()
@@ -452,27 +472,59 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             return name
         }
 
-        internal fun searchLocalCities(data: ByteArray, query: String) = searchLocalCities(data.inputStream(), query)
+        private class LocalCityIndex(
+            val count: Int,
+            val parents: IntArray,
+            val deeps: IntArray,
+            val lats: DoubleArray,
+            val lons: DoubleArray,
+            val shortNames: List<String>,
+            val suffixes: List<String>,
+            val pinyins: List<String>
+        )
+        @Volatile private var cachedCityIndex: java.lang.ref.SoftReference<LocalCityIndex>? = null
+
+        private fun loadLocalCityIndex(data: java.io.InputStream): LocalCityIndex? {
+            java.io.DataInputStream(java.io.BufferedInputStream(java.util.zip.GZIPInputStream(data))).use { input ->
+                val count = input.readUnsignedShort()
+                val parents = IntArray(count) { input.readShort().toInt() }
+                val deeps = IntArray(count) { input.readUnsignedByte() }
+                val lats = DoubleArray(count) { input.readShort() / 100.0 }
+                val lons = DoubleArray(count) { input.readShort() / 100.0 }
+                val blocks = input.readBytes().toString(Charsets.UTF_8).split('\u0000')
+                if (blocks.size != 3) return null
+                val shortNames = blocks[0].split('\n')
+                val suffixes = blocks[1].split('\n')
+                val pinyins = blocks[2].split('\n')
+                if (shortNames.size != count || suffixes.size != count || pinyins.size != count) return null
+                return LocalCityIndex(count, parents, deeps, lats, lons, shortNames, suffixes, pinyins)
+            }
+        }
+
+        internal fun searchLocalCities(data: ByteArray, query: String) =
+            loadLocalCityIndex(data.inputStream())?.let { searchLocalIndex(it, query) }.orEmpty()
 
         private fun searchLocalCities(data: java.io.InputStream, query: String): List<CityChoice> = runCatching {
+            val index = cachedCityIndex?.get() ?: loadLocalCityIndex(data)?.also {
+                cachedCityIndex = java.lang.ref.SoftReference(it)
+            } ?: return emptyList()
+            searchLocalIndex(index, query)
+        }.getOrDefault(emptyList())
+
+        private fun searchLocalIndex(index: LocalCityIndex, query: String): List<CityChoice> {
             val q = query.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), "")
             if (q.isEmpty()) return emptyList()
             val hasCjk = q.any { it in '\u3400'..'\u9fff' }
             val isAscii = !hasCjk && q.all { it in 'a'..'z' }
             if (!hasCjk && !isAscii) return emptyList()
-
-            java.io.DataInputStream(java.io.BufferedInputStream(java.util.zip.GZIPInputStream(data))).use { input ->
-            val count = input.readUnsignedShort()
-            val parents = IntArray(count) { input.readShort().toInt() }
-            val deeps = IntArray(count) { input.readUnsignedByte() }
-            val lats = DoubleArray(count) { input.readShort() / 100.0 }
-            val lons = DoubleArray(count) { input.readShort() / 100.0 }
-            val blocks = input.readBytes().toString(Charsets.UTF_8).split('\u0000')
-            if (blocks.size != 3) return emptyList()
-            val shortNames = blocks[0].split('\n')
-            val suffixes = blocks[1].split('\n')
-            val pinyins = blocks[2].split('\n')
-            if (shortNames.size != count || suffixes.size != count || pinyins.size != count) return emptyList()
+            val count = index.count
+            val parents = index.parents
+            val deeps = index.deeps
+            val lats = index.lats
+            val lons = index.lons
+            val shortNames = index.shortNames
+            val suffixes = index.suffixes
+            val pinyins = index.pinyins
 
             fun fullNameOf(index: Int): String {
                 val suf = suffixes[index]
@@ -528,7 +580,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             }
 
             matches.sortWith(compareByDescending<Match> { it.score }.thenByDescending { it.levelRank }.thenBy { it.index })
-            matches.take(10).map { m ->
+            return matches.take(10).map { m ->
                 val i = m.index
                 val fullName = fullNameOf(i)
                 val p1 = parents[i]
@@ -540,8 +592,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
                 }.filter { it.isNotBlank() && it != fullName }.distinct().joinToString(" · ")
                 CityChoice(fullName, detail, lats[i], lons[i])
             }
-            }
-        }.getOrDefault(emptyList())
+        }
 
         private fun queryOpenMeteoCities(
             context: android.content.Context,
@@ -575,8 +626,8 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
                 LegacyTls.configure(request)
                 request.instanceFollowRedirects = false
                 request.setRequestProperty("User-Agent", "OneTV/Weather")
-                    request.connectTimeout = 5_000
-                request.readTimeout = 5_000
+                request.connectTimeout = 8_000
+                request.readTimeout = 8_000
                 val status = request.responseCode
                 check(status == 200) { "HTTP $status" }
                 val data = ByteArrayOutputStream()

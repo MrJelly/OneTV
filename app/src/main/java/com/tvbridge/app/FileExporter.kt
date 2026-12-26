@@ -25,11 +25,13 @@ class FileExporter(private val activity:Activity){
         return true
     }
     private fun write(file:File){
+        val app=activity.applicationContext
+        val host=java.lang.ref.WeakReference(activity)
         AppThreads.onIo{
             val message=try{
                 check(file.isFile)
                 if(Build.VERSION.SDK_INT>=29){
-                    val resolver=activity.contentResolver
+                    val resolver=app.contentResolver
                     val values=ContentValues().apply{
                         put(MediaStore.MediaColumns.DISPLAY_NAME,file.name)
                         put(MediaStore.MediaColumns.MIME_TYPE,when(file.extension.lowercase(java.util.Locale.US)){"apk"->"application/vnd.android.package-archive";"txt"->"text/plain";else->"application/octet-stream"})
@@ -46,12 +48,15 @@ class FileExporter(private val activity:Activity){
                     check(directory.isDirectory||directory.mkdirs())
                     var target=File(directory,file.name);var suffix=1
                     val ext=file.extension.let{if(it.isEmpty())"" else ".$it"}
-                    while(target.exists()){target=File(directory,"${file.nameWithoutExtension} (${suffix++})$ext")}
+                    while(!target.createNewFile()){target=File(directory,"${file.nameWithoutExtension} (${suffix++})$ext")}
                     try{file.inputStream().use{input->target.outputStream().use{input.copyTo(it)}}}catch(e:Exception){target.delete();throw e}
                 }
                 "已保存到 Download/One"
             }catch(_:Exception){"保存失败，请检查存储权限和剩余空间"}
-            activity.runOnUiThread{NativeUi.notice(activity,message)}
+            AppThreads.main.post{
+                val a=host.get()
+                if(a!=null&&!a.isFinishing&&!a.isDestroyed)NativeUi.notice(a,message)
+            }
         }
     }
     companion object{const val REQUEST_STORAGE=12}

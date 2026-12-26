@@ -1,7 +1,13 @@
 package com.tvbridge.app
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.ComposeShader
+import android.graphics.Matrix
+import android.graphics.PorterDuff
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
@@ -9,10 +15,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.Typeface
 import android.graphics.drawable.Drawable
-import android.text.TextPaint
-import android.text.TextUtils
 import android.view.View
 
 internal const val APP_TILE_CORNER_FRACTION = 0.245f
@@ -35,38 +38,35 @@ internal fun roundedRectPath(l:Float,t:Float,r:Float,b:Float,radius:Float,p:Path
 
 class AppTileView(context:Context):View(context) {
     private companion object {
+        private class Rim(val side: Int, val stroke: Float, val shader: BitmapShader)
+        private var rim: Rim? = null
         val RIM_COLORS = intArrayOf(0xa0ffffff.toInt(), 0x10ffffff, 0x10ffffff, 0x66ffffff)
         val RIM_STOPS = floatArrayOf(0f, 0.36f, 0.64f, 1f)
     }
     var title=""
     var role=""
-    var sortKey=0
     var banner:Drawable?=null
-    var icon:Drawable?=null
+        set(value) {
+            if (field === value) return
+            field = value
+            combined = null
+            invalidate()
+        }
+    var artEntry:LauncherApps.Entry?=null
+    var preview:List<Pair<String,LauncherApps.Entry?>>?=null
     var placeholderTint=0
     var tintTop=0xff3a3a3f.toInt()
-    var tintBottom=0xff26262b.toInt()
-    var badge=false
-    var badgeIcon=false
-    var glyph:Drawable?=null
     var focusHook:((Boolean)->Unit)?=null
     var focusAnimHook:(()->Unit)?=null
     var homeGridIndex = -1
     private var focusFrac=0f
     private var focusAnimator:android.animation.ValueAnimator?=null
     val focusFraction get()=focusFrac
-    var plateFrac=1f
-    private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val clipPath = Path()
-    private val badgeClipPath = Path()
-    private val innerIconClipPath = Path()
     private val plateBounds=RectF()
     private val rimRect = RectF()
     private val arcRect = RectF()
-    private var glyphLabel = ""
-    private var glyphLabelTitle: String? = null
-    private var glyphLabelWidth = 0f
-    private var glyphLabelTextSize = 0f
     private var rimRadius = 0f
     private var fallbackShader:LinearGradient?=null
     private var cachedW = 0
@@ -74,10 +74,8 @@ class AppTileView(context:Context):View(context) {
     private var rimStroke = 1f
     private var glossShader: LinearGradient? = null
     private var bottomShader: LinearGradient? = null
+    private var combined: Shader? = null
     private var rimShader: LinearGradient? = null
-    private var fillShader: LinearGradient? = null
-    private var fillShaderKey = 0
-    private val starDrawable by lazy { AppIcons.Vector("star") { Color.WHITE } }
 
     init {
         AppIconGlass.observe(this)
@@ -97,9 +95,10 @@ class AppTileView(context:Context):View(context) {
         if (android.os.Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
     }
 
+
     override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(focused, direction, previouslyFocusedRect)
-        invalidate()
+        if (banner == null || banner is HomeFolderArtwork) invalidate()
         focusHook?.invoke(focused)
         animateFocus(focused)
     }
@@ -133,8 +132,8 @@ class AppTileView(context:Context):View(context) {
         val s = if (homeGridIndex >= 0) 1f else 1f + 0.05f * f
         scaleX = s
         scaleY = s
-        if (android.os.Build.VERSION.SDK_INT >= 21) translationZ = if (f > 0.01f) 16f * f else 0f
-        invalidate()
+        if (homeGridIndex < 0 && android.os.Build.VERSION.SDK_INT >= 21) translationZ = if (f > 0.01f) 16f * f else 0f
+        if (banner == null || banner is HomeFolderArtwork) invalidate()
         focusAnimHook?.invoke()
     }
 
@@ -147,28 +146,19 @@ class AppTileView(context:Context):View(context) {
 
     private fun ensureGeometry(w: Float, h: Float) {
         if (cachedW == width && cachedH == height) return
+        combined = null
         cachedW = width
         cachedH = height
         plateBounds.set(0f,0f,w,h)
         fallbackShader=LinearGradient(0f,0f,0f,h,0xffaebfd0.toInt(),0xff71859a.toInt(),Shader.TileMode.CLAMP)
         val radius = cornerRadius
 
-        roundedRectPath(0f, 0f, w, h, radius, clipPath, arcRect)
+        if (android.os.Build.VERSION.SDK_INT < 21) roundedRectPath(0f, 0f, w, h, radius, clipPath, arcRect)
 
         rimStroke = (1.4f * resources.displayMetrics.density).coerceIn(1.5f, 3.2f)
         val rim = rimStroke / 2f
         rimRadius = (radius - rim).coerceAtLeast(0f)
         rimRect.set(rim, rim, w - rim, h - rim)
-
-        val badgeSize = h * 0.62f
-        val bl = w / 2f - badgeSize / 2f
-        val bt = h * 0.50f - badgeSize / 2f
-        roundedRectPath(bl, bt, bl + badgeSize, bt + badgeSize, badgeSize * 0.24f, badgeClipPath, arcRect)
-
-        val iconSize = h * 0.56f
-        val iconLeft = (w - iconSize) / 2f
-        val iconTop = (h - iconSize) / 2f
-        roundedRectPath(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize, iconSize * 0.08f, innerIconClipPath, arcRect)
 
         glossShader = LinearGradient(0f, 0f, 0f, h * 0.55f, 0x59ffffff, 0x00ffffff, Shader.TileMode.CLAMP)
         bottomShader = LinearGradient(0f, h, 0f, h * 0.5f, 0x30ffffff, 0x00ffffff, Shader.TileMode.CLAMP)
@@ -178,7 +168,34 @@ class AppTileView(context:Context):View(context) {
             RIM_STOPS,
             Shader.TileMode.CLAMP
         )
-        fillShader = null
+    }
+
+    private fun flatIcon(): Bitmap? {
+        if (android.os.Build.VERSION.SDK_INT < 28 || homeGridIndex < 0 || !isHardwareAccelerated ||
+            width != height || width !in 1..384) return null
+        val icon = banner as? BitmapDrawable ?: return null
+        return icon.bitmap?.takeIf { it.width == it.height && icon.alpha == 255 && icon.colorFilter == null }
+    }
+
+    override fun hasOverlappingRendering() = flatIcon() == null
+
+    private fun withRim(bitmap: Bitmap): Shader {
+        combined?.let { return it }
+        val clamp = Shader.TileMode.CLAMP
+        val edge = rim?.takeIf { it.side == width && it.stroke == rimStroke } ?: run {
+            val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = rimStroke
+                shader = rimShader
+            }
+            Canvas(image).drawRoundRect(rimRect, rimRadius, rimRadius, pen)
+            Rim(width, rimStroke, BitmapShader(image, clamp, clamp)).also { rim = it }
+        }
+        val icon = BitmapShader(bitmap, clamp, clamp)
+        val scale = width.toFloat() / bitmap.width
+        icon.setLocalMatrix(Matrix().apply { setScale(scale, scale) })
+        return ComposeShader(icon, edge.shader, PorterDuff.Mode.SRC_OVER).also { combined = it }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -186,6 +203,14 @@ class AppTileView(context:Context):View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         ensureGeometry(w, h)
+
+        if (canvas.isHardwareAccelerated) flatIcon()?.let {
+            paint.isFilterBitmap = true
+            paint.shader = withRim(it)
+            canvas.drawRect(plateBounds, paint)
+            paint.shader = null
+            return
+        }
 
         val useClipPath = android.os.Build.VERSION.SDK_INT < 21
         if (useClipPath) {
@@ -203,76 +228,11 @@ class AppTileView(context:Context):View(context) {
             val dh = ih * s
             art.setBounds(((w - dw) / 2).toInt(), ((h - dh) / 2).toInt(), ((w + dw) / 2).toInt(), ((h + dh) / 2).toInt())
             art.draw(canvas)
-        } else {
+        } else if (AppIconGlass.ready() == null) {
             paint.style = Paint.Style.FILL
-            val glyphArt = glyph
-            if (glyphArt == null) {
-                if(AppIconGlass.ready()!=null){
-                } else if (placeholderTint != 0) {
-                    paint.color = placeholderTint
-                    canvas.drawRect(0f, 0f, w, h, paint)
-                } else {
-                    paint.shader = fallbackShader
-                    canvas.drawRect(0f, 0f, w, h, paint)
-                    paint.shader = null
-                }
-            } else {
-                val key = (tintTop * 31 + tintBottom) * 31 + 1
-                if (fillShader == null || fillShaderKey != key) {
-                    fillShaderKey = key
-                    fillShader = LinearGradient(0f, 0f, w * 0.4f, h, tintTop, tintBottom, Shader.TileMode.CLAMP)
-                }
-                paint.shader = fillShader
-                canvas.drawRect(0f, 0f, w, h, paint)
-                paint.shader = null
-            }
-            if (glyphArt != null) {
-                val size = h * 0.87f
-                val cx = w / 2f
-                val cy = h * 0.40f
-                glyphArt.setBounds((cx - size / 2).toInt(), (cy - size / 2).toInt(), (cx + size / 2).toInt(), (cy + size / 2).toInt())
-                glyphArt.draw(canvas)
-            } else icon?.let {
-                val skipInnerClip = android.os.Build.VERSION.SDK_INT < 21
-                if (badgeIcon) {
-                    val size = h * 0.62f
-                    val cx = w / 2f
-                    val cy = h * 0.50f
-                    canvas.save()
-                    if (!skipInnerClip) canvas.clipPath(badgeClipPath)
-                    val iw = it.intrinsicWidth.coerceAtLeast(1)
-                    val ih = it.intrinsicHeight.coerceAtLeast(1)
-                    val s = maxOf(size / iw, size / ih)
-                    val dw = iw * s
-                    val dh = ih * s
-                    it.setBounds((cx - dw / 2).toInt(), (cy - dh / 2).toInt(), (cx + dw / 2).toInt(), (cy + dh / 2).toInt())
-                    it.draw(canvas)
-                    canvas.restore()
-                } else {
-                    val size = h * 0.56f
-                    val cx = w / 2f
-                    val cy = h * 0.50f
-                    canvas.save()
-                    if (!skipInnerClip) canvas.clipPath(innerIconClipPath)
-                    it.setBounds((cx - size / 2).toInt(), (cy - size / 2).toInt(), (cx + size / 2).toInt(), (cy + size / 2).toInt())
-                    it.draw(canvas)
-                    canvas.restore()
-                }
-            }
-        }
-        if (art == null && glyph != null) {
-            paint.color = Color.WHITE
-            paint.textSize = maxOf(h * .15f, NativeUi.BODY_TEXT_SIZE * NativeUi.scale(context))
-            paint.typeface = Typeface.DEFAULT_BOLD
-            paint.setShadowLayer(h * .03f, 0f, h * .012f, 0x99000000.toInt())
-            if (glyphLabelTitle != title || glyphLabelWidth != w || glyphLabelTextSize != paint.textSize) {
-                glyphLabelTitle = title
-                glyphLabelWidth = w
-                glyphLabelTextSize = paint.textSize
-                glyphLabel = TextUtils.ellipsize(title, paint, w * .88f, TextUtils.TruncateAt.END).toString()
-            }
-            canvas.drawText(glyphLabel, (w - paint.measureText(glyphLabel)) / 2f, h * .90f, paint)
-            paint.clearShadowLayer()
+            if (placeholderTint != 0) paint.color = placeholderTint else paint.shader = fallbackShader
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = null
         }
 
         if (drawIconGlass) {
@@ -296,11 +256,5 @@ class AppTileView(context:Context):View(context) {
         paint.style = Paint.Style.FILL
         paint.alpha = 255
 
-        if (badge) {
-            val size = (h * 0.17f).toInt().coerceAtLeast(1)
-            val margin = (h * 0.07f).toInt()
-            starDrawable.setBounds(width - margin - size, margin, width - margin, margin + size)
-            starDrawable.draw(canvas)
-        }
     }
 }

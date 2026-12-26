@@ -218,7 +218,8 @@ object GithubUpdates {
                     throw e
                 }
                 val target=File(directory,"One-update-${release.version}.apk")
-                require(partial.renameTo(target)){"无法保存更新包"}
+                if(target.exists())target.delete()
+                if(!partial.renameTo(target)){partial.delete();error("无法保存更新包")}
                 target
             }finally{
                 if(cancelled())partial.delete()
@@ -286,19 +287,31 @@ object GithubUpdates {
             return sha.digest().joinToString(""){"%02x".format(it)}
         }
     }
-    @Suppress("DEPRECATION") fun validateGeckoPlugin(context:Context,file:File){
-        val pm=context.packageManager;val archive=pm.getPackageArchiveInfo(file.path,PackageManager.GET_SIGNATURES)?:error("插件安装包无效")
-        val host=pm.getPackageInfo(context.packageName,PackageManager.GET_SIGNATURES)
+    @Suppress("DEPRECATION")
+    private fun signingCerts(info: android.content.pm.PackageInfo): Set<android.content.pm.Signature> =
+        if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+        else info.signatures?.toSet().orEmpty()
+
+    @Suppress("DEPRECATION")
+    private fun signingFlag(): Int =
+        if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+
+    fun validateGeckoPlugin(context:Context,file:File){
+        val pm=context.packageManager;val flag=signingFlag()
+        val archive=pm.getPackageArchiveInfo(file.path,flag)?:error("插件安装包无效")
+        val host=pm.getPackageInfo(context.packageName,flag)
         require(archive.packageName==GeckoPluginBridge.PLUGIN_PACKAGE){"安装包不是 One 增强引擎插件"}
-        val signatures=archive.signatures
-        require(!signatures.isNullOrEmpty()&&signatures.toSet()==host.signatures?.toSet()){"插件签名与当前 One 不一致"}
+        val signatures=signingCerts(archive)
+        require(signatures.isNotEmpty()&&signatures==signingCerts(host)){"插件签名与当前 One 不一致"}
+        if(Build.VERSION.SDK_INT>=24)require(archive.applicationInfo?.minSdkVersion?.let{it<=Build.VERSION.SDK_INT}!=false){"此插件不支持当前系统"}
     }
     @Suppress("DEPRECATION") fun validate(context:Context,file:File){
-        val pm=context.packageManager;val archive=pm.getPackageArchiveInfo(file.path,PackageManager.GET_SIGNATURES)?:error("更新包无效")
-        val host=pm.getPackageInfo(context.packageName,PackageManager.GET_SIGNATURES)
+        val pm=context.packageManager;val flag=signingFlag()
+        val archive=pm.getPackageArchiveInfo(file.path,flag)?:error("更新包无效")
+        val host=pm.getPackageInfo(context.packageName,flag)
         require(archive.packageName==context.packageName){"更新包不属于 One"}
-        val signatures=archive.signatures
-        require(!signatures.isNullOrEmpty()&&signatures.toSet()==host.signatures?.toSet()){"更新包签名不一致"}
+        val signatures=signingCerts(archive)
+        require(signatures.isNotEmpty()&&signatures==signingCerts(host)){"更新包签名不一致"}
         val candidate=if(Build.VERSION.SDK_INT>=28)archive.longVersionCode else archive.versionCode.toLong()
         val installed=if(Build.VERSION.SDK_INT>=28)host.longVersionCode else host.versionCode.toLong()
         require(candidate>installed){"更新包版本未高于当前版本"}

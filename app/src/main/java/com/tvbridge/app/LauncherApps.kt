@@ -10,33 +10,63 @@ class LauncherApps(context:Context){
         const val STOCK_HOME_ID="one:stock-home"
         private val orderLock=Any()
         private val scanLock=Any()
-        private var catalogGeneration=0
-        private val catalogs=java.util.WeakHashMap<PackageManager,List<Entry>>()
-        private val icons=android.util.LruCache<String,android.graphics.drawable.Drawable.ConstantState>(48)
-        private val squares=object:android.util.LruCache<String,android.graphics.Bitmap>(6*1024*1024){override fun sizeOf(key:String,value:android.graphics.Bitmap)=value.byteCount}
-        private val tints=java.util.concurrent.ConcurrentHashMap<String,Int>()
-        fun trimMemory(){synchronized(icons){icons.evictAll()};synchronized(squares){squares.evictAll()}}
-        fun invalidateCatalog(context:Context)=synchronized(catalogs){catalogGeneration++;catalogs.remove(context.applicationContext.packageManager)}
-        fun invalidate(context:Context)=synchronized(catalogs){catalogGeneration++;catalogs.remove(context.applicationContext.packageManager);synchronized(icons){icons.evictAll()};synchronized(squares){squares.evictAll()};tints.clear()}
+        private val revision=java.util.concurrent.atomic.AtomicLong()
+        private data class Catalog(val pm:PackageManager,val revision:Long,val entries:List<Entry>,val stock:Entry?,val scannedAt:Long)
+        @Volatile private var catalog:Catalog?=null
+        private val squares=object:android.util.LruCache<String,android.graphics.Bitmap>(OneApplication.cacheBytes(6,3)){override fun sizeOf(key:String,value:android.graphics.Bitmap)=value.byteCount}
+        private val tints:MutableMap<String,Int> = java.util.concurrent.ConcurrentHashMap()
+        fun trimMemory(critical:Boolean){
+            if(critical)squares.evictAll() else squares.trimToSize(squares.maxSize()/2)
+        }
+        fun refreshIfStale(){
+            val current=catalog?:return
+            if(current.revision==revision.get() && android.os.SystemClock.elapsedRealtime()-current.scannedAt>=60_000L)
+                revision.compareAndSet(current.revision,current.revision+1)
+        }
+        fun invalidateCatalog(){revision.incrementAndGet()}
+
+        internal fun mergeOrder(saved:List<String>,defaults:List<String>):List<String>{
+            val available=defaults.toMutableSet()
+            return saved.filter{available.remove(it)}+defaults.filter{available.remove(it)}
+        }
     }
     data class Entry(val component:ComponentName,val label:String,val category:String=Intent.CATEGORY_LAUNCHER,val updated:Long=0)
     private val prefs=context.getSharedPreferences("launcher-apps",Context.MODE_PRIVATE)
     fun stockHomeEntry():Entry?{
+        if(android.os.Looper.myLooper()!==android.os.Looper.getMainLooper())installed()
+        return catalog?.takeIf{it.pm===context.packageManager}?.stock
+    }
+    private fun resolveStockHome():Entry?{
         val component=DesktopTakeover.originalHome(context)?:return null
         val stamp=try{context.packageManager.getPackageInfo(component.packageName,0).lastUpdateTime}catch(_:Exception){0L}
         return Entry(component,"原桌面","",stamp)
     }
-    fun catalogReady():Boolean=synchronized(catalogs){catalogs.containsKey(context.packageManager)}
-    fun catalogEmpty():Boolean=synchronized(catalogs){catalogs[context.packageManager]?.isEmpty()==true}
-    fun installed():List<Entry> = synchronized(scanLock){
+    fun catalogReady()=catalog?.let{it.pm===context.packageManager && it.revision==revision.get()}==true
+    fun catalogEmpty()=catalog?.entries.isNullOrEmpty()
+
+    fun installed():List<Entry>{
         val pm=context.packageManager
-        val generation=synchronized(catalogs){
-            catalogs[pm]?.let{return it}
-            catalogGeneration
+        val snapshot=catalog?.takeIf{it.pm===pm}
+        if(snapshot?.revision==revision.get() || android.os.Looper.myLooper()===android.os.Looper.getMainLooper())
+            return snapshot?.entries.orEmpty()
+        return synchronized(scanLock){
+            catalog?.takeIf{it.pm===pm && it.revision==revision.get()}?.let{return@synchronized it.entries}
+            val version=revision.get()
+            val entries=scan(pm)?:return@synchronized catalog?.takeIf{it.pm===pm}?.entries.orEmpty()
+            val stock=runCatching{resolveStockHome()}.getOrElse{catalog?.takeIf{it.pm===pm}?.stock}
+            if(version==revision.get())catalog=Catalog(pm,version,entries,stock,android.os.SystemClock.elapsedRealtime())
+            entries
         }
+    }
+
+    private fun scan(pm:PackageManager):List<Entry>?{
         val found=linkedMapOf<String,Entry>()
         for(category in listOf(Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER,"android.intent.category.APPSTORE_LAUNCHER")){
-            val matches=runCatching{pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category),0)}.getOrNull().orEmpty()
+            val matches=try{pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category),0)}
+            catch(_:RuntimeException){
+                if(category==Intent.CATEGORY_LAUNCHER||catalog?.pm===pm&&catalog?.entries?.any{it.category==category}==true)return null
+                continue
+            }
             for(result in matches){
                 val info=result.activityInfo?:continue
                 if(info.packageName==context.packageName||!info.exported||!info.enabled||found.containsKey(info.packageName))continue
@@ -62,27 +92,21 @@ class LauncherApps(context:Context){
                 }
             }
         }
-        found.values.sortedBy{it.label.lowercase()}.also{entries->synchronized(catalogs){if(generation==catalogGeneration)catalogs[pm]=entries}}
+        return found.values.sortedBy{it.label.lowercase()}
     }
-    fun icon(entry:Entry):android.graphics.drawable.Drawable {
-        val key="${entry.component.flattenToString()}:${entry.updated}"
-        synchronized(icons){icons.get(key)?.let{return it.newDrawable(context.resources)}}
-        val original=try{context.packageManager.getActivityIcon(entry.component)}catch(_:Exception){context.packageManager.defaultActivityIcon}
+    private fun rasterize(original:android.graphics.drawable.Drawable):android.graphics.Bitmap {
         val image=android.graphics.Bitmap.createBitmap(128,128,android.graphics.Bitmap.Config.ARGB_8888)
         val w=original.intrinsicWidth.coerceAtLeast(1);val h=original.intrinsicHeight.coerceAtLeast(1);val scale=128f/maxOf(w,h)
         val width=(w*scale).toInt();val height=(h*scale).toInt()
         original.setBounds((128-width)/2,(128-height)/2,(128+width)/2,(128+height)/2);original.draw(android.graphics.Canvas(image))
-        val drawable=android.graphics.drawable.BitmapDrawable(context.resources,image)
-        drawable.constantState?.let{synchronized(icons){icons.put(key,it)}}
-        return drawable
+        return image
     }
-    fun squareCached(entry: Entry): Boolean {
-        val key = "${entry.component.flattenToString()}:${entry.updated}"
-        return synchronized(squares) { squares.get(key) != null }
+
+    fun cachedSquare(entry:Entry) = squares.get(artKey(entry))?.let {
+        android.graphics.drawable.BitmapDrawable(context.resources,it)
     }
 
     private val tileMagic = 0x4F4E4554
-    private val tileHeaderSize = 20
     private val artVersion = 8
     private val artSize = 192
 
@@ -96,36 +120,24 @@ class LauncherApps(context:Context){
 
     fun tileTint(entry: Entry): Int = tints[artKey(entry)] ?: 0
 
-    fun readTileHeader(entry: Entry): Boolean {
+    private inline fun <T> readTile(entry: Entry, read: (java.io.DataInputStream, Int) -> T?): T? {
         val file = tileFile(entry)
-        if (!file.isFile) return false
+        if (!file.isFile || file.length() !in 21L..(512L * 1024)) return null
         return runCatching {
             java.io.DataInputStream(file.inputStream().buffered()).use { input ->
-                input.readInt() == tileMagic && input.readLong() == entry.updated && input.readInt() == artVersion && run {
-                    val tint = input.readInt()
-                    if (tint != 0) tints[artKey(entry)] = tint
-                    true
-                }
+                if (input.readInt() != tileMagic || input.readLong() != entry.updated || input.readInt() != artVersion) return null
+                val tint = input.readInt()
+                read(input, tint)
             }
-        }.getOrDefault(false)
+        }.getOrNull()
     }
 
-    private fun loadTileArt(entry: Entry): android.graphics.Bitmap? {
-        val file = tileFile(entry)
-        if (!file.isFile) return null
-        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
-        if (bytes.size <= tileHeaderSize) return null
-        val header = java.io.DataInputStream(java.io.ByteArrayInputStream(bytes, 0, tileHeaderSize))
-        val tint = runCatching {
-            if (header.readInt() != tileMagic) return null
-            if (header.readLong() != entry.updated) return null
-            if (header.readInt() != artVersion) return null
-            header.readInt()
-        }.getOrNull() ?: return null
-        val bitmap = runCatching { android.graphics.BitmapFactory.decodeByteArray(bytes, tileHeaderSize, bytes.size - tileHeaderSize) }.getOrNull() ?: return null
-        if (tint != 0) tints[artKey(entry)] = tint
-        synchronized(squares) { squares.put(artKey(entry), bitmap) }
-        return bitmap
+    private fun loadTileArt(entry: Entry) = readTile(entry) { input, tint ->
+        val bitmap = android.graphics.BitmapFactory.decodeStream(input) ?: return@readTile null
+        val key = artKey(entry)
+        if (tint != 0) tints[key] = tint
+        squares.put(key, bitmap)
+        bitmap
     }
 
     private fun writeTileArt(entry: Entry, bitmap: android.graphics.Bitmap, tint: Int) {
@@ -133,13 +145,13 @@ class LauncherApps(context:Context){
             val file = tileFile(entry)
             val tmp = java.io.File.createTempFile(file.name, ".tmp", file.parentFile)
             try {
-            java.io.DataOutputStream(tmp.outputStream().buffered()).use { out ->
-                out.writeInt(tileMagic)
-                out.writeLong(entry.updated)
-                out.writeInt(artVersion)
-                out.writeInt(tint)
-                bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP, 90, out)
-            }
+                java.io.DataOutputStream(tmp.outputStream().buffered()).use { out ->
+                    out.writeInt(tileMagic)
+                    out.writeLong(entry.updated)
+                    out.writeInt(artVersion)
+                    out.writeInt(tint)
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.WEBP, 90, out))
+                }
                 check(tmp.renameTo(file))
             } finally {
                 tmp.delete()
@@ -147,13 +159,20 @@ class LauncherApps(context:Context){
         }
     }
 
-    fun keepTiles(entries: List<Entry>) {
-        runCatching {
-            val dir = java.io.File(context.cacheDir, "tiles")
-            val valid = entries.map { it.component.packageName + ".tile" }.toSet()
-            dir.listFiles()?.forEach { file -> if (file.name.endsWith(".tile") && file.name !in valid) file.delete() }
-            java.io.File(context.cacheDir, "square-icons-v1").deleteRecursively()
+    fun packageChanged(pkg:String,removed:Boolean){
+        invalidateCatalog()
+        val prefix="$pkg/"
+        squares.snapshot().keys.filter{it.startsWith(prefix)}.forEach{squares.remove(it)}
+        for(key in tints.keys)if(key.startsWith(prefix))tints.remove(key)
+        if(removed){
+            clearBootAppOfPackage(pkg)
+            synchronized(orderLock){
+                readIds(Defaults.ORDER_KEY)?.let{ids->
+                    if(ids.any{it.startsWith(prefix)})writeIds(Defaults.ORDER_KEY,ids.filterNot{it.startsWith(prefix)})
+                }
+            }
         }
+        if('/' !in pkg)AppThreads.onIo{java.io.File(context.cacheDir,"tiles/$pkg.tile").delete()}
     }
 
     private fun dominantTint(bitmap: android.graphics.Bitmap): Int {
@@ -206,86 +225,74 @@ class LauncherApps(context:Context){
         canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
     }
 
-    fun squareIcon(entry: Entry): android.graphics.drawable.Drawable {
+    fun squareIcon(entry: Entry): android.graphics.drawable.Drawable? {
         val key = artKey(entry)
-        synchronized(squares) {
-            squares.get(key)?.let { return android.graphics.drawable.BitmapDrawable(context.resources, it) }
-        }
+        cachedSquare(entry)?.let { return it }
         loadTileArt(entry)?.let { return android.graphics.drawable.BitmapDrawable(context.resources, it) }
         val size = artSize
+        val pm = context.packageManager
+        val resolved = try { pm.getActivityIcon(entry.component) } catch (_: Exception) { null }
+        val original = resolved ?: return null
         val out = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(out)
-        val pm = context.packageManager
-        val original = try { pm.getActivityIcon(entry.component) } catch (_: Exception) { pm.defaultActivityIcon }
-        val raster = (icon(entry) as? android.graphics.drawable.BitmapDrawable)?.bitmap
-        val tint = raster?.let { dominantTint(it) } ?: 0
-        if (tint != 0) tints[key] = tint
-        if (android.os.Build.VERSION.SDK_INT >= 26 && original is android.graphics.drawable.AdaptiveIconDrawable) {
-            tintBase(canvas, size, tint)
-            val lo = -size / 5
-            val hi = size + size / 5
-            original.background?.let { it.setBounds(lo, lo, hi, hi); it.draw(canvas) }
-            original.foreground?.let { it.setBounds(lo, lo, hi, hi); it.draw(canvas) }
-        } else {
-            val bitmap = raster
-            val iw = original.intrinsicWidth.coerceAtLeast(1)
-            val ih = original.intrinsicHeight.coerceAtLeast(1)
-            val nearSquare = maxOf(iw, ih) <= minOf(iw, ih) * 1.25f
-            val solidArtwork = bitmap != null && isOpaque(bitmap, roundedCorners = nearSquare)
-            if (bitmap != null && solidArtwork && nearSquare) {
-                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
-                val side = minOf(bitmap.width, bitmap.height)
-                val edge = (0..side / 12).firstOrNull { bitmap.hasOpaqueEdgeCenters(it) } ?: 0
-                val edgeBg = bitmap.edgeCenterColor(edge)
-                if (edgeBg != 0) canvas.drawColor(edgeBg) else tintBase(canvas, size, tint)
-                val src = android.graphics.Rect(
-                    (bitmap.width - side) / 2 + edge,
-                    (bitmap.height - side) / 2 + edge,
-                    (bitmap.width + side) / 2 - edge,
-                    (bitmap.height + side) / 2 - edge
-                )
-                val cropSide = (side - 2 * edge).coerceAtLeast(1)
-                val drawScale = size.toFloat() / cropSide.toFloat()
-                val drawW = bitmap.width * drawScale
-                val drawH = bitmap.height * drawScale
-                val dl = ((size - drawW) / 2f).toInt()
-                val dt = ((size - drawH) / 2f).toInt()
-                original.setBounds(dl, dt, dl + drawW.toInt(), dt + drawH.toInt())
-                original.draw(canvas)
-            } else if (solidArtwork) {
+        val raster = rasterize(original)
+        val tint: Int
+        try {
+            tint = dominantTint(raster)
+            if (tint != 0) tints[key] = tint
+            if (android.os.Build.VERSION.SDK_INT >= 26 && original is android.graphics.drawable.AdaptiveIconDrawable) {
                 tintBase(canvas, size, tint)
-                val inner = size * 0.88f
-                val s = inner / maxOf(iw, ih)
-                val dw = iw * s
-                val dh = ih * s
-                original.setBounds(((size - dw) / 2).toInt(), ((size - dh) / 2).toInt(), ((size + dw) / 2).toInt(), ((size + dh) / 2).toInt())
-                original.draw(canvas)
+                val lo = -size / 5
+                val hi = size + size / 5
+                original.background?.let { it.setBounds(lo, lo, hi, hi); it.draw(canvas) }
+                original.foreground?.let { it.setBounds(lo, lo, hi, hi); it.draw(canvas) }
             } else {
-                tintBase(canvas, size, tint)
-                val inner = size * 0.76f
-                val s = inner / maxOf(iw, ih)
-                val dw = iw * s
-                val dh = ih * s
-                original.setBounds(((size - dw) / 2).toInt(), ((size - dh) / 2).toInt(), ((size + dw) / 2).toInt(), ((size + dh) / 2).toInt())
-                original.draw(canvas)
+                val bitmap = raster
+                val iw = original.intrinsicWidth.coerceAtLeast(1)
+                val ih = original.intrinsicHeight.coerceAtLeast(1)
+                val nearSquare = maxOf(iw, ih) <= minOf(iw, ih) * 1.25f
+                val solidArtwork = isOpaque(bitmap, roundedCorners = nearSquare)
+                if (solidArtwork && nearSquare) {
+                    val side = minOf(bitmap.width, bitmap.height)
+                    val edge = (0..side / 12).firstOrNull { bitmap.hasOpaqueEdgeCenters(it) } ?: 0
+                    val edgeBg = bitmap.edgeCenterColor(edge)
+                    if (edgeBg != 0) canvas.drawColor(edgeBg) else tintBase(canvas, size, tint)
+                    val cropSide = (side - 2 * edge).coerceAtLeast(1)
+                    val drawScale = size.toFloat() / cropSide.toFloat()
+                    val drawW = bitmap.width * drawScale
+                    val drawH = bitmap.height * drawScale
+                    val dl = ((size - drawW) / 2f).toInt()
+                    val dt = ((size - drawH) / 2f).toInt()
+                    original.setBounds(dl, dt, dl + drawW.toInt(), dt + drawH.toInt())
+                    original.draw(canvas)
+                } else if (solidArtwork) {
+                    tintBase(canvas, size, tint)
+                    val inner = size * 0.88f
+                    val s = inner / maxOf(iw, ih)
+                    val dw = iw * s
+                    val dh = ih * s
+                    original.setBounds(((size - dw) / 2).toInt(), ((size - dh) / 2).toInt(), ((size + dw) / 2).toInt(), ((size + dh) / 2).toInt())
+                    original.draw(canvas)
+                } else {
+                    tintBase(canvas, size, tint)
+                    val inner = size * 0.76f
+                    val s = inner / maxOf(iw, ih)
+                    val dw = iw * s
+                    val dh = ih * s
+                    original.setBounds(((size - dw) / 2).toInt(), ((size - dh) / 2).toInt(), ((size + dw) / 2).toInt(), ((size + dh) / 2).toInt())
+                    original.draw(canvas)
+                }
             }
+        } finally {
+            raster.recycle()
         }
-        synchronized(squares) { squares.put(key, out) }
+        squares.put(key, out)
         writeTileArt(entry, out, tint)
         return android.graphics.drawable.BitmapDrawable(context.resources, out)
     }
 
-    fun squareIconWebp(entry: Entry): ByteArray? {
-        val file = tileFile(entry)
-        if (!file.isFile) return null
-        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
-        if (bytes.size <= tileHeaderSize) return null
-        val header = java.io.DataInputStream(java.io.ByteArrayInputStream(bytes, 0, tileHeaderSize))
-        val current = runCatching {
-            header.readInt() == tileMagic && header.readLong() == entry.updated && header.readInt() == artVersion
-        }.getOrDefault(false)
-        if (!current) return null
-        return bytes.copyOfRange(tileHeaderSize, bytes.size)
+    fun squareIconWebp(entry: Entry) = readTile(entry) { input, _ ->
+        input.readBytes().takeIf { it.isNotEmpty() }
     }
 
     private fun android.graphics.Bitmap.edgeCenterColor(inset: Int): Int {
@@ -338,25 +345,22 @@ class LauncherApps(context:Context){
         fun isUtility(pkg:String)=pkg in utilityOrder||pkg.startsWith("com.android.")
         val defaultComparator=compareBy<Entry>({preferredOrder.indexOf(it.component.packageName).let{i->if(i<0)Int.MAX_VALUE else i}},{if(isUtility(it.component.packageName))1 else 0},{utilityOrder.indexOf(it.component.packageName)},{it.label.lowercase()})
     }
-    fun orderedIds():List<String> = synchronized(orderLock){
+    fun orderedIds(installedEntries:List<Entry> = installed(),stock:Entry? = stockHomeEntry()):List<String> {
         val modules=AppModules.all.map{it.id}
-        val installedEntries=installed()
-        val defaults=modules+installedEntries.sortedWith(Defaults.defaultComparator).map{it.component.flattenToString()}+listOfNotNull(stockHomeEntry()?.let{STOCK_HOME_ID})
-        val valid=defaults.toSet()
-        val stored=readIds(Defaults.ORDER_KEY)
-        val saved=stored.orEmpty().filter{it in valid}
-        val base=if(saved.none{it in modules})modules+saved else saved
-        val merged=(base+defaults).distinct()
-        if(merged!=stored&&!(stored!=null&&installedEntries.isEmpty()))writeIds(Defaults.ORDER_KEY,merged)
-        merged
+        val defaults=modules+installedEntries.sortedWith(Defaults.defaultComparator).map{it.component.flattenToString()}+listOfNotNull(stock?.let{STOCK_HOME_ID})
+        val saved=readIds(Defaults.ORDER_KEY).orEmpty()
+        return mergeOrder(if(saved.none{it in modules})modules+saved else saved,defaults)
     }
-    fun setOrder(ids:List<String>)=synchronized(orderLock){
-        val current=orderedIds()
+    fun setOrder(ids:List<String>,current:List<String> = orderedIds())=synchronized(orderLock){
         val valid=current.toSet()
         val chosen=ids.filter{it in valid}.distinct()
         val modules=AppModules.all.map{it.id}
         val order=if(chosen.none{it in modules})modules+chosen else chosen
-        writeIds(Defaults.ORDER_KEY,(order+current).distinct())
+        val merged=mergeOrder(order,current)
+        val saved=readIds(Defaults.ORDER_KEY).orEmpty()
+        val next=merged.iterator()
+        val result=saved.mapNotNull{if(it !in valid)it else if(next.hasNext())next.next() else null}
+        writeIds(Defaults.ORDER_KEY,result+next.asSequence().toList())
     }
     fun hiddenIds()=readIds("home_hidden").orEmpty()
     fun setHidden(id:String,hidden:Boolean)=synchronized(orderLock){
@@ -439,15 +443,6 @@ class LauncherApps(context:Context){
         return opened
     }
 
-    fun swap(first:String,second:String)=synchronized(orderLock){
-        val ids=orderedIds().toMutableList()
-        val from=ids.indexOf(first)
-        val to=ids.indexOf(second)
-        if(from<0||to<0||from==to)return@synchronized
-        ids[from]=second
-        ids[to]=first
-        writeIds(Defaults.ORDER_KEY,ids)
-    }
     fun launch(entry:Entry):Boolean {
         if(entry.component.packageName in setOf("com.android.settings","com.android.tv.settings","com.changhong.easysetting")){
             val intent=ChanghongSettings.intent(context)

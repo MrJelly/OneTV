@@ -78,7 +78,7 @@ class ApkInstaller private constructor(private var activity:Activity){
         if(sessionId>=0||openingInstaller)reconcileInstallState()
         if(sessionId>=0||openingInstaller){message("安装正在进行，请先完成或取消安装");return}
         if(!valid(file)){message("文件已不存在或不是 APK");return}
-        if(allowed){launch(file);return}
+        if(allowed){if(!installViaSession(file))launch(file);return}
         openPermissionSettings(file)
     }
     private fun reconcileInstallState(){
@@ -205,6 +205,10 @@ class ApkInstaller private constructor(private var activity:Activity){
     fun save(state:Bundle){
         state.putString("install.pending",pendingName);state.putBoolean("install.awaiting",awaitingPermission)
         state.putString("install.sessionName",pendingInstallName);state.putInt("install.sessionId",sessionId);state.putLong("install.sessionAt",pendingInstallAt)
+        state.putBoolean("install.confirming",awaitConfirmation)
+        state.putParcelable("install.confirmIntent",awaitShowConfirmation)
+        state.putBoolean("install.left",awaitHomeLeft)
+        state.putLong("install.leftAt",awaitLeftAt)
         state.putString("install.beforePkg",beforePkg);state.putLong("install.beforeVersion",beforeVersionCode)
         state.putLong("install.beforeUpdate",beforeUpdateTime);state.putBoolean("install.beforeExisted",beforeExisted)
     }
@@ -221,31 +225,41 @@ class ApkInstaller private constructor(private var activity:Activity){
         if(pendingInstallName!=null)ensurePackageReceiver()
         val restoredId=state.getInt("install.sessionId",-1)
         if(restoredId>=0&&pendingInstallName!=null&&android.os.Build.VERSION.SDK_INT>=21){
-            sessionId=restoredId;ensureInstallReceiver();awaitSession(restoredId,answerTimeout())
+            sessionId=restoredId
+            ensureInstallReceiver()
+            val confirming=state.getBoolean("install.confirming")
+            val parked=state.getParcelable<Intent>("install.confirmIntent")
+            awaitSession(restoredId,if(confirming)CONFIRM_TIMEOUT_MS else answerTimeout(),confirming,parked)
+            awaitHomeLeft=state.getBoolean("install.left")
+            awaitLeftAt=state.getLong("install.leftAt")
         }
     }
     private fun valid(file:File)=try{file.isFile&&file.extension.equals("apk",true)&&file.canonicalFile.parentFile==File(activity.filesDir,"received").canonicalFile}catch(_:Exception){false}
     private fun launch(file:File){
         if(android.os.Build.VERSION.SDK_INT<24){
             openingInstaller=true;writingSession=true;pendingInstallAt=android.os.SystemClock.uptimeMillis()
+            val app=activity.applicationContext
             AppThreads.onIo(onRejected={writingSession=false;openingInstaller=false;message("任务繁忙，请稍后重试安装")}){
-                val uri=runCatching{
-                    val directory=listOf(activity.externalCacheDir,activity.getExternalFilesDir(null))
+                val staged=runCatching{
+                    val directory=listOf(app.externalCacheDir,app.getExternalFilesDir(null))
                         .firstOrNull{it!=null&&(it.isDirectory||it.mkdirs())}
                         ?:error("External storage unavailable")
-                    val staged=File.createTempFile("one-install-",".apk",directory)
+                    val created=File.createTempFile("one-install-",".apk",directory)
                     try{
-                        file.inputStream().use{input->staged.outputStream().use{output->input.copyTo(output);output.flush()}}
-                        check(staged.length()==file.length()){"Staged copy incomplete"}
-                        stagedInstall=staged
-                        Uri.fromFile(staged)
-                    }catch(e:Exception){staged.delete();throw e}
+                        file.inputStream().use{input->created.outputStream().use{output->input.copyTo(output);output.flush()}}
+                        check(created.length()==file.length()){"Staged copy incomplete"}
+                        created
+                    }catch(e:Exception){created.delete();throw e}
                 }.getOrNull()
                 main.post{
                     writingSession=false
-                    if(destroyed)return@post
+                    if(destroyed){staged?.delete();return@post}
                     openingInstaller=false
-                    if(uri!=null)launchUri(file,uri)else message("无法暂存安装包到外部存储，安装未开始，请检查存储后重试")
+                    if(staged!=null){
+                        stagedInstall?.takeIf{it!=staged}?.delete()
+                        stagedInstall=staged
+                        launchUri(file,Uri.fromFile(staged))
+                    }else message("无法暂存安装包到外部存储，安装未开始，请检查存储后重试")
                 }
             }
             return
@@ -322,7 +336,8 @@ class ApkInstaller private constructor(private var activity:Activity){
             override fun onReceive(context:Context,intent:Intent){
                 val returnedId=intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID,-1)
                 if(sessionId<0||returnedId!=sessionId||returnedId in abandonedSessions)return
-                if(returnedId==sessionId&&sessionId>=0)stopAwait()
+                writingSession=false
+                stopAwait()
                 val status=intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,android.content.pm.PackageInstaller.STATUS_FAILURE)
                 val msg=intent.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE)
                 if(status==android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION){
@@ -378,7 +393,12 @@ class ApkInstaller private constructor(private var activity:Activity){
                 val sender=android.app.PendingIntent.getBroadcast(activity,sessionId,Intent(INSTALL_STATUS_ACTION).setPackage(activity.packageName),flags)
                 session.commit(sender.intentSender)
                 }
-                main.post{writingSession=false;if(!destroyed&&this.sessionId==sessionId)awaitSession(sessionId,answerTimeout())}
+                main.post{
+                    if(!destroyed && this.sessionId==sessionId && writingSession){
+                        writingSession=false
+                        awaitSession(sessionId,answerTimeout())
+                    }
+                }
               }catch(e:Exception){
                 runCatching{installer.abandonSession(sessionId)}
                 main.post{writingSession=false;if(!destroyed&&this.sessionId==sessionId){resetStaleInstall();message("准备安装失败，请重试")}}
@@ -417,6 +437,7 @@ class ApkInstaller private constructor(private var activity:Activity){
     }
     fun destroy(){
         if(shared!==this)return
+        if(sessionId>=0||openingInstaller||writingSession)return
         shared=null
         destroyed=true
         main.removeCallbacksAndMessages(null)

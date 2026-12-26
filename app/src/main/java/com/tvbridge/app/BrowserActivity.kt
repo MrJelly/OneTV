@@ -81,6 +81,7 @@ class BrowserActivity : Activity() {
     private var toolsCollapsed = false
     @Volatile private var desktop = true
     @Volatile private var remotePageOpen = false
+    private val dropdown = BrowserDropdown()
     private var destroyed = false
     private var swipeStartY = 0f
     private var swipeOnPage = false
@@ -166,7 +167,7 @@ class BrowserActivity : Activity() {
         setContentView(root)
         desktop = getPreferences(0).getBoolean("desktop", true)
 
-        cursor = BrowserCursorOverlay(this, root, object : BrowserCursorOverlay.Host {
+        cursor = BrowserCursorOverlay(this, dropdown, root, object : BrowserCursorOverlay.Host {
             override val webView: WebView get() = web
             override val toolbar: View get() = this@BrowserActivity.toolbar
             override val homepage: ScrollView get() = this@BrowserActivity.homepage
@@ -177,16 +178,14 @@ class BrowserActivity : Activity() {
             override val videoActive: Boolean get() = videoController.isVideoActive
             override fun closeSpeedRow() = videoController.closeSpeedRow()
             override fun onVideoTap(x: Float, y: Float) = videoController.handleTouchDown(x, y)
-            override fun onTopEdge() {}
-            override fun onLeaveTopEdge() {}
             override fun isHomepageVisible(): Boolean = this@BrowserActivity::homepage.isInitialized && homepage.visibility == View.VISIBLE
         })
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
-        BrowserDropdown.visibilityListener = { showing ->
-            if (showing) cursor.screenPosition()?.let { BrowserDropdown.moveDot(it.first, it.second) }
+        dropdown.visibilityListener = { showing ->
+            if (showing) cursor.screenPosition()?.let { dropdown.moveDot(it.first, it.second) }
         }
 
-        videoController = BrowserVideoController(this, root, sniffer, object : BrowserVideoController.Host {
+        videoController = BrowserVideoController(this, dropdown, root, sniffer, object : BrowserVideoController.Host {
             override val page: WebView? get() = webInstance
             override val webView: WebView get() = web
             override val toolbar: View get() = this@BrowserActivity.toolbar
@@ -201,7 +200,7 @@ class BrowserActivity : Activity() {
             override fun showPageTools(anchor: View) = pageTools.playlist(anchor)
             override fun selectPageVideo() = playDetectedVideo {}
         })
-        pageTools = BrowserPageTools(this, object : BrowserPageTools.Host {
+        pageTools = BrowserPageTools(this, dropdown, object : BrowserPageTools.Host {
             override val page: WebView get() = web
             override fun valid() = !destroyed && webInstance != null && active === this@BrowserActivity && ::homepage.isInitialized && homepage.visibility != View.VISIBLE
             override fun playSelectedVideo() {
@@ -417,7 +416,7 @@ class BrowserActivity : Activity() {
             minimumWidth = 0
             background = PlaybackChrome.buttonBackground(this, 24f, activateAsFocused = true)
         }
-        toolbar.addView(addressGroup, LinearLayout.LayoutParams(0, toolbarPx(40), 1f))
+        toolbar.addView(addressGroup, LinearLayout.LayoutParams(0, toolbarPx(40), 1f).apply { setMargins(toolbarPx(2), 0, toolbarPx(2), 0) })
         addressGroup.addView(address, LinearLayout.LayoutParams(0, toolbarPx(40), 1f))
         val search = addButton(addressGroup, "打开") { navigate(address.text.toString()) }
         search.layoutParams = LinearLayout.LayoutParams(toolbarPx(36), toolbarPx(40))
@@ -463,8 +462,8 @@ class BrowserActivity : Activity() {
         }
         historyButton = addButton(toolbar, "历史") { showHistory() }
         toolsButton = addButton(toolbar, "网页工具") { pageTools.menu(toolsButton) }
-        BrowserDropdown.armToggle(historyButton)
-        BrowserDropdown.armToggle(toolsButton)
+        dropdown.armToggle(historyButton)
+        dropdown.armToggle(toolsButton)
         root.addView(toolbar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
     }
 
@@ -615,13 +614,14 @@ class BrowserActivity : Activity() {
                         nowMs = SystemClock.uptimeMillis()
                     )
                 }
-                return super.shouldInterceptRequest(view, request)
+                return null
             }
 
             @Suppress("DEPRECATION")
             override fun shouldInterceptRequest(view: WebView, url: String): WebResourceResponse? {
+                if (Build.VERSION.SDK_INT >= 21) return null
                 if (view === webInstance) {
-                    if (Build.VERSION.SDK_INT < 21 && siteFilterActive && url != siteFilterPage &&
+                    if (siteFilterActive && url != siteFilterPage &&
                         BrowserAdFilter.shouldBlock(android.net.Uri.parse(url).host)) {
                         return WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(byteArrayOf()))
                     }
@@ -632,7 +632,7 @@ class BrowserActivity : Activity() {
                         nowMs = SystemClock.uptimeMillis()
                     )
                 }
-                return super.shouldInterceptRequest(view, url)
+                return null
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
@@ -840,18 +840,18 @@ class BrowserActivity : Activity() {
     }
 
     private fun showHistory() {
-        if (BrowserDropdown.consumeOutsideDismiss(historyButton)) return
-        if (BrowserDropdown.isShowingFor(historyButton)) { BrowserDropdown.dismiss(); return }
+        if (dropdown.consumeOutsideDismiss(historyButton)) return
+        if (dropdown.isShowingFor(historyButton)) { dropdown.dismiss(); return }
         val entries = stores.history.all()
         if (entries.isEmpty()) { NativeUi.notice(this, "暂无历史记录"); return }
         val rows = entries.take(50).map { entry ->
             BrowserDropdown.Row(
                 entry.title.ifBlank { entry.url },
                 actionLabel = "×",
-                onAction = { stores.history.remove(entry.url); BrowserDropdown.dismiss(); showHistory() }
+                onAction = { stores.history.remove(entry.url); dropdown.dismiss(); showHistory() }
             ) { navigate(entry.url) }
         } + BrowserDropdown.Row("清空全部", footer = true) { stores.history.clear(); NativeUi.notice(this, "已清空历史记录") }
-        BrowserDropdown.show(this, historyButton, 176, rows)
+        dropdown.show(this, historyButton, 176, rows)
     }
 
     private fun renderBookmarks() {
@@ -866,7 +866,7 @@ class BrowserActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.TOP
             }
-            homeContent.addView(row, LinearLayout.LayoutParams(-1, dp(76)).apply { bottomMargin = dp(12) })
+            homeContent.addView(row, LinearLayout.LayoutParams(-1, dp(80)).apply { bottomMargin = dp(12) })
             items.forEachIndexed { index, item ->
                 val card = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -1211,9 +1211,9 @@ class BrowserActivity : Activity() {
         return super.dispatchTouchEvent(event)
     }
 
-    override fun dispatchKeyEvent(event:KeyEvent):Boolean = dispatchBrowserKey(event)
+    override fun dispatchKeyEvent(event:KeyEvent):Boolean = com.tvbridge.browserui.RemotePress.shared.consume(event,DesktopGuardService::checkKeyDelivery) || dispatchBrowserKey(event)
     private fun dispatchBrowserKey(event: KeyEvent): Boolean {
-        if (BrowserDropdown.handleKey(event)) return true
+        if (dropdown.handleKey(event)) return true
         if (videoController.handleKeyEvent(event)) return true
         if(event.keyCode in DPAD_KEYS&&address.hasFocus())return super.dispatchKeyEvent(event)
         if (videoController.isVideoControllable && event.keyCode in DPAD_KEYS) {
@@ -1278,7 +1278,7 @@ class BrowserActivity : Activity() {
                 setToolsCollapsed(true)
                 showTools(false)
             }
-            web.canGoBack() -> web.goBack()
+            webInstance?.canGoBack() == true -> webInstance?.goBack()
             else -> showHomepage()
         }
     }
@@ -1446,6 +1446,7 @@ class BrowserActivity : Activity() {
         cancelPageScale()
         cancelAutoFullscreen()
         buttonHint?.dismiss()
+        buttonHint = null
         if (active === this) active = null
         if (::videoController.isInitialized) videoController.onActivityPause()
         webInstance?.onPause()
@@ -1458,6 +1459,10 @@ class BrowserActivity : Activity() {
         super.onResume()
         active = this
         ApkInstaller.of(this).apply { onResume(); checkInstallStatus() }
+        if (::homepage.isInitialized && homepage.visibility == View.VISIBLE) {
+            renderBookmarks()
+            updateBookmarkButton()
+        }
         if (webInstance != null && homepage.visibility != View.VISIBLE) web.onResume()
         if (::videoController.isInitialized) videoController.onActivityResume()
         if (webInstance != null && homepage.visibility != View.VISIBLE) scheduleAutoFullscreen()
@@ -1472,7 +1477,9 @@ class BrowserActivity : Activity() {
         ApkInstaller.attached(this)?.destroy()
         NativeUi.dismissDialogs(this)
         if (active === this) active = null
-        BrowserDropdown.visibilityListener = null
+        dropdown.visibilityListener = null
+        parkedHistory = null
+        sniffer.clear()
         if (!destroyed) {
             pageTools.dismiss()
             cancelPageScale()

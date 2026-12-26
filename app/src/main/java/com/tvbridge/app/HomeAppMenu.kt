@@ -79,8 +79,8 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
         }
         this.choices=choices
         entryId=id;selection=0
-        val rowHeight=(76*scale).toInt()
-        val menuPadding=(10*scale).toInt()
+        val rowHeight=Math.round(80*scale)
+        val menuPadding=Math.round(10*scale)
         val menuHeight=rowHeight*choices.size+2*menuPadding
         val inset=(12*scale).toInt()
         val frame=android.graphics.Rect().also{anchor.getWindowVisibleDisplayFrame(it)}
@@ -92,7 +92,7 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
         val top=(if(above>=frame.top+inset)above else below).coerceIn(frame.top+inset,(frame.bottom-menuHeight-inset).coerceAtLeast(frame.top+inset))
         GlassUi.invalidateScene();GlassUi.prepareScene(context)
         val unified=com.tvbridge.browserui.UnifiedList(context,scale,com.tvbridge.browserui.UnifiedList.Style(
-            rowHeightDp=38,gapDp=0,paddingDp=5,panelBackground=false,rowPaddingDp=14,showCheck=false,
+            gapDp=0,paddingDp=5,panelBackground=false,rowPaddingDp=14,showCheck=false,
             textColor=0xffedf2fa.toInt(),
             rowBackground={_,_,_->android.graphics.drawable.StateListDrawable().apply{
                 addState(intArrayOf(android.R.attr.state_selected),menuItemBackground(true))
@@ -172,7 +172,7 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
         }
         names.forEach{name->addRow(name,"folder"){assign(name)}}
         val rows=com.tvbridge.browserui.UnifiedList(context,scale,com.tvbridge.browserui.UnifiedList.Style(
-            rowHeightDp=38,gapDp=4,paddingDp=0,iconSizeDp=16,panelBackground=false,rowPaddingDp=10,showCheck=false,
+            gapDp=4,paddingDp=0,iconSizeDp=16,panelBackground=false,rowPaddingDp=10,showCheck=false,
             textColor=GlassUi.colors(context).defaultColor,
             rowBackground={rowView,_,_->GlassUi.surface(rowView,16f,border=false,plain=true)},
             iconDrawable={key,color->AppIcons.Vector(key){color}}

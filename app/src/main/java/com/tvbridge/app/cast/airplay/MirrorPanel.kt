@@ -22,8 +22,8 @@ internal class MirrorPanel(
 ) : FrameLayout(context), SurfaceHolder.Callback {
     private val video = SurfaceView(context)
     private val cover = View(context).apply { setBackgroundColor(Color.BLACK) }
-    private val reveal = Runnable { cover.visibility = View.GONE }
-    private val revealDeadline = Runnable { reveal.run() }
+    private var videoWidth = 0
+    private var videoHeight = 0
     private val title = TextView(context).apply {
         text = "iPhone 屏幕镜像"
         setTextColor(Color.WHITE)
@@ -37,8 +37,7 @@ internal class MirrorPanel(
         addView(PlaybackChrome.button(context, "退出镜像", exit), LinearLayout.LayoutParams(-2, dp(40)))
     }
     private val hideControls = Runnable { hideBar() }
-    private val aspect = MirrorAspect()
-    private val resize = Runnable { aspect.commit(); fitVideo() }
+    private val revealCover = Runnable { cover.visibility = View.GONE }
 
     init {
         setBackgroundColor(Color.BLACK)
@@ -54,13 +53,20 @@ internal class MirrorPanel(
     }
 
     fun videoSize(width: Int, height: Int) {
-        if (!aspect.offer(width, height)) return
-        removeCallbacks(resize)
-        if (cover.visibility == View.VISIBLE) {
-            removeCallbacks(reveal)
-            resize.run()
-            postDelayed(reveal, aspect.startupDelayMs())
-        } else if (aspect.pending != null) postDelayed(resize, 160)
+        if (width <= 0 || height <= 0) return
+        if (width == videoWidth && height == videoHeight) return
+        val ratioChanged = videoWidth == 0 ||
+            kotlin.math.abs(width.toDouble() / height - videoWidth.toDouble() / videoHeight) >
+            videoWidth.toDouble() / videoHeight * 0.01
+        videoWidth = width
+        videoHeight = height
+        if (!ratioChanged) return
+        fitVideo()
+    }
+
+    fun firstFrame() {
+        removeCallbacks(revealCover)
+        if (cover.visibility == View.VISIBLE) postDelayed(revealCover, if (videoHeight > videoWidth) 350L else 32L)
     }
 
     fun handleKey(code: Int): Boolean = when (code) {
@@ -94,11 +100,9 @@ internal class MirrorPanel(
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        removeCallbacks(revealCover)
+        postDelayed(revealCover, 2_000L)
         receiver.attach(holder.surface)
-        if (cover.visibility == View.VISIBLE) {
-            removeCallbacks(revealDeadline)
-            postDelayed(revealDeadline, 1500L)
-        }
     }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -106,17 +110,14 @@ internal class MirrorPanel(
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(revealDeadline)
-        removeCallbacks(reveal)
-        removeCallbacks(resize)
         removeCallbacks(hideControls)
-        receiver.attach(null)
+        removeCallbacks(revealCover)
         super.onDetachedFromWindow()
     }
 
     private fun fitVideo() {
-        val ratio = aspect.current
-        if (ratio <= 0 || width == 0 || height == 0) return
+        if (videoWidth <= 0 || videoHeight <= 0 || width == 0 || height == 0) return
+        val ratio = videoWidth.toDouble() / videoHeight
         val fittedWidth = minOf(width, (height * ratio).roundToInt())
         val fittedHeight = minOf(height, (width / ratio).roundToInt())
         if (video.layoutParams.width == fittedWidth && video.layoutParams.height == fittedHeight) return
@@ -124,28 +125,4 @@ internal class MirrorPanel(
     }
 
     private fun dp(value: Int) = (value * 2 * NativeUi.scale(context)).roundToInt()
-}
-
-internal class MirrorAspect {
-    fun startupDelayMs(): Long = if (current < 1.0) 500L else 48L
-
-    var current = 0.0
-        private set
-    var pending: Double? = null
-        private set
-
-    fun offer(width: Int, height: Int): Boolean {
-        if (width <= 0 || height <= 0) return false
-        val ratio = width.toDouble() / height
-        fun close(other: Double) = kotlin.math.abs(ratio - other) <= other * 0.01
-        val next = ratio.takeUnless { close(current) }
-        if (next == pending || (next != null && pending?.let(::close) == true)) return false
-        pending = next
-        return true
-    }
-
-    fun commit() {
-        current = pending ?: return
-        pending = null
-    }
 }

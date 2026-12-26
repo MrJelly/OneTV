@@ -27,6 +27,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val RING_STOPS = floatArrayOf(0f, 0.55f, 1f)
     }
     private val paint=android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val wallpaperPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val backdropReady: () -> Unit = { invalidate() }
     private val regular=Typeface.create("sans-serif",Typeface.NORMAL)
     private val bold=Typeface.create("sans-serif",Typeface.BOLD)
@@ -45,7 +46,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             AppThreads.main.post {
                 calendar = loaded
                 cachedClockMinute = Long.MIN_VALUE
-                invalidate()
+                shelfView.invalidate()
             }
         }
     }
@@ -91,7 +92,6 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     private var scale=1f;private var gridMargin=0;private var tileGap=0;private var tileWidth=0;private var tileHeight=0;private var oy=0f
     private var styledScale=-1f
     private var styledWidth=-1
-    var drawsBackdrop=true
     private var darkHome=HomeAppearance.dark(context)
     private var appearanceKey=HomeAppearance.key(context)
     private val ink get()=GlassUi.ink(context,darkHome)
@@ -99,13 +99,9 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     private var initialRefreshPending=true
     private var initialGridFocusPending=true
     private var catalogRefreshPending=false
-    private val artInFlight=mutableSetOf<String>()
-    private var currentFolders: Map<String, List<String>> = emptyMap()
-    private class FolderArtCache(val membersKey: String, val squareIds: Set<String>, val artwork: HomeFolderArtwork)
-    private val folderArtCache = mutableMapOf<String, FolderArtCache>()
-    private var currentEntries: Map<String, LauncherApps.Entry> = emptyMap()
+    private var bootRescanScheduled=false
+    private val homeArt = ArtWindow(tiles)
     private val stockHomeId get() = LauncherApps.STOCK_HOME_ID
-    private var stockHomeEntry: LauncherApps.Entry? = null
     private val mainHandler=android.os.Handler(android.os.Looper.getMainLooper())
     private val labelCache=java.util.WeakHashMap<AppTileView,Array<Any?>>()
     private var rememberedFocus=""
@@ -119,8 +115,13 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     private val topRowY get()=992f-tileHeight/scale
     private val restY=409f
     private val collapseDip=382f
+    private val artPitch get()=tileHeight+(108*scale).toInt().toFloat()
     private val pitchY get()=tileHeight/scale+108f
     private val plateView=View(context)
+    private val shelfView=object:View(context){
+        override fun hasOverlappingRendering()=false
+        override fun onDraw(canvas:Canvas)=drawShelf(canvas)
+    }
     fun appMenuBounds():Rect?{
         if(plateView.width<=0||plateView.height<=0||plateView.alpha<=0.01f)return null
         return Rect().takeIf{plateView.getGlobalVisibleRect(it)}
@@ -148,19 +149,32 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             springPosted=true;choreographer.postFrameCallback(this)
         }
     }
+    private fun setTransitionLayer(view: View, fading: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT < 21 || !isHardwareAccelerated) return
+        val layer = if (fading && view.width.toLong() * view.height in 1L..1048576L) LAYER_TYPE_HARDWARE else LAYER_TYPE_NONE
+        if (view.layerType != layer) view.setLayerType(layer, null)
+    }
     private fun applyScrollTransforms() {
         val railOffset = -scrollY * scale
         appRail.translationY = railOffset
+        applyRowAlphas()
+        homeArt.update(railTopY(),height.toFloat(),artPitch,cols)
+        val fade = shelfAlpha()
+        val shelfVis = if (fade > 0f) View.VISIBLE else View.INVISIBLE
+        if (shelfView.visibility != shelfVis) shelfView.visibility = shelfVis
+        if (shelfView.alpha != fade) shelfView.alpha = fade
         val lift = (liftFrac / .55f).coerceIn(0f, 1f)
         val dissolve = lift * lift * (3f - 2f * lift)
         val swell = 28f * scale * dissolve
+        val plateVis = if (dissolve < 1f) View.VISIBLE else View.INVISIBLE
+        if (plateView.visibility != plateVis) plateView.visibility = plateVis
+        setTransitionLayer(plateView, dissolve > 0f && dissolve < 1f)
         plateView.translationY = railOffset
         plateView.scaleX = 1f + 2f * swell / plateView.measuredWidth.coerceAtLeast(1)
         plateView.scaleY = 1f + 2f * swell / plateView.measuredHeight.coerceAtLeast(1)
         plateView.alpha = 1f - dissolve
     }
     private fun applyScroll() {
-        applyRowAlphas()
         applyScrollTransforms()
         invalidate()
     }
@@ -184,7 +198,25 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val b = (railTopY() + tile.bottom + pad + (30f * scale).toInt()).toInt().coerceAtMost(height)
         if (r > l && b > t) invalidate(l, t, r, b)
     }
-    private fun applyRowAlphas(){val a=gridAlpha();val spot=focusedTile!=null&&moving==null;tiles.forEachIndexed{i,tile->val focusedDrag=touchDragging&&tile===focusedTile;val base=if(i<cols||focusedDrag)1f else a;val dim=if(spot&&tile!==focusedTile&&!focusedDrag)0.88f else 1f;var alpha=base*dim;if(android.os.Build.VERSION.SDK_INT<21&&alpha==0f)alpha=0.01f;tile.alpha=alpha;if(!focusedDrag)tile.plateFrac=1f-liftFrac}}
+    private fun applyRowAlphas(){
+        val grid=gridAlpha()
+        val spot=focusedTile!=null && moving==null
+        val top=railTopY()
+        val margin=tileHeight*.05f
+        val legacy=android.os.Build.VERSION.SDK_INT<21
+        tiles.forEachIndexed { i,tile ->
+            val drag=touchDragging && tile===focusedTile
+            val outside=!legacy && height>0 && (top+tile.bottom < -margin || top+tile.top > height+margin)
+            val base=when{
+                outside->0f
+                i<cols || drag->1f
+                else->grid
+            }
+            val alpha=if(spot && tile!==focusedTile && !drag)base*.88f else base
+            val next=if(legacy && alpha==0f).01f else alpha
+            if(tile.alpha!=next)tile.alpha=next
+        }
+    }
     private fun animateScrollTo(target:Float){
         scrollTarget=target.coerceAtLeast(0f)
         if(!springPosted&&scrollY!=scrollTarget){springPosted=true;lastFrameNanos=0L;choreographer.postFrameCallback(springFrame)}
@@ -204,12 +236,12 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         if(tiles.getOrNull(index)===tile)animateScrollTo(scrollTargetFor(index/cols))
     }
 
-    private data class Module(val id:String,val title:String,val glyph:String,val top:Int,val bottom:Int,val run:Runnable)
-    private val modules get()=AppModules.all.zip(listOf(liveAction,filesAction,browseAction)).map{Module(it.first.id,it.first.title,it.first.glyph,it.first.top,it.first.bottom,it.second)}
+    private data class Module(val id:String,val title:String,val top:Int,val run:Runnable)
+    private val modules get()=AppModules.all.zip(listOf(liveAction,filesAction,browseAction)).map{Module(it.first.id,it.first.title,it.first.top,it.second)}
 
     fun refreshAppearance(){
         val dark=HomeAppearance.dark(context)
-        if(appearanceKey!=HomeAppearance.key(context)){appearanceKey=HomeAppearance.key(context);darkHome=dark;styledScale=-1f;refreshApps();requestLayout();invalidate()}
+        if(appearanceKey!=HomeAppearance.key(context)){appearanceKey=HomeAppearance.key(context);darkHome=dark;styledScale=-1f;refreshApps();requestLayout();shelfView.invalidate();invalidate()}
     }
 
     init{setWillNotDraw(false);isFocusable=false;clipChildren=false
@@ -218,6 +250,8 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         controlButton.nextFocusLeftId=controlButton.id;controlButton.nextFocusRightId=controlButton.id;controlButton.nextFocusUpId=controlButton.id
         NativeUi.touchClicks(controlButton)
         plateView.isFocusable=false
+        shelfView.isFocusable=false
+        addView(shelfView)
         addView(plateView)
         addView(appRail)
         addView(controlButton)
@@ -231,19 +265,33 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         })
     }
 
-    fun refreshApps(reacquireEmpty:Boolean=true){
+    fun refreshApps(reacquireEmpty:Boolean=true,retry:Boolean=true){
         if(!launcherApps.catalogReady()||(reacquireEmpty&&launcherApps.catalogEmpty())){
             if(!catalogRefreshPending){
                 catalogRefreshPending=true
-                if(launcherApps.catalogReady())LauncherApps.invalidate(context)
+                if(launcherApps.catalogReady())LauncherApps.invalidateCatalog()
                 AppThreads.onIo(onRejected={catalogRefreshPending=false}){
                     runCatching{launcherApps.installed()}
-                    mainHandler.post{catalogRefreshPending=false;refreshApps(false);if(findFocus()==null)focusFirst()}
+                    mainHandler.post{
+                        catalogRefreshPending=false
+                        if(launcherApps.catalogReady()){
+                            refreshApps(false)
+                            if(findFocus()==null)focusFirst()
+                        }else if(retry)mainHandler.postDelayed({if(!launcherApps.catalogReady())refreshApps(false,false)},500L)
+                    }
                 }
             }
             return
         }
         initialRefreshPending=false
+        if(!bootRescanScheduled&&android.os.SystemClock.elapsedRealtime()<90_000L){
+            bootRescanScheduled=true
+            for(delay in longArrayOf(5_000L,15_000L)){
+                mainHandler.postDelayed({
+                    if(isAttachedToWindow){LauncherApps.invalidateCatalog();refreshApps(false,false)}
+                },delay)
+            }
+        }
         val newCols=HomeAppearance.homeColumns(context)
         var focusBeforeSwap:String?=null
         if(newCols!=cols){
@@ -252,50 +300,36 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             val fresh=android.widget.GridLayout(context).apply{columnCount=newCols;clipChildren=false;clipToPadding=false}
             appRail.removeView(appRow);appRow=fresh;appRail.addView(fresh)
         }
-        val all=launcherApps.orderedIds()
+        val snapshot=launcherApps.installed()
+        val stockEntry=launcherApps.stockHomeEntry()
+        val all=launcherApps.orderedIds(snapshot,stockEntry)
         val hidden=launcherApps.hiddenIds().toSet()
         val folders=launcherApps.folderLayout(all).mapKeys{"folder:"+it.key}.mapValues{(_,members)->members.filterNot{it in hidden}}.filterValues{it.isNotEmpty()}
         val grouped=folders.entries.flatMap{(folder,members)->members.map{it to folder}}.toMap()
         val baseOrder=all.filterNot{it in hidden}.map{grouped[it]?:it}.distinct()
-        val entries=launcherApps.installed().associateBy{it.component.flattenToString()}
-        currentFolders=folders
-        currentEntries=entries
-        folderArtCache.keys.retainAll(folders.keys)
-        val stockEntry=launcherApps.stockHomeEntry()
-        stockHomeEntry=stockEntry
+        val entries=snapshot.associateBy{it.component.flattenToString()}
+        fun entryFor(id:String)=if(id==stockHomeId)stockEntry else entries[id]
+        val previews=folders.mapValues { (_,members) -> members.take(9).map { it to entryFor(it) } }
         val order=baseOrder
-        val queue=HomeArtPolicy.queueIds(order,folders)
-            .mapNotNull{id->entries[id]?:if(id==stockHomeId)stockEntry else null}
-            .filter{!launcherApps.squareCached(it)}
-        if(queue.isNotEmpty()){
-            val fresh=queue.filter{artInFlight.add(it.component.flattenToString())}
-            if(fresh.isNotEmpty()){
-                AppThreads.onIo{
-                    fresh.forEach{runCatching{launcherApps.readTileHeader(it)}}
-                    mainHandler.post{fresh.forEach{applyTileTint(it)}}
-                }
-                fresh.forEach{entry->
-                    AppThreads.onIo(onRejected={artInFlight.remove(entry.component.flattenToString())}){
-                        runCatching{launcherApps.squareIcon(entry)}
-                        mainHandler.post{
-                            artInFlight.remove(entry.component.flattenToString())
-                            applyTileArt(entry)
-                        }
-                    }
-                }
-                AppThreads.onIo{launcherApps.keepTiles(entries.values.toList()+listOfNotNull(stockEntry))}
-            }
-        }
         val builtIns=modules.associateBy{it.id}
         val moduleTitles=AppModules.all.associate{it.id to it.title}
-        val signature="B3:"+order.sorted().joinToString{id->val entry=entries[id];val fallback=moduleTitles[id]?:entry?.label?:if(id==stockHomeId)stockEntry?.label else null;"$id:${fallback?.let{title->launcherApps.displayTitle(id,title)}}:${entry?.updated}"}+":"+folders.toSortedMap()+":"+darkHome+":"+(stockEntry?.component?.flattenToString()?:"")
+        val signature="B3:"+order.sorted().joinToString{id->val entry=entryFor(id);val fallback=moduleTitles[id]?:entry?.label?:if(id==stockHomeId)stockEntry?.label else null;"$id:${fallback?.let{title->launcherApps.displayTitle(id,title)}}:${entry?.updated}"}+":"+previews.toSortedMap()+":"+darkHome+":"+(stockEntry?.component?.flattenToString()?:"")
         if(appSignature==signature){
             if (tiles.map(::tileKey) != order) {
                 val byId = tiles.associateBy(::tileKey)
                 if (order.all(byId::containsKey)) {
+                    val focused = focusBeforeSwap ?: (findFocus() as? AppTileView)?.let(::tileKey)
+                    val wasFrozen = focusMemoryFrozen
+                    focusMemoryFrozen = true
                     tiles.clear()
                     tiles.addAll(order.map(byId::getValue))
+                    appRow.removeAllViews()
+                    tiles.forEach(appRow::addView)
                     updateTileLayout()
+                    if (focused != null) {
+                        (tiles.firstOrNull { tileKey(it) == focused } ?: tiles.firstOrNull())?.requestFocus()
+                    }
+                    focusMemoryFrozen = wasFrozen
                     return
                 }
             } else {
@@ -321,7 +355,8 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 val tile=baseTile(name)
                 tile.tag=id
                 tile.role="module"
-                tile.banner=folderArtwork(id,folders.getValue(id))
+                tile.preview=previews.getValue(id)
+                oldTiles[id]?.takeIf{it.preview==tile.preview}?.let{tile.banner=it.banner}
                 tile.setOnClickListener{if(!placeMovingTile(tile))showFolder(name)}
                 tile.setOnLongClickListener{appMenu.openerDownTime=appMenu.heldConfirmDownTime;appMenu.show(tile);true}
                 NativeUi.touchClicks(tile);tile.isFocusableInTouchMode=true
@@ -332,7 +367,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 val tile=baseTile(launcherApps.displayTitle(id,module.title))
                 tile.role="module";tile.tag=id
                 tile.banner=moduleArtwork(id)
-                tile.tintTop=module.top;tile.tintBottom=module.bottom
+                tile.tintTop=module.top
                 tile.setOnClickListener{rememberedFocus=id;if(!placeMovingTile(tile))module.run.run()}
                 tile.setOnLongClickListener{appMenu.openerDownTime=appMenu.heldConfirmDownTime;appMenu.show(tile);true}
                 NativeUi.touchClicks(tile);tile.isFocusableInTouchMode=true
@@ -343,10 +378,8 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 if(entry!=null){
                     val tile=baseTile("原桌面")
                     tile.role="app";tile.tag=stockHomeId
-                    val old=oldTiles[stockHomeId]
-                    tile.banner=if(launcherApps.squareCached(entry))try{launcherApps.squareIcon(entry)}catch(_:Exception){null} else old?.banner
-                    if(tile.banner==null)tile.icon=old?.icon?:runCatching{launcherApps.icon(entry)}.getOrNull()
-                    tile.placeholderTint=launcherApps.tileTint(entry)
+                    tile.artEntry=entry
+                    tile.banner=oldTiles[id]?.takeIf{it.artEntry==entry}?.banner
                     tile.setOnClickListener{rememberedFocus=tileKey(tile);if(!placeMovingTile(tile))openStockHome()}
                     tile.setOnLongClickListener{appMenu.openerDownTime=appMenu.heldConfirmDownTime;appMenu.show(tile);true}
                     NativeUi.touchClicks(tile);tile.isFocusableInTouchMode=true
@@ -356,16 +389,16 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             val entry=entries[id]?:return@forEach
             val tile=baseTile(launcherApps.displayTitle(id,entry.label))
             tile.role="app";tile.tag=entry
-            val old=oldTiles[id]
-            tile.banner=if(launcherApps.squareCached(entry))try{launcherApps.squareIcon(entry)}catch(_:Exception){null} else old?.banner
-            if(tile.banner==null)tile.icon=old?.icon?:runCatching{launcherApps.icon(entry)}.getOrNull()
-            tile.placeholderTint=launcherApps.tileTint(entry)
+            tile.artEntry=entry
+            tile.banner=oldTiles[id]?.takeIf{it.artEntry==entry}?.banner
             tile.setOnClickListener{rememberedFocus=tileKey(tile);if(!placeMovingTile(tile)&&!launcherApps.launch(entry))NativeUi.notice(context,"应用已移除或无法打开")}
             tile.setOnLongClickListener{appMenu.openerDownTime=appMenu.heldConfirmDownTime;appMenu.show(tile);true}
             NativeUi.touchClicks(tile);tile.isFocusableInTouchMode=true
         }
         updateTileLayout()
-        if(initialGridFocusPending&&tiles.isNotEmpty()){
+        if(tiles.isEmpty()){
+            controlButton.requestFocus()
+        }else if(initialGridFocusPending){
             initialGridFocusPending=false
             rememberedFocus=tileKey(tiles.first())
             tiles.first().requestFocus()
@@ -373,7 +406,10 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     }
 
     private fun updateTileLayout() {
+        homeArt.reset()
+        val window=HomeArtPolicy.window(railTopY(),height.toFloat(),artPitch,cols,tiles.size)
         tiles.forEachIndexed{i,tile->
+            if(i !in window && (tile.artEntry!=null || tile.preview!=null)) tile.banner=null
             tile.homeGridIndex=i
             tile.nextFocusLeftId=tiles[if(i%cols==0)i else i-1].id
             tile.nextFocusRightId=tiles.getOrNull(if(i%cols==cols-1)i else i+1)?.id?:tile.id
@@ -390,7 +426,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
 
     private fun focusEntry(entry:String){tiles.firstOrNull{tileKey(it)==entry}?.requestFocus()}
     fun focusedKey():String?=(findFocus() as? AppTileView)?.let(::tileKey)?:focusedTile?.let(::tileKey)
-    fun focusKey(key:String)=focusEntry(key)
+    fun focusKey(key:String){if(tiles.isEmpty()||key=="控制中心")controlButton.requestFocus() else focusEntry(key)}
     private fun finishMove(){val entry=moving?:return;stopWobble();hideMoveHint();moving=null;refreshApps();focusEntry(entry);invalidate()}
     private fun enterMove(entry:String){appMenu.dismiss();moving=entry;refreshApps();focusEntry(entry);invalidate();startWobble();showMoveHint()}
 
@@ -437,15 +473,8 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             -1,1->(from+offset).takeIf{it in tiles.indices&&it/cols==from/cols}
             else->(from/cols+offset/cols).takeIf{it in 0 until rows}?.let{rowIndex(it,from%cols)}
         }?:return
-        val all=launcherApps.orderedIds()
         if(target==from)return
-        val movingIds=currentFolders[entry].orEmpty().ifEmpty{listOf(entry)}.toSet()
-        val targetId=folderRepresentative(tileKey(tiles[target]),all)
-        val reordered=all.filterNot{it in movingIds}.toMutableList()
-        val anchor=reordered.indexOf(targetId)
-        if(anchor<0)return
-        reordered.addAll(anchor+if(target>from)1 else 0,all.filter{it in movingIds})
-        launcherApps.setOrder(reordered)
+        reorder(entry,tileKey(tiles[target]),swap=false)
         refreshApps()
         focusEntry(entry)
         val landed=tiles.indexOfFirst{tileKey(it)==entry}
@@ -455,64 +484,103 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     }
     private fun placeMovingTile(tile:AppTileView):Boolean{
         val source=moving?:return false
-        val all=launcherApps.orderedIds()
-        launcherApps.swap(folderRepresentative(source,all),folderRepresentative(tileKey(tile),all))
+        reorder(source,tileKey(tile),swap=true)
         finishMove()
         return true
     }
-    private fun folderRepresentative(id:String,order:List<String>?=null)=if(id.startsWith("folder:"))
-        (order?:launcherApps.orderedIds()).firstOrNull{it in launcherApps.folderMembers(id.removePrefix("folder:"))}?:id else id
+    private fun reorder(source:String,target:String,swap:Boolean){
+        val order=launcherApps.orderedIds()
+        val folders=launcherApps.folderLayout(order).mapKeys{"folder:"+it.key}
+        launcherApps.setOrder(HomeArtPolicy.reorder(order,folders,source,target,swap,launcherApps.hiddenIds().toSet()),order)
+    }
 
     private fun moduleArtwork(id:String):android.graphics.drawable.Drawable?=AppModules.square(context,id)
 
-    private fun folderArtwork(folderId:String,members:List<String>):HomeFolderArtwork{
-        val preview=members.take(9).map{key->key to (currentEntries[key]?:if(key==stockHomeId)stockHomeEntry else null)}
-        val membersKey=preview.joinToString("|"){(key,entry)->"$key:${entry?.updated?:0}"}
-        val squareIds=preview.filter{(_,entry)->entry!=null&&launcherApps.squareCached(entry)}.map{it.first}.toSet()
-        val cached=folderArtCache[folderId]
-        if(cached!=null&&HomeArtPolicy.folderArtReusable(cached.membersKey,cached.squareIds,membersKey,squareIds))return cached.artwork
-        val previews=preview.mapNotNull{(key,entry)->
-            if(entry!=null)runCatching{(if(launcherApps.squareCached(entry))launcherApps.squareIcon(entry) else launcherApps.icon(entry)).let{it to true}}.getOrNull()
-            else moduleArtwork(key)?.let{it to true}
-        }
-        val artwork=HomeFolderArtwork(previews)
-        folderArtCache[folderId]=FolderArtCache(membersKey,squareIds,artwork)
-        return artwork
-    }
+    private inner class ArtWindow(private val items:List<AppTileView>) {
+        private var range = IntRange.EMPTY
+        private var visible = mutableSetOf<AppTileView>()
+        private val pending = linkedSetOf<AppTileView>()
+        private val running = mutableSetOf<AppTileView>()
+        private val retried = mutableMapOf<AppTileView, Int>()
+        private val retry = Runnable { drain() }
 
-    private fun applyTileArt(entry:LauncherApps.Entry){
-        if(!launcherApps.squareCached(entry))return
-        val key=entry.component.flattenToString()
-        val art=runCatching{launcherApps.squareIcon(entry)}.getOrNull()?:return
-        tiles.forEach{tile->
-            val tag=tile.tag
-            if(tag==stockHomeId&&stockHomeEntry?.component?.flattenToString()==key){
-                tile.banner=art
-                tile.invalidate()
-            }else if(tag is LauncherApps.Entry&&tileKey(tile)==key){
-                tile.banner=art
-                tile.invalidate()
-            }else if(tag is String&&tag.startsWith("folder:")){
-                val members=currentFolders[tag].orEmpty()
-                if(key in members.take(9)){
-                    tile.banner=folderArtwork(tag,members)
-                    tile.invalidate()
+        fun reset() {
+            AppThreads.main.removeCallbacks(retry)
+            visible.clear()
+            retried.clear()
+            pending.clear()
+            range = IntRange.EMPTY
+        }
+
+        fun update(top:Float, height:Float, pitch:Float, columns:Int) {
+            val next = HomeArtPolicy.window(top,height,pitch,columns,items.size,range)
+            if (range == next) return drain()
+            val previous = visible
+            visible = mutableSetOf()
+            range = next
+            pending.clear()
+            for (i in next) {
+                val tile = items[i]
+                visible.add(tile)
+                val entry = tile.artEntry
+                if (entry != null) tile.placeholderTint = launcherApps.tileTint(entry)
+                if (tile.banner != null || tile in running) continue
+                if (entry != null) {
+                    tile.banner = launcherApps.cachedSquare(entry)
                 }
+                if (tile.banner == null && (entry != null || tile.preview != null)) pending.add(tile)
             }
+            for (tile in previous) {
+                if (tile in visible || (tile.artEntry == null && tile.preview == null)) continue
+                retried.remove(tile)
+                tile.banner = null
+            }
+            drain()
         }
-    }
 
-    private fun applyTileTint(entry:LauncherApps.Entry){
-        val tint=launcherApps.tileTint(entry)
-        if(tint==0)return
-        val key=entry.component.flattenToString()
-        tiles.forEach{tile->
-            if(tile.tag is LauncherApps.Entry&&tileKey(tile)==key&&tile.banner==null){
-                tile.placeholderTint=tint
-                tile.invalidate()
-            }else if(tile.tag==stockHomeId&&stockHomeEntry?.component?.flattenToString()==key&&tile.banner==null){
-                tile.placeholderTint=tint
-                tile.invalidate()
+        private fun drain() {
+            if (pending.isEmpty() || (this === homeArt && kotlin.math.abs(scrollVel) > 400f)) return
+            while (running.size < 2 && pending.isNotEmpty()) {
+                val tile = pending.first()
+                val entry = tile.artEntry
+                val preview = tile.preview
+                if (!AppThreads.onIo {
+                    val art = runCatching {
+                        if (entry != null) launcherApps.squareIcon(entry)
+                        else HomeFolderArtwork(preview.orEmpty().mapNotNull { (id,member) ->
+                            if (member != null) launcherApps.squareIcon(member)
+                            else moduleArtwork(id)?.constantState?.newDrawable(resources)
+                        })
+                    }.getOrNull()
+                    AppThreads.main.post {
+                        running.remove(tile)
+                        if (art != null && tile in visible) {
+                            retried.remove(tile)
+                            if (entry != null) tile.placeholderTint = launcherApps.tileTint(entry)
+                            if (tile === focusedTile) invalidateTileShadow(tile)
+                            tile.banner = art
+                        } else if (art == null && tile in visible) {
+                            val attempt = (retried[tile] ?: 0) + 1
+                            if (attempt <= 3) {
+                                retried[tile] = attempt
+                                val delay = when (attempt) { 1 -> 400L; 2 -> 1200L; else -> 3000L }
+                                AppThreads.main.postDelayed({
+                                    if (tile in visible && retried[tile] == attempt && tile.banner == null && tile !in running) {
+                                        pending.add(tile)
+                                        drain()
+                                    }
+                                }, delay)
+                            }
+                        }
+                        drain()
+                    }
+                }) {
+                    AppThreads.main.removeCallbacks(retry)
+                    AppThreads.main.postDelayed(retry,150)
+                    return
+                }
+                pending.remove(tile)
+                running.add(tile)
             }
         }
     }
@@ -555,7 +623,9 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             isSingleLine=true
         }
         content.addView(heading,android.widget.LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=(72*scale).toInt()})
-        var first:AppTileView?=null
+        val folderTiles=mutableListOf<AppTileView>()
+        val folderArt=ArtWindow(folderTiles)
+        val columns=cols
         members.chunked(cols).forEach{items->
             val row=android.widget.LinearLayout(context).apply{clipChildren=false;clipToPadding=false}
             content.addView(row,android.widget.LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=(64*scale).toInt()})
@@ -566,9 +636,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                     contentDescription=title
                     val entry=entries[id]?:if(id==LauncherApps.STOCK_HOME_ID)launcherApps.stockHomeEntry() else null
                     if(entry!=null){
-                        banner=if(launcherApps.squareCached(entry))runCatching{launcherApps.squareIcon(entry)}.getOrNull() else null
-                        if(banner==null)icon=runCatching{launcherApps.icon(entry)}.getOrNull()
-                        placeholderTint=launcherApps.tileTint(entry)
+                        artEntry=entry
                     }else banner=moduleArtwork(id)
                     setOnClickListener{dialog.dismiss();if(!launchHomeApp(id))NativeUi.notice(context,"应用已移除或无法打开")}
                     setOnLongClickListener{
@@ -580,7 +648,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                     }
                     NativeUi.touchClicks(this);isFocusableInTouchMode=true
                 }
-                if(first==null)first=tile
+                folderTiles.add(tile)
                 val cell=android.widget.LinearLayout(context).apply{orientation=android.widget.LinearLayout.VERTICAL;clipChildren=false;clipToPadding=false}
                 cell.addView(tile,android.widget.LinearLayout.LayoutParams(tileHeight,tileHeight))
                 val nameView=android.widget.TextView(context).apply{
@@ -593,6 +661,23 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             }
         }
         val scroll=object:android.widget.ScrollView(context){
+            private fun updateArt(){
+                val row=content.getChildAt(1)?:return
+                val pitch=(content.getChildAt(2)?.top?:row.bottom)-row.top
+                folderArt.update((row.top-this.scrollY).toFloat(),height.toFloat(),pitch.toFloat(),columns)
+            }
+            override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int){
+                super.onLayout(changed,l,t,r,b)
+                updateArt()
+            }
+            override fun onScrollChanged(l:Int,t:Int,oldl:Int,oldt:Int){
+                super.onScrollChanged(l,t,oldl,oldt)
+                updateArt()
+            }
+            override fun onDetachedFromWindow(){
+                folderArt.reset()
+                super.onDetachedFromWindow()
+            }
             private val blankTap=android.view.GestureDetector(context,object:android.view.GestureDetector.SimpleOnGestureListener(){
                 override fun onDown(event:android.view.MotionEvent)=true
                 override fun onSingleTapUp(event:android.view.MotionEvent):Boolean{
@@ -624,7 +709,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         dialog.show()
         NativeUi.registerDialog(dialog,previousFocus)
         dialog.window?.setLayout(-1,-1)
-        first?.requestFocusFromTouch()
+        folderTiles.firstOrNull()?.requestFocusFromTouch()
     }
     private fun launchHomeApp(id:String):Boolean{
         modules.firstOrNull{it.id==id}?.let{it.run.run();return true}
@@ -717,7 +802,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         return super.onGenericMotionEvent(ev)
     }
     override fun onVisibilityChanged(changedView:View,visibility:Int){super.onVisibilityChanged(changedView,visibility);if(visibility!=View.VISIBLE){appMenu.dismiss();moving=null;moveHint.animate().cancel();moveHint.visibility=View.GONE}}
-    override fun onDetachedFromWindow(){appMenu.dismiss();stopWobble();cancelSpring();mainHandler.removeCallbacksAndMessages(null);super.onDetachedFromWindow()}
+    override fun onDetachedFromWindow(){catalogRefreshPending=false;homeArt.reset();appMenu.dismiss();stopWobble();cancelSpring();setTransitionLayer(plateView,false);bakedShadow=null;bakedGlow=null;mainHandler.removeCallbacksAndMessages(null);super.onDetachedFromWindow()}
 
     override fun onMeasure(width:Int,height:Int){
         val w=MeasureSpec.getSize(width);val h=MeasureSpec.getSize(height);setMeasuredDimension(w,h)
@@ -743,11 +828,14 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
                 }
             }
         }
+        shelfView.measure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec((460*scale).toInt().coerceAtLeast(0),MeasureSpec.EXACTLY))
         appRail.measure(MeasureSpec.makeMeasureSpec((cols*tileWidth+(cols-1)*tileGap),MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec((rows*(tileHeight+(108*scale).toInt())),MeasureSpec.EXACTLY))
         plateView.measure(MeasureSpec.makeMeasureSpec(minOf(cols*tileWidth+(cols-1)*tileGap+(80*scale).toInt(),w).coerceAtLeast(0),MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec((tileHeight+(80*scale).toInt()),MeasureSpec.EXACTLY))
         controlButton.measure(MeasureSpec.makeMeasureSpec((76*scale).toInt(),MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec((76*scale).toInt(),MeasureSpec.EXACTLY))
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val shelfTop = oy.toInt()
+        shelfView.layout(0, shelfTop, shelfView.measuredWidth, shelfTop + shelfView.measuredHeight)
         val railTop = (oy + topRowY * scale).toInt()
         val ax = gridMargin
         appRail.layout(ax, railTop, ax + appRail.measuredWidth, railTop + appRail.measuredHeight)
@@ -812,6 +900,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     }
     private val shadowPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val frostRect = RectF()
+    private val expandedShade = android.graphics.PorterDuffColorFilter(0x60000000, android.graphics.PorterDuff.Mode.SRC_OVER)
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -841,8 +930,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     private val bakedRect = RectF()
     private val bakedPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var ringShader: android.graphics.LinearGradient? = null
-    private var ringShaderTop = 0f
-    private var ringShaderBottom = 0f
+    private var ringRadius = 0f
     private val ringHsv = FloatArray(3)
     private fun focusGlow(w: Int, h: Int): BakedShadow? {
         if (w <= 0 || h <= 0) return null
@@ -856,7 +944,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         bakedPaint.maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
         val radius = h * APP_TILE_CORNER_FRACTION
         bakedRect.set(0f, 0f, w.toFloat(), h.toFloat())
-        bc.drawPath(GlassUi.SmoothCorners.smoothRect(bakedRect, radius, radius, ringPath), bakedPaint)
+        bc.drawPath(GlassUi.SmoothCorners.smoothRect(bakedRect, radius, radius), bakedPaint)
         return BakedShadow(bitmap, ext).also { bakedGlow?.bitmap?.takeIf { !it.isRecycled }?.recycle(); bakedGlow = it; bakedGlowW = w; bakedGlowH = h }
     }
     private fun tileGlowColor(tile: AppTileView): Int {
@@ -915,37 +1003,32 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val railY = railTopY()
         val cx = appRail.left + ft.left + ft.width / 2f
         val cy = railY + ft.top + ft.height / 2f
-        val grow = 1f
-        val halfW = ft.width * grow / 2f
-        val halfH = ft.height * grow / 2f
-        val gap = (5f * scale) * clamped
         val stroke = (3.2f * scale).coerceAtLeast(2.2f)
-        val expand = gap + stroke / 2f
-        ringRect.set(cx - halfW - expand, cy - halfH - expand, cx + halfW + expand, cy + halfH + expand)
-        val radius = ft.height * grow * APP_TILE_CORNER_FRACTION + expand
-        val path = GlassUi.SmoothCorners.smoothRect(ringRect, radius, radius, ringPath)
+        val expand = 5f * scale * clamped + stroke / 2f
+        val w = ft.width / 2f + expand
+        val h = ft.height / 2f + expand
+        val radius = ft.height * APP_TILE_CORNER_FRACTION + expand
+        if (ringRect.right != w || ringRect.bottom != h || ringRadius != radius) {
+            ringRadius = radius
+            ringRect.set(-w, -h, w, h)
+            GlassUi.SmoothCorners.smoothRect(ringRect, radius, radius, ringPath)
+            ringShader = android.graphics.LinearGradient(0f, -h, 0f, h, RING_COLORS, RING_STOPS, android.graphics.Shader.TileMode.CLAMP)
+        }
+        c.save()
+        c.translate(cx, cy)
         if (!darkHome) {
             ringPaint.shader = null
             ringPaint.strokeWidth = stroke + (2f * scale)
             ringPaint.color = Color.argb((clamped * 95).toInt().coerceIn(0, 255), 18, 34, 52)
-            c.drawPath(path, ringPaint)
+            c.drawPath(ringPath, ringPaint)
         }
         ringPaint.strokeWidth = stroke
-        if (ringShader == null || ringShaderTop != ringRect.top || ringShaderBottom != ringRect.bottom) {
-            ringShaderTop = ringRect.top
-            ringShaderBottom = ringRect.bottom
-            ringShader = android.graphics.LinearGradient(
-                ringRect.left, ringRect.top, ringRect.left, ringRect.bottom,
-                RING_COLORS,
-                RING_STOPS,
-                android.graphics.Shader.TileMode.CLAMP
-            )
-        }
         ringPaint.shader = ringShader
         ringPaint.alpha = (clamped * 255).toInt().coerceIn(0, 255)
-        c.drawPath(path, ringPaint)
+        c.drawPath(ringPath, ringPaint)
         ringPaint.shader = null
         ringPaint.alpha = 255
+        c.restore()
     }
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
         if (child === appRail) drawFocusBackdrop(canvas)
@@ -963,7 +1046,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         bakedPaint.maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
         val radius = h * APP_TILE_CORNER_FRACTION
         bakedRect.set(0f, 0f, w.toFloat(), h.toFloat())
-        bc.drawPath(GlassUi.SmoothCorners.smoothRect(bakedRect, radius, radius, ringPath), bakedPaint)
+        bc.drawPath(GlassUi.SmoothCorners.smoothRect(bakedRect, radius, radius), bakedPaint)
         return BakedShadow(bitmap, ext).also { bakedShadow?.bitmap?.takeIf{!it.isRecycled}?.recycle(); bakedShadow = it; bakedShadowW = w; bakedShadowH = h }
     }
     override fun dispatchDraw(canvas: Canvas) {
@@ -973,7 +1056,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         if (focused != null && moving == null) drawOuterFocusRing(canvas, focused)
         selectedTitleBounds.setEmpty()
         if (focused != null && moving == null) {
-            val focusedIndex = tiles.indexOf(focused)
+            val focusedIndex = focused.homeGridIndex
             val fade = liftFrac * if (focusedIndex >= cols) gridAlpha() else 1f
             val fadeAlpha = (fade * 255).toInt().coerceIn(0, 255)
             if (fadeAlpha > 2) {
@@ -1061,6 +1144,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         val minuteChanged=lastClockMinute!=minute
         lastClockMinute=minute
         val connectionChanged=connection.update(base,pin,invite,count,message)
+        if(minuteChanged)shelfView.invalidate()
         if(connectionChanged||minuteChanged)invalidate()
     }
     fun focusFirst(){
@@ -1070,11 +1154,11 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             entry=="控制中心"->controlButton
             else->tiles.firstOrNull{tileKey(it)==entry}
         }
-        (target?:tiles.firstOrNull())?.requestFocus()
+        (target?:tiles.firstOrNull()?:controlButton).requestFocus()
     }
     fun resetToInitial(){
         animateScrollTo(0f)
-        tiles.firstOrNull()?.requestFocus()
+        (tiles.firstOrNull()?:controlButton).requestFocus()
     }
     private fun ensureClockStrings() {
         val nowMs = System.currentTimeMillis()
@@ -1116,76 +1200,78 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     }
     override fun onDraw(c: Canvas) {
         super.onDraw(c)
+        if (shelfView.visibility == View.VISIBLE) {
+            val nowMinute = System.currentTimeMillis() / 60000
+            if (cachedClockMinute != nowMinute || cachedClockZone != java.util.TimeZone.getDefault().id) shelfView.invalidate()
+        }
         paint.shader = null
         paint.isFilterBitmap = true
-        if (drawsBackdrop) HomeAppearance.drawBackdrop(context, c, width, height, darkHome, paint, backdropReady)
         val lift = liftFrac
-        if (lift > 0.01f) {
-            GlassUi.snapshot(context)?.let { frost ->
-                frostRect.set(0f, 0f, width.toFloat(), height.toFloat())
-                paint.alpha = (lift * 255).toInt().coerceIn(0, 255)
-                c.drawBitmap(frost.bitmap, null, frostRect, paint)
-                paint.style = Paint.Style.FILL
-                paint.color = Color.BLACK
-                paint.alpha = (lift * 96).toInt().coerceIn(0, 96)
-                c.drawRect(frostRect, paint)
-                paint.alpha = 255
-            }
+        val frost = if (lift > 0.01f) GlassUi.snapshot(this, appearanceKey).bitmap else null
+        if (lift < 1f || frost == null || frost.hasAlpha()) {
+            HomeAppearance.drawBackdrop(context, c, width, height, darkHome, wallpaperPaint, backdropReady)
         }
-        val fade = shelfAlpha()
-        if (fade > 0f) {
-            ensureClockStrings()
-            c.save()
-            c.translate(0f, oy)
-            c.scale(scale, scale)
-            fun faded(color: Int) = Color.argb((Color.alpha(color) * fade).toInt(), Color.red(color), Color.green(color), Color.blue(color))
-            paint.style = Paint.Style.FILL
-            val foreground = if (darkHome) Color.WHITE else 0xff142336.toInt()
-            val subColor = Color.argb((Color.alpha(foreground) * 0.92f * fade).toInt().coerceIn(0, 255), Color.red(foreground), Color.green(foreground), Color.blue(foreground))
-            paint.shader = null
-            paint.typeface = clockFont
-            paint.textSize = 180f
-            paint.color = faded(foreground)
-            paint.setShadowLayer(18f, 0f, 6f, faded(if (darkHome) 0x5c000000 else 0x48ffffff))
-            if (android.os.Build.VERSION.SDK_INT >= 21) {
-                paint.letterSpacing = -0.025f
-                paint.fontFeatureSettings = "tnum"
-            }
-            if (cachedHourText.isNotEmpty()) {
-                val colonPad = 3f
-                var x = 120f
-                c.drawText(cachedHourText, x, 272f, paint)
-                x += paint.measureText(cachedHourText) + colonPad
-                val prevAlpha = paint.alpha
-                paint.alpha = (prevAlpha * 0.90f).toInt().coerceIn(0, 255)
-                c.drawText(":", x, 258f, paint)
-                paint.alpha = prevAlpha
-                x += paint.measureText(":") + colonPad
-                c.drawText(cachedMinuteText, x, 272f, paint)
-            } else {
-                c.drawText(cachedTimeText, 120f, 272f, paint)
-            }
-            if (android.os.Build.VERSION.SDK_INT >= 21) {
-                paint.letterSpacing = 0f
-                paint.fontFeatureSettings = null
-            }
-            paint.typeface = medium
-            paint.textSize = 38f
-            paint.color = subColor
-            paint.setShadowLayer(10f, 0f, 3f, faded(if (darkHome) 0x66000000 else 0x50ffffff))
-            c.drawText(cachedSubtitleText, 124f, 344f, paint)
-            weatherIcon?.let { icon ->
-                icon.color = subColor
-                paint.textSize = 34f
-                val centerY = 401f
-                icon.setBounds(124, (centerY - 20f).toInt(), 164, (centerY + 20f).toInt())
-                icon.draw(c)
-                paint.getFontMetrics(weatherMetrics)
-                c.drawText(homeWeather, 176f, centerY - (weatherMetrics.ascent + weatherMetrics.descent) / 2f, paint)
-            }
-            paint.clearShadowLayer()
-            c.restore()
+        if (frost != null) {
+            frostRect.set(0f, 0f, width.toFloat(), height.toFloat())
+            paint.alpha = (lift * 255).toInt().coerceIn(0, 255)
+            paint.colorFilter = expandedShade
+            c.drawBitmap(frost, null, frostRect, paint)
+            paint.colorFilter = null
+            paint.alpha = 255
         }
+    }
+    private fun drawShelf(c: Canvas) {
+        ensureClockStrings()
+        c.save()
+        c.translate(0f, oy - shelfView.top)
+        c.scale(scale, scale)
+        paint.style = Paint.Style.FILL
+        paint.alpha = 255
+        val foreground = if (darkHome) Color.WHITE else 0xff142336.toInt()
+        val subColor = Color.argb((Color.alpha(foreground) * 0.92f).toInt().coerceIn(0, 255), Color.red(foreground), Color.green(foreground), Color.blue(foreground))
+        paint.shader = null
+        paint.typeface = clockFont
+        paint.textSize = 180f
+        paint.color = foreground
+        paint.setShadowLayer(18f, 0f, 6f, if (darkHome) 0x5c000000 else 0x48ffffff)
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            paint.letterSpacing = -0.025f
+            paint.fontFeatureSettings = "tnum"
+        }
+        if (cachedHourText.isNotEmpty()) {
+            val colonPad = 3f
+            var x = 120f
+            c.drawText(cachedHourText, x, 272f, paint)
+            x += paint.measureText(cachedHourText) + colonPad
+            val prevAlpha = paint.alpha
+            paint.alpha = (prevAlpha * 0.90f).toInt().coerceIn(0, 255)
+            c.drawText(":", x, 258f, paint)
+            paint.alpha = prevAlpha
+            x += paint.measureText(":") + colonPad
+            c.drawText(cachedMinuteText, x, 272f, paint)
+        } else {
+            c.drawText(cachedTimeText, 120f, 272f, paint)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            paint.letterSpacing = 0f
+            paint.fontFeatureSettings = null
+        }
+        paint.typeface = medium
+        paint.textSize = 38f
+        paint.color = subColor
+        paint.setShadowLayer(10f, 0f, 3f, if (darkHome) 0x66000000 else 0x50ffffff)
+        c.drawText(cachedSubtitleText, 124f, 344f, paint)
+        weatherIcon?.let { icon ->
+            icon.color = subColor
+            paint.textSize = 34f
+            val centerY = 401f
+            icon.setBounds(124, (centerY - 20f).toInt(), 164, (centerY + 20f).toInt())
+            icon.draw(c)
+            paint.getFontMetrics(weatherMetrics)
+            c.drawText(homeWeather, 176f, centerY - (weatherMetrics.ascent + weatherMetrics.descent) / 2f, paint)
+        }
+        paint.clearShadowLayer()
+        c.restore()
     }
     private var homeWeather = ""
     private var weatherIconType = ""
@@ -1201,7 +1287,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         homeWeather = text
         weatherIconType = type
         weatherIcon = if (type.isEmpty()) null else WeatherIcon(type)
-        invalidate()
+        shelfView.invalidate()
     }
 
     fun qrBitmap()=connection.qrBitmap()

@@ -118,6 +118,13 @@ internal class AudioRenderer {
                 } catch (error: RuntimeException) {
                     decodeErrors++
                     ReceiverLog.w(TAG, "Audio output error $decodeErrors: $error")
+                    if (codec != null) {
+                        val broken = codec
+                        codec = null
+                        runCatching { broken?.stop() }
+                        runCatching { broken?.release() }
+                        runCatching { openDecoder() }
+                    }
                 }
             }
         } catch (error: Throwable) {
@@ -337,13 +344,17 @@ internal class AudioRenderer {
     }
 
     private fun release() {
+        appliedVolume = -1f
         val activeCodec = codec
         if (activeCodec != null) {
             try {
                 activeCodec.stop()
             } catch (_: Exception) {
             }
-            activeCodec.release()
+            try {
+                activeCodec.release()
+            } catch (_: Exception) {
+            }
             codec = null
         }
         alacDecoder = null
@@ -355,7 +366,10 @@ internal class AudioRenderer {
                 activeTrack.stop()
             } catch (_: Exception) {
             }
-            activeTrack.release()
+            try {
+                activeTrack.release()
+            } catch (_: Exception) {
+            }
             track = null
         }
     }

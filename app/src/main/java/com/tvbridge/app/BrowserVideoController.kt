@@ -28,6 +28,7 @@ import org.json.JSONTokener
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class BrowserVideoController(
     private val activity: Activity,
+    private val dropdown: BrowserDropdown,
     private val root: FrameLayout,
     private val sniffer: BrowserVideoSniffer,
     private val host: Host
@@ -131,7 +132,7 @@ internal class BrowserVideoController(
     private data class ParkedNative(val urls:List<String>,val index:Int,val position:Long,val play:Boolean)
     private var parkedNative:ParkedNative?=null
 
-    private val barHide: Runnable = Runnable { if (BrowserDropdown.isShowing()) root.postDelayed(barHide, 1000L) else hideVideoBar() }
+    private val barHide: Runnable = Runnable { if (dropdown.isShowing()) root.postDelayed(barHide, 1000L) else hideVideoBar() }
     private val barPoll = Runnable { pollVideoBar() }
 
     fun notePageGesture() {
@@ -153,6 +154,7 @@ internal class BrowserVideoController(
     }
 
     fun onActivityPause() {
+        webPollPending = false
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideVideoBar()
         stopBarPoll()
@@ -164,16 +166,17 @@ internal class BrowserVideoController(
         }
         if (webVideoActive || webVideoControllable) {
             resumeWebOnForeground = playbackPhase == "playing"
-            host.webView.evaluateJavascript(jsVideo("v.pause();return true;"), null)
+            host.page?.evaluateJavascript(jsVideo("v.pause();return true;"), null)
         } else if (playbackPhase == "searching" || playbackPhase == "loading") {
             exitVideoBar()
         }
     }
 
     fun onActivityResume() {
+        webPollPending = false
         parkedNative?.let{state->
             parkedNative=null
-            if(!host.isHomepageVisible())playNativeCandidates(state.urls,videoGeneration,state.index,state.position,state.play)
+            if(!host.isHomepageVisible())playNativeCandidates(state.urls,videoGeneration,state.index,state.position,state.play,videoSpeed)
             return
         }
         pagePlayer?.let { player ->
@@ -196,7 +199,7 @@ internal class BrowserVideoController(
 
     fun onActivityStop(){
         val player=pagePlayer?:return
-        if (onExternalExit != null) {
+        if (onExternalExit != null && activity.isFinishing) {
             exitVideo()
             return
         }
@@ -360,9 +363,10 @@ internal class BrowserVideoController(
         generation: Long,
         startAt: Int = 0,
         seekToMs: Long = 0L,
-        autoPlay:Boolean=true
+        autoPlay:Boolean=true,
+        speed:Float=1f
     ) {
-        videoSpeed = 1f
+        videoSpeed = speed
         sessionSources = urls
         var surface: NativeVideoView? = null
         val attempts = PlaybackAttempts()
@@ -449,7 +453,6 @@ internal class BrowserVideoController(
                     }
 
                     override fun onPlaybackStateChanged(state: Int) {
-                        if (pagePlayer === player) android.util.Log.i("OneTakeover", "state=$state isPlaying=${player.isPlaying} pos=${player.currentPosition}")
                         if (rendered && pagePlayer === player) refreshVideoBar()
                     }
 
@@ -523,11 +526,11 @@ internal class BrowserVideoController(
                 if (seekToMs > 0L && index == startAt) {
                     player.seekTo(seekToMs)
                 }
+                player.playWhenReady = autoPlay
                 val startPlay = Runnable {
                     if (pagePlayer !== player || host.isDestroyed()) return@Runnable
                     player.prepare()
-                    player.playWhenReady = autoPlay
-                    if (!autoPlay) { clearVideoDeadline(); publishPlayback("paused"); showVideoBar() }
+                    if (!autoPlay && host.isActive()) { clearVideoDeadline(); publishPlayback("paused"); showVideoBar() }
                 }
                 if (Build.VERSION.SDK_INT < 23) view.postDelayed(startPlay, 120L) else startPlay.run()
             } catch (_: RuntimeException) {
@@ -635,23 +638,36 @@ internal class BrowserVideoController(
         root.removeCallbacks(subtitleTick)
     }
 
+    private var lastSubtitleText = ""
+    private var lastSubtitleBarHeight = -1
+
     private fun tickSubtitles() {
         if (!subtitleTicking) return
         val player = pagePlayer
         if (player == null || !subtitleEnabled || subtitleCues.isEmpty()) {
             subtitleTicking = false
+            lastSubtitleText = ""
+            lastSubtitleBarHeight = -1
             subtitleView?.visibility = View.GONE
             return
         }
-        layoutSubtitleView()
+        val barHeight = videoBarView?.takeIf { it.visibility == View.VISIBLE }?.height ?: 0
+        if (barHeight != lastSubtitleBarHeight) {
+            lastSubtitleBarHeight = barHeight
+            layoutSubtitleView()
+        }
         val position = player.currentPosition.coerceAtLeast(0L) + subtitleOffsetMs
         val text = SubtitleCues.activeText(subtitleCues, position)
         val view = subtitleView
         if (view != null) {
             if (text.isEmpty()) {
+                lastSubtitleText = ""
                 if (view.visibility != View.GONE) view.visibility = View.GONE
             } else {
-                if (view.text.toString() != text) view.text = text
+                if (text != lastSubtitleText) {
+                    lastSubtitleText = text
+                    view.text = text
+                }
                 if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
             }
         }
@@ -751,11 +767,12 @@ internal class BrowserVideoController(
         if (sources.isEmpty()) return
         val currentIndex = sourceIndex.coerceIn(0, sources.lastIndex)
         val resumePos = player.currentPosition.coerceAtLeast(0L)
+        val playing = player.playWhenReady
         manualSoftwareDecode = !manualSoftwareDecode
         prefs.edit().putBoolean("software_decode", manualSoftwareDecode).apply()
         NativeUi.notice(activity, if (manualSoftwareDecode) "已切换软解播放" else "已切换硬解播放")
         exitVideo(keepSubtitles = true)
-        playNativeCandidates(sources, videoGeneration, currentIndex, resumePos)
+        playNativeCandidates(sources, videoGeneration, currentIndex, resumePos, playing, videoSpeed)
     }
 
     private fun switchToWebPlayer() {
@@ -1245,7 +1262,7 @@ internal class BrowserVideoController(
 
     fun hideVideoBar() {
         videoBarView?.findFocus()?.let { lastBarFocus = it }
-        BrowserDropdown.dismiss()
+        dropdown.dismiss()
         closeSpeedRow(false)
         seekEditing = false
         barSeek?.isActivated = false
