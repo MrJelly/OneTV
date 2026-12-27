@@ -109,7 +109,7 @@ class SsdpAgent(
         }
 
         val refreshSec = (identity.maxAgeSeconds / 2).toLong().coerceIn(30L, ALIVE_REFRESH_MAX_SEC)
-        scheduler.scheduleAtFixedRate(
+        scheduler.scheduleWithFixedDelay(
             { multicast(responder.aliveMessages(), group) },
             refreshSec,
             refreshSec,

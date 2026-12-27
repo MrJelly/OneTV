@@ -322,7 +322,12 @@ class BrowserActivity : Activity() {
         root.post {
             if (!destroyed) {
                 val streamUrls = runCatching { org.json.JSONArray(intent.getStringExtra("extra_stream_urls").orEmpty()).let { arr -> (0 until arr.length()).map { arr.optString(it) } } }.getOrDefault(listOf(streamUrl))
+                val perStream = runCatching { org.json.JSONArray(intent.getStringExtra("extra_stream_headers")) }.getOrNull()
+                val subtitles = runCatching { org.json.JSONArray(intent.getStringExtra("extra_subtitles")) }.getOrNull()
                 videoController.playExternalStreams(
+                    speed = intent.getFloatExtra("extra_speed", 1f),
+                    subtitles = List(minOf(4, subtitles?.length() ?: 0)) { subtitles!!.optString(it) },
+                    streamHeaders = perStream,
                     urls = streamUrls.ifEmpty { listOf(streamUrl) },
                     seekToMs = intent.getLongExtra("extra_position_ms", 0L),
                     headers = headers,
@@ -331,7 +336,7 @@ class BrowserActivity : Activity() {
                     onExit = { didRender ->
                         if (!destroyed) {
                             if (!didRender && returnUrl.isNotEmpty()) {
-                                NativeUi.notice(this, "原生播放失败，已切回网页播放")
+                                NativeUi.notice(this, "原生播放失败，正在返回网页")
                                 val resumeMs = intent.getLongExtra("extra_return_position_ms", 0L)
                                 if (GeckoPluginBridge.launch(this, returnUrl, returnDesktop, autoTakeover = false, resumePositionMs = resumeMs)) {
                                     finish()
@@ -1481,7 +1486,7 @@ class BrowserActivity : Activity() {
         parkedHistory = null
         sniffer.clear()
         if (!destroyed) {
-            pageTools.dismiss()
+            pageTools.destroy()
             cancelPageScale()
             cancelAutoFullscreen()
             destroyed = true

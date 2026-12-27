@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -306,6 +307,10 @@ internal class BrowserVideoController(
         }
         val page = host.webView
         val address = page.url
+        if (auto && sniffer.sitePolicy(address) == BrowserVideoSniffer.SitePolicy.WEB_ONLY) {
+            fallbackWebVideo { if (!it) publishPlayback("idle") }
+            return
+        }
         val generation = ++videoGeneration
         val seekToMs = webVideoPositionMs
         publishPlayback("searching")
@@ -332,7 +337,9 @@ internal class BrowserVideoController(
             if (webExpanded) page.evaluateJavascript(RESTORE_VIDEO_JS, null)
             webExpanded = false
             webVideoActive = false
-            playNativeCandidates(playable, generation, seekToMs = seekToMs)
+            val position = payload?.optLong("positionMs", seekToMs) ?: seekToMs
+            val speed = payload?.optDouble("rate")?.toFloat()?.takeIf { it in 0.25f..4f } ?: videoSpeed
+            playNativeCandidates(playable, generation, seekToMs = position, speed = speed)
         }
     }
 
@@ -372,23 +379,27 @@ internal class BrowserVideoController(
         val attempts = PlaybackAttempts()
         var lastCode: Int? = null
         var failureStage = "prepare"
-        var liveResyncUsed = false
+        val liveRetries = PlaybackRetryBudget(4)
+        var resumeMs = seekToMs
 
         fun startAttempt(index: Int, resetAttempts: Boolean) {
             if (host.isDestroyed() || !host.isActive() || videoGeneration != generation) return
             clearVideoDeadline()
             val previous = pagePlayer
+            if (previous != null && !previous.isCurrentMediaItemLive && previous.currentPosition > 0) resumeMs = previous.currentPosition
             pagePlayer = null
             surface?.player = null
             previous?.release()
             if (index >= urls.size) {
+                val external = onExternalExit != null
                 exitVideo()
+                if (external) return
                 fallbackWebVideo { ok ->
                     if (!ok) {
                         CrashReporter.signal(activity, CrashReporter.Signal.BROWSER_PLAYBACK_ERROR, lastCode,
                             "stage=$failureStage candidates=${urls.size} fallback=web_failed")
                         publishPlayback("failed")
-                        NativeUi.notice(activity, "原生播放失败，已保留网页播放")
+                        NativeUi.notice(activity, "原生和网页播放均未成功")
                     }
                 }
                 return
@@ -410,7 +421,7 @@ internal class BrowserVideoController(
             val url = urls[index]
             if (resetAttempts) {
                 attempts.reset(url, sniffer.mimeHint(url))
-                liveResyncUsed = false
+                liveRetries.reset()
             }
             sourceIndex = index
             publishPlayback("loading")
@@ -445,7 +456,10 @@ internal class BrowserVideoController(
                 player.addListener(object : Player.Listener {
                     override fun onRenderedFirstFrame() {
                         if (pagePlayer !== player) return
-                        android.util.Log.i("OneTakeover", "onRenderedFirstFrame w=${player.videoFormat?.width} h=${player.videoFormat?.height}")
+                        markStarted()
+                    }
+
+                    private fun markStarted() {
                         rendered = true
                         externalRendered = true
                         clearVideoDeadline()
@@ -456,26 +470,36 @@ internal class BrowserVideoController(
                         if (rendered && pagePlayer === player) refreshVideoBar()
                     }
 
+                    private var playingSince = 0L
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        if (rendered && pagePlayer === player) refreshVideoBar()
+                        if (pagePlayer !== player) return
+                        if (isPlaying) {
+                            playingSince = SystemClock.elapsedRealtime()
+                            val tracks = player.currentTracks
+                            if (!rendered && !tracks.containsType(C.TRACK_TYPE_VIDEO) && tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) markStarted()
+                        } else {
+                            if (playingSince > 0 && SystemClock.elapsedRealtime() - playingSince >= 10_000) liveRetries.reset()
+                            playingSince = 0L
+                        }
+                        if (rendered) refreshVideoBar()
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
                         if (pagePlayer !== player) return
-                        if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && !liveResyncUsed) {
-                            liveResyncUsed = true
-                            val playWhenReady = player.playWhenReady
+                        if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
+                            liveRetries.retry(SystemClock.elapsedRealtime(), playingSince)) {
+                            playingSince = 0L
                             publishPlayback("loading")
                             clearVideoDeadline()
-                            if (!rendered) {
-                                firstFrameDeadline?.let { deadline ->
-                                    videoDeadline = deadline
-                                    root.postDelayed(deadline, NATIVE_FIRST_FRAME_TIMEOUT_MS)
-                                }
+                            val retry = Runnable {
+                                if (pagePlayer !== player || videoGeneration != generation || host.isDestroyed()) return@Runnable
+                                videoDeadline = if (rendered) null else firstFrameDeadline
+                                videoDeadline?.let { root.postDelayed(it, NATIVE_FIRST_FRAME_TIMEOUT_MS) }
+                                player.seekToDefaultPosition()
+                                player.prepare()
                             }
-                            player.seekToDefaultPosition()
-                            player.prepare()
-                            player.playWhenReady = playWhenReady
+                            videoDeadline = retry
+                            root.postDelayed(retry, 300L shl (liveRetries.used - 1))
                             return
                         }
                         lastCode = error.errorCode
@@ -510,7 +534,7 @@ internal class BrowserVideoController(
                 videoDeadline = firstFrameDeadline
                 firstFrameDeadline?.let { root.postDelayed(it, NATIVE_FIRST_FRAME_TIMEOUT_MS) }
 
-                val headers = sniffer.playbackHeaders(url, externalReferer ?: host.page?.url)
+                val headers = sniffer.playbackHeaders(url, externalReferer ?: host.page?.url, includeCookies = onExternalExit == null)
                 val ua = externalUserAgent?.takeIf { it.isNotBlank() } ?: host.page?.settings?.userAgentString ?: "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 Chrome/115.0.0.0 Mobile Safari/537.36"
                 player.setMediaSource(
                     NativePlayback.browserSource(
@@ -523,9 +547,7 @@ internal class BrowserVideoController(
                     )
                 )
                 loadSubtitles(url)
-                if (seekToMs > 0L && index == startAt) {
-                    player.seekTo(seekToMs)
-                }
+                if (resumeMs > 0L) player.seekTo(resumeMs)
                 player.playWhenReady = autoPlay
                 val startPlay = Runnable {
                     if (pagePlayer !== player || host.isDestroyed()) return@Runnable
@@ -551,7 +573,7 @@ internal class BrowserVideoController(
             }
             return
         }
-        val candidates = sniffer.subtitleUrls(SystemClock.uptimeMillis())
+        val candidates = sniffer.subtitleUrls()
         if (candidates.isEmpty()) {
             clearSubtitles()
             return
@@ -563,8 +585,8 @@ internal class BrowserVideoController(
         subtitleEnabled = false
         subtitleView?.visibility = View.GONE
         val page = host.page
-        val headers = sniffer.playbackHeaders(videoUrl, page?.url ?: externalReferer)
-        val userAgent = page?.settings?.userAgentString ?: externalUserAgent.orEmpty()
+        val headers = sniffer.playbackHeaders(videoUrl, externalReferer ?: page?.url, includeCookies = false)
+        val userAgent = externalUserAgent ?: page?.settings?.userAgentString.orEmpty()
         AppThreads.onIo {
             val loaded = fetchSubtitle(candidates, headers, userAgent)
             root.post {
@@ -868,8 +890,8 @@ internal class BrowserVideoController(
         playNativeCandidates(listOf(url), ++videoGeneration)
     }
 
-    fun playExternalStreams(urls: List<String>, headers: Map<String, String>, userAgent: String? = null, referer: String? = null, seekToMs: Long = 0L, onExit: ((Boolean) -> Unit)? = null) {
-        val clean = urls.filter { it.startsWith("http") }.distinct().take(6)
+    fun playExternalStreams(urls: List<String>, headers: Map<String, String>, streamHeaders: JSONArray? = null, subtitles: List<String> = emptyList(), speed: Float = 1f, userAgent: String? = null, referer: String? = null, seekToMs: Long = 0L, onExit: ((Boolean) -> Unit)? = null) {
+        val clean = urls.filter { it.startsWith("http://",true) || it.startsWith("https://",true) }.distinct().take(6)
         if (clean.isEmpty()) { onExit?.invoke(false); return }
         onExternalExit = null
         exitVideo()
@@ -878,10 +900,20 @@ internal class BrowserVideoController(
         externalUserAgent = userAgent
         externalReferer = referer
         onExternalExit = onExit
-        clean.forEach { sniffer.record(it, headers, sniffer.generation, SystemClock.uptimeMillis()) }
+        val now = SystemClock.uptimeMillis()
+        clean.forEach { url ->
+            val item = streamHeaders?.optJSONObject(urls.indexOf(url))
+            val request = if (item == null) headers else listOf("Referer", "Origin").mapNotNull { name ->
+                item.optString(name).takeIf { it.isNotBlank() && '\r' !in it && '\n' !in it }?.let { name to it }
+            }.toMap()
+            sniffer.record(url, request + ("Sec-Fetch-Dest" to "video"), sniffer.generation, now)
+        }
+        subtitles.filter { it.startsWith("https://") || it.startsWith("http://") }.forEach {
+            sniffer.record(it, emptyMap(), sniffer.generation, now)
+        }
         host.page?.let { runCatching { it.onPause() } }
         webPausedForNative = true
-        playNativeCandidates(clean, ++videoGeneration, seekToMs = seekToMs)
+        playNativeCandidates(clean, ++videoGeneration, seekToMs = seekToMs, speed = speed.takeIf { it in 0.25f..4f } ?: 1f)
     }
 
     fun exitVideo(keepSubtitles: Boolean = false) {
@@ -1012,8 +1044,12 @@ internal class BrowserVideoController(
                 if (onExternalExit != null) return false
                 val sources = sessionSources
                 val index = value.toIntOrNull()?.takeIf { it in sources.indices } ?: return false
+                val player = pagePlayer
+                val position = player?.takeUnless { it.isCurrentMediaItemLive }?.currentPosition ?: 0L
+                val speed = videoSpeed
+                val play = player?.playWhenReady ?: true
                 exitVideo(keepSubtitles = true)
-                playNativeCandidates(sources, videoGeneration, index)
+                playNativeCandidates(sources, videoGeneration, index, position, play, speed)
                 true
             }
             "browserStop" -> {

@@ -160,7 +160,7 @@ object CastReceiver {
         watcher = Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "cast-lan-watch").apply { isDaemon = true }
         }.also {
-            it.scheduleAtFixedRate({ pollLanIp() }, WATCH_PERIOD_SEC, WATCH_PERIOD_SEC, TimeUnit.SECONDS)
+            it.scheduleWithFixedDelay({ pollLanIp() }, WATCH_PERIOD_SEC, WATCH_PERIOD_SEC, TimeUnit.SECONDS)
         }
     }
 

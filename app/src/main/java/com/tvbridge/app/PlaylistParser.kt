@@ -7,7 +7,7 @@ import java.security.MessageDigest
 import java.util.Locale
 import javax.xml.parsers.DocumentBuilderFactory
 
-data class LiveChannel(val id:String,val name:String,val group:String,val streams:List<String>) {
+data class LiveChannel(val id:String,val name:String,val group:String,val streams:List<String>,val guideId:String?=null) {
     fun json()=JSONObject().put("id",id).put("name",name).put("group",group).put("streams",JSONArray(streams))
 }
 
@@ -91,7 +91,7 @@ object PlaylistParser {
             while("频道 $n" in names)n++
             return "频道 $n"
         }
-        fun add(nameValue:String,groupValue:String,urls:List<String>,keyValue:String=nameValue) {
+        fun add(nameValue:String,groupValue:String,urls:List<String>,keyValue:String=nameValue,guideId:String?=null) {
             val streams=urls.mapNotNull {value->
                 val clean=value.trim().replace(streamDecoration,"")
                 streamUrl(clean)?:if(baseUrl!=null)try{val request=StreamRequest.parse(clean);streamUrl(request.copy(url=URI(baseUrl).resolve(request.url).toString()).encoded())}catch(_:Exception){null}else null
@@ -120,7 +120,7 @@ object PlaylistParser {
                 if(previous.streams.size<100&&streams.any{it !in previous.streams})channels[id]=previous.copy(streams=(previous.streams+streams).distinct().take(100))
             }
             else if(channels.size<MAX_CHANNELS){
-                channels[id]=LiveChannel(id,name,group,streams)
+                channels[id]=LiveChannel(id,name,group,streams,guideId?.takeIf{name.startsWith("CCTV",true)||name.endsWith("卫视")})
                 names.add(name)
             }
         }
@@ -128,6 +128,7 @@ object PlaylistParser {
         private var name=""
         private var group=""
         private var key=""
+        private var guideId:String?=null
         private val headers=linkedMapOf<String,String>()
         var inEntry=false
             private set
@@ -138,7 +139,9 @@ object PlaylistParser {
                 ?: line.lastIndexOf(',').takeIf{it>=0}
             name=if(comma!=null)line.substring(comma+1).trim() else ""
             group=groupTitle.find(line)?.groupValues?.get(1)?:"未分组"
-            key=(tvgId.find(line)?.groupValues?.get(1)?:name).replace(qualitySuffix,"")
+            val rawId=tvgId.find(line)?.groupValues?.get(1)
+            guideId=rawId?.replace(qualitySuffix,"")?.trim()?.takeIf{it.isNotEmpty()&&it.length<=128&&!it.matches(numericId)}
+            key=(rawId?:name).replace(qualitySuffix,"")
             if(key.matches(numericId))key=name
             if(name.isBlank()&&key.isBlank())name=syntheticName()
         }
@@ -159,7 +162,7 @@ object PlaylistParser {
                     val request=StreamRequest.parse(url)
                     request.copy(headers=headers+request.headers).encoded()
                 }.getOrDefault(url)
-            },key)
+            },key,guideId)
         }
     }
 

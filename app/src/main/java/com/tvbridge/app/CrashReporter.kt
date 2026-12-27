@@ -28,6 +28,7 @@ internal object CrashReporter {
         LIVE_PLAYBACK_ERROR("live.playback_error"),
         WEATHER_FETCH_ERROR("weather.fetch_error"),
         BOOT_LAUNCH_FAILED("boot.launch_failed"),
+        REMOTE_FOREGROUND_REJECTED("remote.foreground_rejected"),
     }
 
     private const val MAX_FILES = 8

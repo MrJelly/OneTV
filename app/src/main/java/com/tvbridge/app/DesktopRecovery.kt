@@ -150,7 +150,7 @@ object DesktopRecovery {
         if(!DesktopTakeover.wanted(context))return
         if(!DesktopGuardService.connected)DesktopTakeover.noteRevival(context)
         DesktopTakeover.recover(context)
-        if(!RemoteHostService.running&&Build.VERSION.SDK_INT<31)runCatching{androidx.core.content.ContextCompat.startForegroundService(context,Intent(context,RemoteHostService::class.java))}
+        RemoteHostService.ensureStarted(context,"desktop_recovery")
     }
     fun offer(activity:Activity){
         if(listenerEnabled(activity))return

@@ -36,26 +36,33 @@ object Hub {
     }
     val pointerInputReady:Boolean get()=PointerGestures.ready||adb.ready
 
+    private fun systemKey(cmd:String):Boolean {
+        if(adb.tryAutoConnect()&&adb.command(cmd))return true
+        textMessage.set(adb.message.ifBlank{"请先在 One 中授权 ADB 系统遥控"})
+        return false
+    }
+
     private fun pointerCommand(app:Context,cmd:String,value:String):Boolean{
-        if(cmd=="pointerMode"&&value=="on"&&!pointerInputReady&&adb.enabled())adb.restore()
+        if(cmd=="pointerMode"&&value=="on"&&!adb.ready)adb.tryAutoConnect()
         var sendInput:(()->Boolean)?=null
         val input=FutureTask<Boolean>{
             if(cmd=="pointerMode"){
                 return@FutureTask when(value){
                     "off"->{GlobalPointer.hide();true}
                     "on"->if(pointerInputReady&&GlobalPointer.canShow(app)){
-                        if(!RemoteHostService.running)runCatching{androidx.core.content.ContextCompat.startForegroundService(app,Intent(app,RemoteHostService::class.java))}
+                        RemoteHostService.ensureStarted(app,"remote_pointer")
                         GlobalPointer.show(app)
                     }else false
                     else->false
                 }
             }
             if(!GlobalPointer.enabled||!pointerInputReady)return@FutureTask false
+            val local=activity?.visible==true||BrowserActivity.active!=null
             if(cmd=="touchClick"){
                 val (x,y)=GlobalPointer.position()
                 val browser=BrowserActivity.active
                 if(browser!=null){browser.pointerClick(x,y);return@FutureTask true}
-                sendInput={if(PointerGestures.tap(x,y)==true)true else adb.pointerTap(x,y)}
+                sendInput={(local&&PointerGestures.tap(x,y)==true)||(adb.tryAutoConnect()&&adb.pointerTap(x,y))}
             }else{
                 val parts=value.split(',')
                 if(parts.size!=2)return@FutureTask false
@@ -64,7 +71,7 @@ object Hub {
                 if(!dx.isFinite()||!dy.isFinite())return@FutureTask false
                 if(cmd=="touchMove")return@FutureTask GlobalPointer.move(dx,dy)
                 val points=GlobalPointer.scroll(dx,dy)
-                sendInput={if(PointerGestures.scroll(points)==true)true else adb.pointerScroll(points)}
+                sendInput={(local&&PointerGestures.scroll(points)==true)||(adb.tryAutoConnect()&&adb.pointerScroll(points))}
             }
             true
         }
@@ -184,7 +191,8 @@ object Hub {
                     }
                     return@LanServer done.await(5,TimeUnit.SECONDS)&&played
                 }
-                if(cmd=="adbConnect"){val connected=adb.connect(value.toIntOrNull()?:5555);if(connected)main.post{runCatching{androidx.core.content.ContextCompat.startForegroundService(app,Intent(app,RemoteHostService::class.java))}};return@LanServer connected}
+                if(cmd=="adbPrepare")return@LanServer adb.tryAutoConnect()
+                if(cmd=="adbConnect"){val connected=adb.connect(value.toIntOrNull()?:5555);if(connected)main.post{RemoteHostService.ensureStarted(app,"adb_connect")};return@LanServer connected}
                 if(cmd=="adbDisconnect"){
                     adb.disconnect()
                     main.post{if(!pointerInputReady)GlobalPointer.hide()}
@@ -249,12 +257,7 @@ object Hub {
                     return@LanServer ok
                 }
                 if(activity?.visible!=true&&BrowserActivity.active==null&&GeckoPluginBridge.remoteState==null&&cmd in setOf("up","down","left","right","ok","back","menu","home","recents")){
-                    if(adb.tryAutoConnect()){
-                        if(adb.command(cmd))return@LanServer true
-                    }
-                    if(DesktopGuardService.performSystemAction(cmd)||PointerGestures.performSystemAction(cmd))return@LanServer true
-                    textMessage.set(adb.message.ifBlank{"ADB 不可用，请开启设备 ADB/无线调试或断开其他占用"})
-                    return@LanServer false
+                    return@LanServer systemKey(cmd)
                 }
                 val done=CountDownLatch(1);var result=false
                 main.post{try{
@@ -307,18 +310,13 @@ object Hub {
                 if(!done.await(5,TimeUnit.SECONDS))return@LanServer false
                 if(cmd=="inputText"){
                     if(result){textMessage.set("已输入到电视");return@LanServer true}
-                    if(RemoteInputService.isActive&&RemoteInputService.commit(value,500)){textMessage.set("已输入到电视");return@LanServer true}
-                    if(adb.enabled()){val ok=adb.sendText(value);textMessage.set(adb.message);return@LanServer ok}
+                    if((activity?.visible==true||BrowserActivity.active!=null)&&RemoteInputService.isActive&&RemoteInputService.commit(value,500)){textMessage.set("已输入到电视");return@LanServer true}
+                    if(adb.tryAutoConnect()){val ok=adb.sendText(value);textMessage.set(adb.message);return@LanServer ok}
                     return@LanServer false
                 }
                 if(result){return@LanServer true}
                 if(cmd.startsWith("browser")){return@LanServer false}
-                if(adb.tryAutoConnect()){
-                    if(adb.command(cmd))return@LanServer true
-                }
-                if(DesktopGuardService.performSystemAction(cmd)||PointerGestures.performSystemAction(cmd))return@LanServer true
-                textMessage.set(adb.message.ifBlank{"ADB 不可用，请开启设备 ADB/无线调试或断开其他占用"})
-                false
+                systemKey(cmd)
             }.also{s->
                 s.weatherSearch{query->org.json.JSONArray().apply{HomeWeather.searchCities(app,query).forEach{choice->
                     put(JSONObject().put("name",choice.name).put("detail",choice.detail).put("lat",choice.lat).put("lon",choice.lon))

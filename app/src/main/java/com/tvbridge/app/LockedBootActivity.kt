@@ -9,6 +9,16 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.widget.TextView
 
+internal fun Activity.showBootWait(){
+    setContentView(TextView(this).apply{
+        setBackgroundColor(android.graphics.Color.BLACK)
+        setTextColor(0xFFD0D8E4.toInt())
+        textSize=22f
+        gravity=Gravity.CENTER
+        text="正在启动系统…"
+    })
+}
+
 class LockedBootActivity : Activity() {
     private val handler=Handler(Looper.getMainLooper())
     private val waitForUnlock=object:Runnable {
@@ -28,13 +38,7 @@ class LockedBootActivity : Activity() {
 
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
-        setContentView(TextView(this).apply{
-            setBackgroundColor(android.graphics.Color.BLACK)
-            setTextColor(0xFFD0D8E4.toInt())
-            textSize=22f
-            gravity=Gravity.CENTER
-            text="正在启动系统…"
-        })
+        showBootWait()
     }
 
     override fun onStart(){

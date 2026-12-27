@@ -5,6 +5,8 @@ import java.util.Locale
 
 class PlaybackAttempts {
     companion object {
+        fun slowLine(waitMs:Long,bufferedMs:Long) =
+            waitMs>=20_000 || (waitMs>=10_000 && bufferedMs<1_500)
         fun waitForMedia(bufferingMs:Long,sinceMediaMs:Long):Boolean = bufferingMs<60_000&&sinceMediaMs<20_000
     }
     enum class Format(val mime:String?) {

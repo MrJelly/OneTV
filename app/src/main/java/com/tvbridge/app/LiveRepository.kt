@@ -16,7 +16,48 @@ class LiveRepository(private val context:Context) {
         const val MAX_FAVORITES = 1000
         private val legacyChannelId = Regex("^yangshipin-([0-9]{6,12})$")
     }
-    data class Source(val url:String,val name:String,val channels:List<LiveChannel>,val updated:Long)
+    data class Source(val url:String,val name:String,val channels:List<LiveChannel>,@Volatile var updated:Long){
+        private val stations=HashMap<String,LiveChannel?>()
+        init{
+            for(channel in channels){
+                val key=station(channel)?:continue
+                stations[key]=if(stations.containsKey(key))null else channel
+            }
+        }
+        internal fun withBackups(channel:LiveChannel,sources:List<Source>):LiveChannel{
+            val key=station(channel)?:return channel
+            if(stations[key]?.id!=channel.id)return channel
+            var lines:MutableList<String>?=null
+            for(other in sources){
+                if(other.url==url)continue
+                val match=other.stations[key]?:continue
+                if(channel.guideId!=null&&match.guideId!=null&&!channel.guideId.equals(match.guideId,true))continue
+                for(stream in match.streams){
+                    if(!stream.startsWith("http://",true)&&!stream.startsWith("https://",true))continue
+                    val existing=lines?:channel.streams
+                    if(existing.size>=channel.streams.size+6)break
+                    if(stream in existing)continue
+                    if(lines==null)lines=channel.streams.toMutableList()
+                    lines.add(stream)
+                }
+            }
+            return if(lines==null)channel else channel.copy(streams=lines)
+        }
+        private companion object{
+            val satellite=Regex("(?:北京|天津|河北|山西|内蒙古|辽宁|吉林|黑龙江|东方|江苏|浙江|安徽|东南|江西|山东|河南|湖北|湖南|广东|广西|海南|重庆|四川|贵州|云南|西藏|陕西|甘肃|青海|宁夏|新疆)卫视")
+            val cctv=Regex("CCTV[- ]?([1-9]|1[0-7]|5[+＋])",RegexOption.IGNORE_CASE)
+            val otherContent=Regex("回看|回放|轮播|点播|延时|广播|电台|境外|海外|港澳台|测试")
+            fun station(channel:LiveChannel):String?{
+                val name=channel.name
+                val key=when{
+                    name.endsWith("卫视")&&satellite.matches(name)->name
+                    name.startsWith("CCTV",true)->cctv.matchEntire(name)?.groupValues?.get(1)?.replace('＋','+')
+                    else->null
+                }?:return null
+                return key.takeUnless{otherContent.containsMatchIn(channel.group)}
+            }
+        }
+    }
     private val file=AtomicFile(java.io.File(context.filesDir,"live-sources.json"))
     private var damaged=false
     private val loaded=CountDownLatch(1)
@@ -208,6 +249,7 @@ class LiveRepository(private val context:Context) {
                     var id: String? = null
                     var title: String? = null
                     var group: String? = null
+                    var guideId: String? = null
                     var firstStream: String? = null
                     var streamCount = 0
                     val streams = mutableListOf<String>()
@@ -217,6 +259,7 @@ class LiveRepository(private val context:Context) {
                             "id" -> id = json.readSavedString()
                             "name" -> title = json.readSavedString()
                             "group" -> group = json.readSavedString()
+                            "guideId" -> guideId = json.readSavedString()?.takeIf{it.length<=128}
                             "streams" -> json.readSavedArray {
                                 val stream = json.readSavedString()
                                 if (streamCount++ == 0) firstStream = stream
@@ -231,7 +274,7 @@ class LiveRepository(private val context:Context) {
                     pluginMatch = pluginMatch && pid != null && streamCount == 1 && firstStream == "$plugin/$pid"
                     pageMatch = pageMatch && pid != null && streamCount == 1 && firstStream == "$page?pid=$pid"
                     if (channels.size < limit && streams.isNotEmpty() && id != null && title != null && group != null)
-                        channels.add(LiveChannel(checkNotNull(id), checkNotNull(title), checkNotNull(group), streams))
+                        channels.add(LiveChannel(checkNotNull(id), checkNotNull(title), checkNotNull(group), streams, guideId))
                 }
                 else -> json.skipValue()
             }
@@ -278,6 +321,11 @@ class LiveRepository(private val context:Context) {
         return synchronized(this) {
             id?.let{channelIndex[it]?.channel}
         }
+    }
+
+    @Synchronized fun withBackups(channel:LiveChannel):LiveChannel{
+        if(sources.size<2)return channel
+        return channelIndex[channel.id]?.source?.withBackups(channel,sources)?:channel
     }
 
     fun favoriteChannels(): List<LiveChannel> {
@@ -444,6 +492,7 @@ class LiveRepository(private val context:Context) {
     private fun captureStore()=Store(sources.toList(),favorites.toList(),active,lastChannel,lastPlayedAt,persistSeq)
     private fun writeChannel(writer:android.util.JsonWriter,channel:LiveChannel,favorite:Boolean?=null){
         writer.beginObject().name("id").value(channel.id).name("name").value(channel.name).name("group").value(channel.group)
+        if(favorite==null)channel.guideId?.let{writer.name("guideId").value(it)}
         writer.name("streams").beginArray();channel.streams.forEach{writer.value(it)};writer.endArray()
         favorite?.let{writer.name("favorite").value(it)}
         writer.endObject()
@@ -631,14 +680,13 @@ class LiveRepository(private val context:Context) {
         }
         check(downloaded){"订阅读取失败"}
         val digests=openPrefs("live-subscriptions")
-        val digest="v3:"+download.inputStream().use{PlaylistParser.digest(it)}+"\n"+next
+        val digest="v4:"+download.inputStream().use{PlaylistParser.digest(it)}+"\n"+next
         val refreshed=synchronized(storeWriteLock){
             digests?.getString(original,null)==digest && synchronized(this){
                 check(subscribeFlights[original] === flight) { "订阅已取消" }
                 val index=sources.indexOfFirst{it.url==original && it.channels.isNotEmpty()}
                 if(index>=0){
-                    sources[index]=sources[index].copy(updated=System.currentTimeMillis())
-                    rebuildChannelIndex()
+                    sources[index].updated=System.currentTimeMillis()
                     if(activate)active=original
                     saveAsync()
                 }

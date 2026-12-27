@@ -51,7 +51,15 @@ internal class BrowserPageTools(private val activity: Activity, private val drop
     }
 
     private fun clearRefs() { if (host.valid()) host.page.evaluateJavascript("if(window.__onePageTools)window.__onePageTools.clear();", null) }
-    fun dismiss() { request++; activeUpdateRequest?.cancel(); activeUpdateRequest = null; activeUpdateDialog?.takeIf { it.isShowing }?.dismiss(); activeUpdateDialog = null; dropdown.dismiss(); dialog?.dismiss(); dialog = null; clearRemote() }
+    fun dismiss() { request++; dropdown.dismiss(); dialog?.dismiss(); dialog = null; clearRemote() }
+
+    fun destroy() {
+        activeUpdateRequest?.cancel()
+        runCatching { activeUpdateDialog?.takeIf { it.isShowing }?.dismiss() }
+        activeUpdateRequest = null
+        activeUpdateDialog = null
+        dismiss()
+    }
 
     fun menu(anchor: android.view.View) {
         val stores = BrowserStores(activity)
@@ -289,10 +297,20 @@ internal class BrowserPageTools(private val activity: Activity, private val drop
         }) {
             try {
                 val release = req.geckoPlugin() ?: error("尚未在 Releases 找到适配当前设备架构的插件包")
-                val installed = GeckoPluginBridge.installedVersion(app)
-                val installedDigest = GeckoPluginBridge.installedApkSha256(app)
-                val digestChanged = release.digest != null && installedDigest != null && !release.digest.equals(installedDigest, ignoreCase = true)
-                val hasUpdate = installed == null || GithubUpdates.newer(release.version, installed) || digestChanged
+                val info = GeckoPluginBridge.installedInfo(app)
+                val installed = info?.versionName
+                val code = info?.let { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it) }
+                val remoteCode = release.pluginCode
+                val hasUpdate = when {
+                    info == null -> true
+                    remoteCode != null && remoteCode != code -> remoteCode > checkNotNull(code)
+                    installed != null && GithubUpdates.newer(release.version, installed) -> true
+                    installed != null && GithubUpdates.newer(installed, release.version) -> false
+                    else -> {
+                        val local = GeckoPluginBridge.installedApkSha256(app) ?: error("无法核对已安装插件，请稍后重试")
+                        !req.pluginDigest(release).equals(local, ignoreCase = true)
+                    }
+                }
                 activity.runOnUiThread {
                     if (activeUpdateRequest === req) { activeUpdateRequest = null; activeUpdateDialog = null }
                     if (progressDialog.isShowing) progressDialog.dismiss()

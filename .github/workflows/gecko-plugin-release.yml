@@ -107,7 +107,10 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          NOTES="<!-- versionCode=$PLUGIN_CODE --> 供 Android 4.4+（KitKat 及以上老旧系统 WebView 机型）选装的独立 GeckoView 115 ESR 浏览器插件，主包无需重复打包。按电视 CPU 架构下载安装 armeabi-v7a（多数老电视/机顶盒）或 arm64-v8a 版本后，在 OneTV 浏览器菜单中开启「增强引擎 (Gecko)」即可。"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "OneTV 增强浏览引擎插件 (GeckoView 115)" --notes "供 Android 4.4+（KitKat 及以上老旧系统 WebView 机型）选装的独立 GeckoView 115 ESR 浏览器插件，主包无需重复打包。按电视 CPU 架构下载安装 armeabi-v7a（多数老电视/机顶盒）或 arm64-v8a 版本后，在 OneTV 浏览器菜单中开启「增强引擎 (Gecko)」即可。" --latest=false
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "OneTV 增强浏览引擎插件 (GeckoView 115)" --notes "$NOTES" --latest=false
+          else
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes "$NOTES"
           fi
-          gh release upload "$TAG" dist/* --clobber

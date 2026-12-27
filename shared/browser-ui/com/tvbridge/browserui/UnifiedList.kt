@@ -52,6 +52,7 @@ class UnifiedList(
         val showCheck: Boolean = true,
         val iconSizeDp: Int = 18,
         val panelBackground: Boolean = true,
+        val rowBackdrop: ((Int, Boolean) -> Drawable)? = null,
         val rowBackground: (view: View, scale: Float, current: Boolean) -> Drawable = { _, s, current ->
             PlaybackButtonStyle.listRowStateList(s, 16f, current = current)
         },
@@ -72,7 +73,21 @@ class UnifiedList(
 
     private fun dp(value: Int) = (value * 2f * scale).roundToInt()
 
-    val listView = ListView(context).apply {
+    val listView: ListView = object : ListView(context) {
+        override fun dispatchDraw(canvas: android.graphics.Canvas) {
+            val backdrop = style.rowBackdrop
+            if (backdrop != null) {
+                val first = firstVisiblePosition
+                for (i in 0 until childCount) {
+                    val child = getChildAt(i)
+                    val drawable = backdrop(first + i, highlights(first + i) || child.isPressed)
+                    drawable.setBounds(child.left, child.top, child.right, child.bottom)
+                    drawable.draw(canvas)
+                }
+            }
+            super.dispatchDraw(canvas)
+        }
+    }.apply {
         divider = ColorDrawable(Color.TRANSPARENT)
         dividerHeight = dp(style.gapDp)
         isVerticalScrollBarEnabled = false
@@ -119,6 +134,12 @@ class UnifiedList(
             row.onLongClick?.invoke() ?: false
         }
         listView.setOnFocusChangeListener { _, hasFocus -> if (hasFocus) footerPosition = -1; syncSelection() }
+        if (style.requireFocus) listView.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) = Unit
+            override fun onScrollStateChanged(view: AbsListView, state: Int) {
+                if (state == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) restoreVisibleFocus()
+            }
+        })
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -237,6 +258,16 @@ class UnifiedList(
         return listHeight + footerHeight + dp(style.paddingDp) * 2
     }
 
+    internal fun restoreVisibleFocus() {
+        if (!isShown || listView.childCount == 0 || items.isEmpty()) return
+        if (!listView.hasFocus() && rootView.findFocus() != null) return
+        val first = listView.firstVisiblePosition
+        val start = first + if (listView.getChildAt(0).top < listView.paddingTop) 1 else 0
+        val last = listView.childCount - 1
+        val end = first + last - if (listView.getChildAt(last).bottom > listView.height - listView.paddingBottom) 1 else 0
+        if (start <= end && (!listView.hasFocus() || focusedPosition !in start..end)) focusRow(focusedPosition.coerceIn(start, end))
+    }
+
     fun focusInitial() {
         if (items.isNotEmpty()) focusRow(focusedPosition)
         else footerViews.firstOrNull()?.requestFocusFromTouch()
@@ -335,6 +366,7 @@ class UnifiedList(
         (!style.requireFocus || listView.hasFocus())
 
     fun syncSelection() {
+        if (style.rowBackdrop != null) listView.invalidate()
         footerViews.forEachIndexed { index, footer -> footer.isSelected = index == footerPosition }
         for (i in 0 until listView.childCount) {
             val child = listView.getChildAt(i)
@@ -342,6 +374,7 @@ class UnifiedList(
             val row = items.getOrNull(position) ?: continue
             val focused = highlights(position)
             child.isSelected = focused
+            if (style.requireFocus) child.isActivated = focused
             val holder = child.tag as? Holder
             if (holder != null && holder.position == position) {
                 styleAction(holder, focused)
@@ -421,8 +454,9 @@ class UnifiedList(
         line.setPadding(dp(if (row.indent) style.indentPaddingDp else style.rowPaddingDp), 0, dp(style.rowPaddingDp), 0)
         val focused = highlights(position)
         line.isSelected = focused
+        if (style.requireFocus) line.isActivated = focused
         line.isPressed = false
-        line.background = style.rowBackground(line, scale, row.checked)
+        if (style.rowBackdrop == null) line.background = style.rowBackground(line, scale, row.checked)
         val iconDrawable = row.icon?.let { style.iconDrawable?.invoke(it, style.textColor) }
         holder.icon.setImageDrawable(iconDrawable)
         holder.icon.visibility = if (iconDrawable != null) View.VISIBLE else View.GONE

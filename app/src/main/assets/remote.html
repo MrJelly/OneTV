@@ -994,6 +994,12 @@ async function ensurePad(status=null){
  })();
  try{return await padSync}finally{padSync=null}
 }
+let preparingAdb=false;
+function prepareRemote(){
+ if(!token||document.hidden||tab!=='remote'||preparingAdb)return;
+ preparingAdb=true;
+ post('/command','adbPrepare',16000).catch(()=>{}).finally(()=>{preparingAdb=false});
+}
 async function check(){
  if(!token)return;
  if(checkPending)return checkPending;
@@ -1329,7 +1335,7 @@ function syncLiveFooter(){
  document.documentElement.style.setProperty('--live-content-inset',Math.ceil(inset)+'px');
 }
 if(window.ResizeObserver){const footerObserver=new ResizeObserver(syncLiveFooter);footerObserver.observe(document.querySelector('.live-actions'));footerObserver.observe($('tabs'));}else window.addEventListener('resize',syncLiveFooter);
-function switchTab(next){tab=next;document.body.dataset.page=next;document.querySelectorAll('[data-tab]').forEach(b=>{const selected=b.dataset.tab===next;b.setAttribute('aria-selected',String(selected));$('panel-'+b.dataset.tab).hidden=!selected;});window.scrollTo(0,0);if(next==='files')loadFiles();if(next==='live'){loadLive();syncLiveFooter();}if(next==='apps'){loadApps();check();}if(next==='remote')check();}
+function switchTab(next){tab=next;document.body.dataset.page=next;document.querySelectorAll('[data-tab]').forEach(b=>{const selected=b.dataset.tab===next;b.setAttribute('aria-selected',String(selected));$('panel-'+b.dataset.tab).hidden=!selected;});window.scrollTo(0,0);if(next==='files')loadFiles();if(next==='live'){loadLive();syncLiveFooter();}if(next==='apps'){loadApps();check();}if(next==='remote'){check();prepareRemote()}}
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>queueRemoteKey(b.dataset.c));document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
 $('pairForm').onsubmit=e=>{e.preventDefault();pair($('pin').value)};
 $('retry').onclick=async()=>{await check();say(document.body.dataset.connection==='online'?'已连接':'连接中断')};
@@ -1617,7 +1623,7 @@ $('playlistFile').onchange=async()=>{const file=$('playlistFile').files[0];if(!f
 $('directForm').onsubmit=async e=>{e.preventDefault();const body='liveDirect\n'+JSON.stringify({name:$('directName').value,url:$('directUrl').value});if(await liveJob('/command',body,e.submitter||e.target.querySelector('button'),'保存中'))$('liveDialog').close();};
 $('sourcesButton').onclick=async()=>{await loadLive();$('sourceList').replaceChildren(...liveData.sources.map(s=>{const section=document.createElement('div');section.className='section glass';const title=document.createElement('h2');title.textContent=(s.name)+' · '+s.count+' 个频道';const controls=document.createElement('div');controls.className='split';const choose=document.createElement('button');choose.className='secondary compact';choose.textContent=s.url===liveData.active?'使用中':'切换';choose.disabled=s.url===liveData.active;choose.onclick=async()=>{if(await command('liveSource',s.url,true)){$('sourceDialog').close()}await loadLive()};controls.append(choose);if(s.url!=='local'){const update=document.createElement('button');update.className='secondary compact';update.textContent='更新频道';update.onclick=()=>liveJob('/live/subscribe',s.url);controls.append(update)}const remove=document.createElement('button');remove.className='text-button';remove.textContent='删除';remove.onclick=async()=>{if(confirm('删除这个直播源？')){if(await command('liveRemove',s.url,true))section.remove();await loadLive()}};controls.append(remove);section.append(title,controls);return section}));openDialog('sourceDialog');};
 
-function resumeConnection(){resetPad();if(!document.hidden)check()}
+function resumeConnection(){resetPad();if(!document.hidden){check();prepareRemote()}}
 document.addEventListener('visibilitychange',resumeConnection);window.addEventListener('pageshow',resumeConnection);window.addEventListener('online',resumeConnection);setInterval(()=>{if(!document.hidden&&token){if(tab!=='remote'||!browserMode)check();if(tab==='files'&&!activeUpload)loadFiles(true);if(tab==='live'&&!liveSwitching)loadLive();if(tab==='apps')loadApps()}},6000);
 render();switchTab('remote');
 (async()=>{

@@ -190,7 +190,7 @@ browser.webRequest.onBeforeSendHeaders.addListener(
   (details) => {
     const url = details.url;
     const headers = details.requestHeaders || [];
-    if (!isMediaRequest(url, headers)) return;
+    if (!isMediaRequest(url, headers) && !/^https?:\/\/[^?#]+\.(?:vtt|srt)(?:[?#]|$)/i.test(url)) return;
     const key = keyForTab(details.tabId);
     let page = pages.get(key) || latestPage();
     if (!page) {

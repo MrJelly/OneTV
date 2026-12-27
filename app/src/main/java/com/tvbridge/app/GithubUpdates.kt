@@ -18,7 +18,9 @@ object GithubUpdates {
     const val MAX_APK=64L*1024*1024
     private val proxies=listOf("https://gh-proxy.org/","https://ghproxy.net/")
     private val officialHosts=setOf("api.github.com","github.com","release-assets.githubusercontent.com","objects.githubusercontent.com","github-releases.githubusercontent.com")
-    data class Release(val version:String,val name:String,val url:String,val size:Long,val digest:String?,val checksums:String?,val notes:String)
+    data class Release(val version:String,val name:String,val url:String,val size:Long,val digest:String?,val checksums:String?,val notes:String){
+        val pluginCode:Long? get()=Regex("""<!-- versionCode=([0-9]+) -->""").find(notes)?.groupValues?.get(1)?.toLongOrNull()
+    }
     private val versionPattern=Regex("""^(?:download-)?v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?$""")
     private val downloadLock=Any()
     fun version(value:String):List<Int>?{
@@ -147,11 +149,12 @@ object GithubUpdates {
             if(release==null&&canSwitch)throw IOException("未找到适配当前架构的插件包")
             release
         }
+        fun pluginDigest(release:Release)=release.digest?:checksum(bytes(release.checksums?:error("缺少插件校验文件"),65536)
+            .toString(Charsets.UTF_8),release.name)?:error("未找到此插件包的校验信息")
         fun downloadGeckoPlugin(context:Context,release:Release,progress:(Int)->Unit):File=synchronized(downloadLock){
             require(assetUrl(release.url)&&release.size in 1..MAX_PLUGIN_APK){"插件信息无效"}
             val directory=File(context.filesDir,"received").apply{check(isDirectory||mkdirs())}
-            val expected=release.digest?:checksum(bytes(release.checksums?:error("缺少插件校验文件"),65536)
-                .toString(Charsets.UTF_8),release.name)?:error("未找到此插件包的校验信息")
+            val expected=pluginDigest(release)
             require(expected.matches(Regex("[a-f0-9]{64}"))){"插件校验信息无效"}
             val partial=File(directory,"one-gecko-$expected-${release.size}.part")
             directory.listFiles{file->file!=partial&&file.name.matches(Regex("""one-gecko-[a-f0-9]{64}-[0-9]+\.part"""))}

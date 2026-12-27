@@ -95,7 +95,10 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     private val autoRefreshTried=mutableSetOf<String>()
     private val title=TextView(context)
     private val loading=LoadingSpinner(context).apply{visibility=View.GONE}
-    private val rail=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(requireFocus=true,rowHeightDp=if(touchDevice)42 else 36,gapDp=4,paddingDp=0,panelBackground=false,fillHeight=true,showCheck=false,valueColor=0xff8b98a5.toInt(),rowBackground={_,scale,current->PlaybackButtonStyle.listRowStateList(scale,GlassUi.CHIP_RADIUS,current=current)}))
+    private val normalRow=PlaybackButtonStyle.listRow(NativeUi.scale(context),GlassUi.CHIP_RADIUS)
+    private val focusedRow=PlaybackButtonStyle.listRow(NativeUi.scale(context),GlassUi.CHIP_RADIUS,highlighted=true)
+    private val playingRow=PlaybackButtonStyle.listRow(NativeUi.scale(context),GlassUi.CHIP_RADIUS,selected=true)
+    private val rail=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(requireFocus=true,rowHeightDp=if(touchDevice)42 else 36,gapDp=4,paddingDp=0,panelBackground=false,fillHeight=true,showCheck=false,valueColor=0xff8b98a5.toInt(),rowBackdrop={_,focused->if(focused)focusedRow else normalRow}))
     private val overlay=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL}
     private val fullTitle=TextView(context)
     private val controls=LinearLayout(context).apply{gravity=Gravity.CENTER}
@@ -105,7 +108,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     private var decoderAction:Button?=null
     private var aspectAction:Button?=null
     private val drawer=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE;isClickable=true}
-    private val drawerList=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(requireFocus=true,rowHeightDp=if(touchDevice)42 else 36,gapDp=4,paddingDp=0,panelBackground=false,fillHeight=true,customRow={position,_,convert,_->bindChannelRow(position,convert)},syncCustomRow={view,position,_,focused->syncChannelRow(view,position,focused)}))
+    private val drawerList=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(requireFocus=true,rowHeightDp=if(touchDevice)42 else 36,gapDp=4,paddingDp=0,panelBackground=false,fillHeight=true,rowBackdrop=::channelBackdrop,customRow={position,_,convert,_->bindChannelRow(position,convert)},syncCustomRow={view,position,_,focused->syncChannelRow(view,position,focused)}))
 
     private var railColumn: LinearLayout? = null
     private lateinit var sourceButton:Button
@@ -178,15 +181,19 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         }
         return row
     }
+    private fun channelBackdrop(position:Int,focused:Boolean)=when{
+        focused->focusedRow
+        current!=null&&shown.getOrNull(position)?.id==current?.id->playingRow
+        else->normalRow
+    }
     private fun syncChannelRow(view:View,position:Int,focused:Boolean){
         val item=shown.getOrNull(position)?:return
         val holder=view.tag as? ChannelRowHolder?:return
         val favorite=repo.favorite(item.id)
         val playing=item.id==current?.id
-        view.isSelected=focused
+        view.isActivated=focused
         if(holder.playing!=playing){
             holder.playing=playing
-            view.background=PlaybackButtonStyle.listRowStateList(NativeUi.scale(context),GlassUi.CHIP_RADIUS,current=playing)
             (holder.badge.background as? GradientDrawable)?.setColor(if(playing)0xd9ffffff.toInt() else 0x2effffff)
             holder.badge.setTextColor(if(playing)0xff292f32.toInt() else 0xffc8d0d8.toInt())
             holder.name.setTypeface(null,if(playing)Typeface.BOLD else Typeface.NORMAL)
@@ -196,11 +203,18 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     private var current:LiveChannel?=null
     private val recovery=PlaybackRetryBudget()
     private var readySince=0L
+    private var firstFrameMs=0L
     private val stablePlayback=Runnable{
-        if(!released&&!paused&&readySince>0&&SystemClock.elapsedRealtime()-readySince>=10_000&&nativePlayer?.playbackState==Player.STATE_READY)recovery.reset()
+        if(!released&&!paused&&readySince>0&&SystemClock.elapsedRealtime()-readySince>=10_000&&nativePlayer?.playbackState==Player.STATE_READY){
+            windowRetries.reset()
+            liveEdgeRetryDelay=300L
+            recovery.reset()
+            if(firstFrameMs>0){routes.rendered(line,firstFrameMs);firstFrameMs=0}
+        }
     }
+    private val windowRetries=PlaybackRetryBudget()
     private var liveEdgeRetryDelay = 300L
-    private fun playbackReady(){liveEdgeRetryDelay=300L;readySince=SystemClock.elapsedRealtime();ui.removeCallbacks(stablePlayback);ui.postDelayed(stablePlayback,10_000)}
+    private fun playbackReady(){readySince=SystemClock.elapsedRealtime();ui.removeCallbacks(stablePlayback);ui.postDelayed(stablePlayback,10_000)}
     private var line=0
     private var category=""
     private var favoritesOnly=false
@@ -253,6 +267,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     }
     private val castOsdTick=Runnable{onCastOsdTick()}
     private fun onCastOsdTick(){if(released||paused||!isDlnaCastActive||overlay.visibility!=View.VISIBLE)return;updateCastOsd();ui.postDelayed(castOsdTick,500)}
+    private fun bufferCheckDelay()=if(!castOnly&&routes.hasAlternative(line))10_000L else 20_000L
     private val timeout=object:Runnable{override fun run(){
         if(released||paused||current==null||externalPlayer)return
         if(player.playbackState==Player.STATE_READY){
@@ -266,6 +281,11 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         }
         val now=SystemClock.elapsedRealtime()
         val bufferedPosition=player.bufferedPosition
+        if(!castOnly&&player.playbackState==Player.STATE_BUFFERING&&routes.hasAlternative(line)&&
+            PlaybackAttempts.slowLine(now-bufferingAt,player.totalBufferedDuration)){
+            failLine()
+            return
+        }
         if(bufferedPosition>lastBufferedPosition)mediaProgressAt=now
         lastBufferedPosition=bufferedPosition
         if(PlaybackAttempts.waitForMedia(now-bufferingAt,now-maxOf(mediaProgressAt,transfer?.lastByteAt ?: 0L)))ui.postDelayed(this,5000)
@@ -336,7 +356,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
                             ui.postDelayed(rebufferCover,750)
                         }else showCover("${current?.name.orEmpty()}\n正在缓冲",true)
                         refreshTitle("正在缓冲")
-                        if(!paused)ui.postDelayed(timeout,20000)
+                        if(!paused)ui.postDelayed(timeout,bufferCheckDelay())
                     }
                     Player.STATE_ENDED->{readySince=0;if(current?.id=="cast")refreshTitle("播放结束")else{lastFailure="直播连接结束";recover(lastFailure)}}
                 }
@@ -344,13 +364,16 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
             override fun onPlayerError(error:PlaybackException){if(boundPlayer!==nativePlayer||error!==player.playerError)return;if(BuildConfig.DEBUG)android.util.Log.e("TVBridgePlayer",error.errorCodeName,error);if(!released&&!paused)handlePlaybackError(error)}
         })
         player.addAnalyticsListener(object:AnalyticsListener{
-            override fun onRenderedFirstFrame(eventTime:AnalyticsListener.EventTime,output:Any,renderTimeMs:Long){if(boundPlayer===nativePlayer&&(eventTime.mediaPeriodId==null||eventTime.mediaPeriodId==eventTime.currentMediaPeriodId)){val firstFrame=renderedEpoch!=playbackEpoch;renderedEpoch=playbackEpoch;playbackReady();if(player.playbackState==Player.STATE_READY)ui.removeCallbacks(timeout);hideCover();refreshTitle("正在播放");if(firstFrame)routes.rendered(line,SystemClock.elapsedRealtime()-openedAt);PlaybackDiagnostics.update("firstFrameMs",SystemClock.elapsedRealtime()-openedAt);player.videoFormat?.let{PlaybackDiagnostics.update("width",it.width);PlaybackDiagnostics.update("height",it.height);it.sampleMimeType?.let{m->PlaybackDiagnostics.update("videoMime",m)};PlaybackDiagnostics.frameRate(it.frameRate,displayRefreshRate())}}}
+            override fun onRenderedFirstFrame(eventTime:AnalyticsListener.EventTime,output:Any,renderTimeMs:Long){if(boundPlayer===nativePlayer&&(eventTime.mediaPeriodId==null||eventTime.mediaPeriodId==eventTime.currentMediaPeriodId)){val firstFrame=renderedEpoch!=playbackEpoch;renderedEpoch=playbackEpoch;if(player.playbackState==Player.STATE_READY){playbackReady();ui.removeCallbacks(timeout)};hideCover();refreshTitle("正在播放");if(firstFrame)firstFrameMs=SystemClock.elapsedRealtime()-openedAt;PlaybackDiagnostics.update("firstFrameMs",SystemClock.elapsedRealtime()-openedAt);player.videoFormat?.let{PlaybackDiagnostics.update("width",it.width);PlaybackDiagnostics.update("height",it.height);it.sampleMimeType?.let{m->PlaybackDiagnostics.update("videoMime",m)};PlaybackDiagnostics.frameRate(it.frameRate,displayRefreshRate())}}}
             override fun onVideoInputFormatChanged(eventTime:AnalyticsListener.EventTime,format:Format,decoderReuseEvaluation:androidx.media3.exoplayer.DecoderReuseEvaluation?){if(boundPlayer===nativePlayer){format.sampleMimeType?.let{PlaybackDiagnostics.update("videoMime",it)};PlaybackDiagnostics.frameRate(format.frameRate,displayRefreshRate());PlaybackFrameRate.apply(playerView,afrEnabled,format.frameRate)}}
             override fun onAudioInputFormatChanged(eventTime:AnalyticsListener.EventTime,format:Format,decoderReuseEvaluation:androidx.media3.exoplayer.DecoderReuseEvaluation?){if(boundPlayer===nativePlayer){format.sampleMimeType?.let{PlaybackDiagnostics.update("audioMime",it)};if(format.channelCount>0)PlaybackDiagnostics.update("audioChannels",format.channelCount);if(format.sampleRate>0)PlaybackDiagnostics.update("audioSampleRate",format.sampleRate)}}
             override fun onAudioUnderrun(eventTime:AnalyticsListener.EventTime,bufferSize:Int,bufferSizeMs:Long,elapsedSinceLastFeedMs:Long){if(boundPlayer===nativePlayer)PlaybackDiagnostics.audioUnderrun(elapsedSinceLastFeedMs)}
             override fun onVideoDecoderInitialized(eventTime:AnalyticsListener.EventTime,decoderName:String,initializedTimestampMs:Long,initializationDurationMs:Long){if(boundPlayer===nativePlayer)PlaybackDiagnostics.update("decoder",decoderName)}
             override fun onAudioDecoderInitialized(eventTime:AnalyticsListener.EventTime,decoderName:String,initializedTimestampMs:Long,initializationDurationMs:Long){if(boundPlayer===nativePlayer)PlaybackDiagnostics.update("audioDecoder",decoderName)}
             override fun onDroppedVideoFrames(eventTime:AnalyticsListener.EventTime,droppedFrames:Int,elapsedMs:Long){if(boundPlayer===nativePlayer)PlaybackDiagnostics.droppedFrames(droppedFrames,elapsedMs)}
+            override fun onLoadStarted(eventTime:AnalyticsListener.EventTime,loadEventInfo:LoadEventInfo,mediaLoadData:MediaLoadData){
+                if(boundPlayer===nativePlayer&&mediaLoadData.dataType==C.DATA_TYPE_MEDIA)transfer?.mediaUri=loadEventInfo.dataSpec.uri
+            }
             override fun onLoadCompleted(eventTime:AnalyticsListener.EventTime,loadEventInfo:LoadEventInfo,mediaLoadData:MediaLoadData){if(boundPlayer===nativePlayer)recordLoad(loadEventInfo,mediaLoadData,null)}
             override fun onLoadError(eventTime:AnalyticsListener.EventTime,loadEventInfo:LoadEventInfo,mediaLoadData:MediaLoadData,error:IOException,wasCanceled:Boolean){if(boundPlayer===nativePlayer&&!wasCanceled)recordLoad(loadEventInfo,mediaLoadData,error)}
         })
@@ -480,15 +503,14 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         }
         val railTarget=railNeeded.coerceIn(dp(96),dp(150));railColumn?.let{column->val lp=column.layoutParams as? LinearLayout.LayoutParams;if(lp!=null&&lp.width!=railTarget){lp.width=railTarget;column.layoutParams=lp}}
         val currentIndex=entries.indexOfFirst{(key,_)->if(key=="收藏频道")favoritesOnly else !favoritesOnly&&category==key}.coerceAtLeast(0)
-        val playingGroup=current?.takeIf{it.id!="cast"}?.group
         val hadFocus=rail.listView.hasFocus()
         val focusedIndex=rail.focusedPosition
         rail.onFocusChanged={position->entries.getOrNull(position)?.first?.let{selectGroup(it,false)}}
-        rail.setRows(entries.mapIndexed{index,(key,count)->
+        rail.setRows(entries.map{(key,count)->
             val label=if(key=="收藏频道")"收藏" else key.ifEmpty{"默认"}
-            com.tvbridge.browserui.UnifiedList.Row(label,value=count.toString(),checked=index>0&&playingGroup!=null&&key==playingGroup){
+            com.tvbridge.browserui.UnifiedList.Row(label,value=count.toString()){
+                if(!rail.listView.hasFocus())rail.listView.requestFocusFromTouch()
                 selectGroup(key,true)
-                drawerList.focusInitial()
             }
         },initialPosition=if(hadFocus)focusedIndex else currentIndex)
         if(hadFocus)rail.syncSelection()
@@ -585,6 +607,28 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         b.setOnFocusChangeListener{_,focus->if(focus){ui.removeCallbacks(hide);ui.postDelayed(hide,6000)}}
         b.setOnClickListener{run()};NativeUi.touchClicks(b);b.isFocusableInTouchMode=true;parent.addView(b,LinearLayout.LayoutParams(-2,dp(32)).apply{marginEnd=dp(8)});return b
     }
+    private fun refreshPlayingChannel(){
+        val old=current?.takeUnless{it.id=="cast"}?:return
+        val primary=repo.findChannel(old.id)
+        if(primary==null){
+            cancelRecovery()
+            releaseNativePlayer()
+            current=null
+            showEmptyCover()
+            return
+        }
+        val updated=repo.withBackups(primary)
+        if(old==updated&&routes.matchesPrimary(primary.streams.size))return
+        val url=old.streams.getOrNull(line)
+        line=routes.reconcile(updated,primary.streams.size,line)
+        current=updated
+        if(updated.streams.getOrNull(line)==url)return
+        val restart=!paused&&(nativePlayer?.playWhenReady==true||pendingRetry!=null)
+        cancelRecovery()
+        recovery.reset()
+        resetAttempt()
+        if(restart)startLine() else releaseNativePlayer()
+    }
     fun refresh(){
         pendingGroupSelect?.let{ui.removeCallbacks(it)};pendingGroupSelect=null
         if(!repo.isLoaded){
@@ -603,7 +647,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         val groupsNow=groupedChannels.keys.toList()
         if(lastSource!=active){lastSource=active;val playingGroup=current?.id?.let{repo.findChannel(it)?.group};category=playingGroup?.takeIf{it in groupsNow}?:groupsNow.firstOrNull{it.isNotEmpty()}?:""}
         else if(category !in groupsNow)category=groupsNow.firstOrNull{it.isNotEmpty()}?:""
-        if(current!=null&&current?.id!="cast"&&repo.findChannel(current!!.id)==null){cancelRecovery();nativePlayer?.stop();current=null;ui.removeCallbacks(timeout);showEmptyCover()}
+        refreshPlayingChannel()
         renderRail()
         renderChannels()
         if(current!=null)refreshTitle()
@@ -690,7 +734,8 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         return p
     }
 
-    fun play(channel:LiveChannel,full:Boolean=false){
+    fun play(original:LiveChannel,full:Boolean=false){
+        val channel=if(original.id=="cast")original else repo.withBackups(original)
         ui.removeCallbacks(commitChannel);pendingChannel=null
         if(externalPlayer&&(channel.id!="cast"||channel.streams!=current?.streams)){releaseCastPlayer();onCastInterrupted?.invoke()}
         if(current?.id==channel.id&&current?.streams==channel.streams){
@@ -702,22 +747,21 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
             return
         }
         if((current?.id=="cast")!=(channel.id=="cast"))buildControls(channel.id=="cast")
-        cancelRecovery();repo.rememberChannel(channel.id);current=channel;line=routes.begin(channel);recovery.reset();lastFailure="";resetAttempt();paused=false;drawer.visibility=View.GONE
+        cancelRecovery();repo.rememberChannel(channel.id);current=channel;line=routes.begin(channel,original.streams.size);recovery.reset();lastFailure="";resetAttempt();paused=false;drawer.visibility=View.GONE
         if(!favoritesOnly&&channel.id!="cast"&&channel.group!=category&&all.any{it.group==channel.group}){category=channel.group;refresh()}
-        else if(channel.id!="cast")renderRail()
         if(full)closePanels()
         startLine();drawerList.syncSelection()
     }
     private fun startLine(){
         val channel=current?:return;val url=channel.streams.getOrNull(line)?:return
-        cancelRecovery();playbackEpoch++;liveEdgeRetryDelay=300L
+        cancelRecovery();playbackEpoch++;windowRetries.reset();liveEdgeRetryDelay=300L
         if(afrEnabled)PlaybackFrameRate.clear(playerView)
         openedAt=SystemClock.elapsedRealtime()
         readySince=0
         ui.removeCallbacks(stablePlayback)
         bufferingAt=openedAt;mediaProgressAt=openedAt
         lastBufferedPosition=0
-        rebufferAt=null;ui.removeCallbacks(rebufferCover)
+        firstFrameMs=0;rebufferAt=null;ui.removeCallbacks(rebufferCover)
         multicastFor(if(paused)null else url)
         PlaybackDiagnostics.start(channel.name,url.substringBefore('|'),line)
         if(BuildConfig.DEBUG)android.util.Log.i("TVBridgeMetrics","open channel=${channel.name} line=$line host=${android.net.Uri.parse(url).host}")
@@ -734,7 +778,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
             PlaybackDiagnostics.update("sdkInt",Build.VERSION.SDK_INT)
             PlaybackDiagnostics.update("rtspTcp",attempts.rtspTcp)
             transfer=if(current?.id=="cast")null else NativePlayback.TransferProgress()
-            player.setMediaSource(NativePlayback.source(context,url,attempts,transfer));player.prepare();if(current?.id=="cast"&&parkedPosition>0){player.seekTo(parkedPosition);parkedPosition=0};player.playWhenReady=true;ui.postDelayed(timeout,20000);fullTitle.visibility=View.VISIBLE;ui.removeCallbacks(hide);ui.postDelayed(hide,1800)
+            player.setMediaSource(NativePlayback.source(context,url,attempts,transfer));player.prepare();if(current?.id=="cast"&&parkedPosition>0){player.seekTo(parkedPosition);parkedPosition=0};player.playWhenReady=true;ui.removeCallbacks(timeout);ui.postDelayed(timeout,bufferCheckDelay());fullTitle.visibility=View.VISIBLE;ui.removeCallbacks(hide);ui.postDelayed(hide,1800)
         }catch(t:Throwable){
             android.util.Log.w("TVBridgePlayer","startLine failed: ${t.javaClass.simpleName} ${t.message}")
             failLine()
@@ -749,6 +793,10 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     private fun cancelRecovery(){pendingRetry?.let{ui.removeCallbacks(it)};pendingRetry=null}
     private fun resyncLiveEdge() {
         val target = nativePlayer ?: return
+        if(!castOnly&&routes.hasAlternative(line)&&!windowRetries.retry(SystemClock.elapsedRealtime(),readySince)){
+            failLine()
+            return
+        }
         cancelRecovery()
         ui.removeCallbacks(timeout)
         ui.removeCallbacks(stablePlayback)
@@ -766,7 +814,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
             target.prepare()
             target.playWhenReady = true
             ui.removeCallbacks(timeout)
-            ui.postDelayed(timeout, 20_000)
+            ui.postDelayed(timeout,bufferCheckDelay())
         }.also { ui.postDelayed(it, liveEdgeRetryDelay) }
         liveEdgeRetryDelay = (liveEdgeRetryDelay * 2).coerceAtMost(5_000L)
     }
@@ -821,7 +869,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     private fun sources(){
         groupPopup?.dismiss();val entries=repo.sourceList()
         val activeNow=repo.activeSource();val selected=entries.firstOrNull{it.url==activeNow&&it.url!="local"};val labels=entries.map{"${it.name} · ${it.channels.size} 台"}+(if(selected!=null)listOf("更新订阅","删除当前源")else emptyList());val rowH=if(touchDevice)42 else 36
-        val unified=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(rowHeightDp=rowH,gapDp=0,paddingDp=8,panelBackground=false,rowPaddingDp=12,rowBackground={_,scale,_->PlaybackButtonStyle.listRowStateListLegacy(scale,16f)},checkDrawable={AppIcons.Vector("check"){Color.WHITE}}))
+        val unified=com.tvbridge.browserui.UnifiedList(context,NativeUi.scale(context),com.tvbridge.browserui.UnifiedList.Style(rowHeightDp=rowH,gapDp=0,paddingDp=8,panelBackground=false,rowPaddingDp=12,rowBackground={_,scale,_->PlaybackButtonStyle.listRowStateList(scale,16f)},checkDrawable={AppIcons.Vector("check"){Color.WHITE}}))
         unified.background=PlaybackButtonStyle.panelBackgroundLegacy(NativeUi.scale(context),18f)
         val maxVisible=((250-16)/rowH).coerceAtLeast(1)
         unified.setRows(labels.mapIndexed{index,label->
@@ -853,8 +901,17 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
         groupPopup=popup;groupList=unified
         popup.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         popup.isOutsideTouchable=true
-        popup.setOnDismissListener{if(groupPopup===popup){groupPopup=null;groupList=null;if(drawer.visibility==View.VISIBLE&&sourceButton.isShown)sourceButton.requestFocus()}}
+        val buttonBackground=sourceButton.background
+        popup.setOnDismissListener{
+            if(groupPopup===popup){
+                groupPopup=null
+                groupList=null
+                sourceButton.background=buttonBackground
+                if(drawer.visibility==View.VISIBLE&&sourceButton.isShown)sourceButton.requestFocus()
+            }
+        }
         popup.showAsDropDown(sourceButton,0,dp(4))
+        sourceButton.background=PlaybackButtonStyle.resting(NativeUi.scale(context),24f)
         unified.post{unified.focusInitial()}
     }
     private fun noteControlFocus(){val focused=controls.findFocus();if(focused?.tag is String)lastControlTag=focused.tag as String}
@@ -1120,6 +1177,15 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     fun releaseInBackground(){
         if(released||!paused||externalPlayer)return
         parkedPosition=if(current?.id=="cast")nativePlayer?.currentPosition?:parkedPosition else 0L
+        releaseNativePlayer()
+        playerView.videoSurfaceView.visibility=View.INVISIBLE
+    }
+    private fun releaseNativePlayer(){
+        multicastFor(null)
+        ui.removeCallbacks(timeout)
+        ui.removeCallbacks(stablePlayback)
+        ui.removeCallbacks(rebufferCover)
+        rebufferAt=null
         if(afrEnabled)PlaybackFrameRate.clear(playerView)
         playerView.player=null
         val previous=nativePlayer;nativePlayer=null;previous?.release()
@@ -1128,6 +1194,7 @@ class LivePanel(context:Context,private val repo:LiveRepository,private val exit
     fun resume(){
         if(released||!paused)return
         paused=false
+        playerView.videoSurfaceView.visibility=View.VISIBLE
         val channel=current?:return
         multicastFor(channel.streams.getOrNull(line))
         if(nativePlayer==null){

@@ -86,6 +86,15 @@ class GeckoBrowserActivity : Activity() {
         @Volatile private var snifferInstalled = false
         @Volatile private var activeActivity: GeckoBrowserActivity? = null
         @Volatile private var snifferPort: WebExtension.Port? = null
+        private var latestOwner = 0L
+        private val shutdownHandler = Handler(Looper.getMainLooper())
+        private val shutdown = Runnable {
+            if (activeActivity != null) return@Runnable
+            runCatching { sharedRuntime?.shutdown() }
+            sharedRuntime = null
+            snifferInstalled = false
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
         private val pageSequence = java.util.concurrent.atomic.AtomicInteger()
         @Volatile private var pendingWebCmd: JSONObject? = null
 
@@ -107,6 +116,26 @@ class GeckoBrowserActivity : Activity() {
                     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
                     val proxy = cm.getLinkProperties(cm.activeNetwork)?.httpProxy
                     if (proxy != null) { host = proxy.host.orEmpty(); port = proxy.port }
+                }
+            }
+            if (!validProxy(host, port) && Build.VERSION.SDK_INT < 23) {
+                runCatching {
+                    val raw = android.provider.Settings.Global.getString(context.contentResolver, android.provider.Settings.Global.HTTP_PROXY)?.trim().orEmpty()
+                    val colon = raw.lastIndexOf(':')
+                    if (colon > 0) {
+                        val h = raw.substring(0, colon).trim()
+                        val p = raw.substring(colon + 1).trim().toIntOrNull() ?: 0
+                        if (validProxy(h, p)) { host = h; port = p }
+                    }
+                }
+                if (!validProxy(host, port)) {
+                    runCatching {
+                        @Suppress("DEPRECATION")
+                        val h = android.net.Proxy.getDefaultHost()?.trim().orEmpty()
+                        @Suppress("DEPRECATION")
+                        val p = android.net.Proxy.getDefaultPort()
+                        if (validProxy(h, p)) { host = h; port = p }
+                    }
                 }
             }
             if (!validProxy(host, port)) return "prefs:\n  network.proxy.type: 0\n"
@@ -250,6 +279,7 @@ class GeckoBrowserActivity : Activity() {
     private var currentUrl = ""
     private var pageTitle = ""
     private var lastSniffed: SniffedStream? = null
+    private val subtitleUrls = linkedSetOf<String>()
     private val sniffedStreams = mutableListOf<SniffedStream>()
     private var domState = DomVideoState()
     private var pageEpoch = pageSequence.incrementAndGet()
@@ -378,10 +408,12 @@ class GeckoBrowserActivity : Activity() {
         webVideoControllable = false
         hideVideoBar()
         pageEpoch = pageSequence.incrementAndGet()
+        cancelHandoff()
         pendingWebCmd = null
         autoFullscreenEpoch = -1
         lastSniffed = null
         sniffedStreams.clear()
+        subtitleUrls.clear()
         domState = DomVideoState()
         pageTitle = ""
         root.removeCallbacks(pendingAutoTakeover)
@@ -393,6 +425,8 @@ class GeckoBrowserActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        shutdownHandler.removeCallbacks(shutdown)
+        owner = ++latestOwner
         applyImmersiveUi()
         updateLaunchOptions(intent)
         desktopMode = savedInstanceState?.getBoolean(EXTRA_DESKTOP, desktopMode) ?: desktopMode
@@ -430,6 +464,8 @@ class GeckoBrowserActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        shutdownHandler.removeCallbacks(shutdown)
+        owner = ++latestOwner
         exiting = false
         setIntent(intent)
         val previousHost = hostComponent
@@ -1196,10 +1232,30 @@ class GeckoBrowserActivity : Activity() {
         }
     }
 
+    private var pendingHandoff: Runnable? = null
+
+    private fun cancelHandoff() {
+        pendingHandoff?.let { root.removeCallbacks(it) }
+        pendingHandoff = null
+    }
+
     private fun switchToNativePlayback() {
+        if (pendingHandoff != null) return
+        if (snifferPort == null || !domState.hasVideo) return handoffCurrentStreams()
+        val epoch = pageEpoch
+        val handoff = Runnable {
+            cancelHandoff()
+            if (!isFinishing && !navigating && epoch == pageEpoch) handoffCurrentStreams()
+        }
+        pendingHandoff = handoff
+        root.postDelayed(handoff, 350L)
+        sendWebCmd("detect")
+    }
+
+    private fun handoffCurrentStreams() {
         val candidates = sniffedStreams.toList()
         val dom = domState.activeUrl.takeIf { it.startsWith("http") }
-        val all = (listOfNotNull(dom?.let { SniffedStream(it, currentUrl, "", "") }) + candidates)
+        val all = (listOfNotNull(dom?.let { candidates.firstOrNull { candidate -> candidate.url == it } ?: SniffedStream(it, currentUrl, "", "") }) + candidates)
             .distinctBy { it.url }
             .sortedBy { if (it.url.contains(".m3u8", true)) 0 else if (it.url.contains(".mpd", true)) 1 else 2 }
             .take(6)
@@ -1264,6 +1320,7 @@ class GeckoBrowserActivity : Activity() {
             publishRemoteState()
             videoSpeed = dom.rate
             loopVideo = dom.loop
+            if (dom.hasVideo && pendingHandoff != null) { pendingHandoff?.run(); return@runOnUiThread }
             refreshTakeoverButton()
             if (webVideoControllable && !dom.hasVideo && !isVideoFullscreen) {
                 webVideoControllable = false
@@ -1288,6 +1345,13 @@ class GeckoBrowserActivity : Activity() {
     private fun onStreamSniffed(stream: SniffedStream, epoch: Int) {
         runOnUiThread {
             if (isFinishing || navigating || epoch != pageEpoch) return@runOnUiThread
+            val path = stream.url.substringBefore('?').substringBefore('#')
+            if (path.endsWith(".vtt", true) || path.endsWith(".srt", true)) {
+                subtitleUrls.remove(stream.url)
+                subtitleUrls.add(stream.url)
+                if (subtitleUrls.size > 4) subtitleUrls.remove(subtitleUrls.first())
+                return@runOnUiThread
+            }
             lastSniffed = stream
             sniffedStreams.removeAll { it.url == stream.url }
             sniffedStreams.add(stream)
@@ -1739,6 +1803,11 @@ class GeckoBrowserActivity : Activity() {
             component = host
             putExtra(EXTRA_STREAM_URL, stream.url)
             putExtra("extra_stream_urls", org.json.JSONArray(streams.map { it.url }).toString())
+            putExtra("extra_stream_headers", org.json.JSONArray(streams.map {
+                org.json.JSONObject().put("Referer", it.referer.ifBlank { currentUrl }).put("Origin", it.origin)
+            }).toString())
+            putExtra("extra_subtitles", org.json.JSONArray(subtitleUrls).toString())
+            putExtra("extra_speed", domState.rate.toFloat())
             putExtra("extra_position_ms", domState.positionMs)
             putExtra(EXTRA_REFERER, stream.referer.ifBlank { currentUrl })
             putExtra(EXTRA_ORIGIN, stream.origin)
@@ -1758,6 +1827,7 @@ class GeckoBrowserActivity : Activity() {
             }
     }
 
+    private var owner = 0L
     private var exiting = false
     private val lifecycleHandler = Handler(Looper.getMainLooper())
     private val releaseInBackground = Runnable {
@@ -1789,13 +1859,8 @@ class GeckoBrowserActivity : Activity() {
         }
         session = null
         if (!preserveTask && !isFinishing) finish()
-        val kill = Runnable {
-            runCatching { sharedRuntime?.shutdown() }
-            sharedRuntime = null
-            snifferInstalled = false
-            android.os.Process.killProcess(android.os.Process.myPid())
-        }
-        if (delayMs > 0L) root.postDelayed(kill, delayMs) else kill.run()
+        if (owner != latestOwner) return
+        if (delayMs > 0L) shutdownHandler.postDelayed(shutdown, delayMs) else shutdown.run()
     }
 
     private fun recoverSession(failed: GeckoSession, reason: String) {
@@ -2456,6 +2521,8 @@ class GeckoBrowserActivity : Activity() {
         super.onResume()
         resumed = true
         lifecycleHandler.removeCallbacks(releaseInBackground)
+        shutdownHandler.removeCallbacks(shutdown)
+        if (owner != latestOwner) owner = ++latestOwner
         activeActivity = this
         attachRemote()
         refreshHostSettings(updateAuto = false)
@@ -2472,6 +2539,7 @@ class GeckoBrowserActivity : Activity() {
     }
 
     private fun cancelPendingUi() {
+        cancelHandoff()
         playlistPopup?.dismiss()
         playlistPopup = null
         toolsPopup?.dismiss()
@@ -2495,12 +2563,9 @@ class GeckoBrowserActivity : Activity() {
         }
         session = null
         super.onDestroy()
-        if (closing && !exiting) {
+        if (closing && !exiting && owner == latestOwner) {
             exiting = true
-            runCatching { sharedRuntime?.shutdown() }
-            sharedRuntime = null
-            snifferInstalled = false
-            android.os.Process.killProcess(android.os.Process.myPid())
+            shutdown.run()
         }
     }
 }

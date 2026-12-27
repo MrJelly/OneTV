@@ -59,13 +59,14 @@ object NativePlayback {
             .build()
     }
     class TransferProgress : TransferListener {
+        @Volatile var mediaUri:android.net.Uri?=null
         @Volatile var lastByteAt=0L
             private set
         override fun onTransferInitializing(source:DataSource,dataSpec:DataSpec,isNetwork:Boolean) {}
         override fun onTransferStart(source:DataSource,dataSpec:DataSpec,isNetwork:Boolean) {}
         override fun onTransferEnd(source:DataSource,dataSpec:DataSpec,isNetwork:Boolean) {}
         override fun onBytesTransferred(source:DataSource,dataSpec:DataSpec,isNetwork:Boolean,bytesTransferred:Int) {
-            if(isNetwork && bytesTransferred>0) lastByteAt=android.os.SystemClock.elapsedRealtime()
+            if(isNetwork && bytesTransferred>0 && dataSpec.uri==mediaUri) lastByteAt=android.os.SystemClock.elapsedRealtime()
         }
     }
     fun source(context:Context,url:String,attempt:PlaybackAttempts,progress:TransferProgress?=null):MediaSource {

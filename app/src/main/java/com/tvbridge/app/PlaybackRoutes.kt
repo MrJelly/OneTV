@@ -9,15 +9,33 @@ class PlaybackRoutes(context:Context) {
     private val failed = mutableSetOf<Int>()
     private var manualAvoid: Int? = null
 
-    fun begin(value: LiveChannel): Int {
+    private var primaryCount = 0
+
+    fun begin(value: LiveChannel, primary: Int = value.streams.size): Int {
+        primaryCount = primary
         channel = value
         failed.clear()
         manualAvoid = null
         val remembered = prefs.getString(PlaylistParser.digest(value.id),null)
-        return value.streams.indices.minByOrNull { index ->
+        return (0 until primaryCount).minByOrNull { index ->
             val key = PlaylistParser.digest(value.streams[index])
             scoreByKey(key, key == remembered)
         } ?: 0
+    }
+
+    fun matchesPrimary(count: Int) = count == primaryCount
+
+    fun reconcile(value: LiveChannel, primary: Int, index: Int): Int {
+        val old = channel ?: return begin(value, primary)
+        val retained = old.streams.getOrNull(index)?.let { value.streams.indexOf(it) } ?: -1
+        if (old.id != value.id || retained < 0) return begin(value, primary)
+        val misses = failed.mapNotNull { old.streams.getOrNull(it) }
+        failed.clear()
+        value.streams.forEachIndexed { i, url -> if (url in misses) failed.add(i) }
+        manualAvoid = manualAvoid?.let { value.streams.indexOf(old.streams[it]).takeIf { i -> i >= 0 } }
+        channel = value
+        primaryCount = primary
+        return retained
     }
 
     fun rendered(index: Int, firstFrameMs: Long = 0) {
@@ -32,6 +50,7 @@ class PlaybackRoutes(context:Context) {
             val average = if (previous == null || previous.latency == 0L) sampleMs else (previous.latency * 3 + sampleMs) / 4
             save(url, average, 0)
         }
+        if (index >= primaryCount) return
         val key = PlaylistParser.digest(value.id)
         val digest = PlaylistParser.digest(url)
         if (prefs.getString(key,null) == digest) return
@@ -40,6 +59,8 @@ class PlaybackRoutes(context:Context) {
         edit.putString(key,digest).apply()
     }
 
+    fun hasAlternative(index: Int) = channel?.streams?.indices?.any { it != index && it !in failed } == true
+
     fun next(index: Int): Int? {
         val value = channel ?: return null
         failed.add(index)
@@ -47,8 +68,9 @@ class PlaybackRoutes(context:Context) {
             val previous = sample(url)
             save(url, previous?.latency ?: 0, ((previous?.failures ?: 0) + 1).coerceAtMost(4))
         }
+        val preferPrimary = (0 until primaryCount).any { it !in failed && it != manualAvoid }
         return (1..value.streams.size).map { (index+it)%value.streams.size }
-            .filter { it !in failed }.minByOrNull { if (it == manualAvoid) Long.MAX_VALUE else score(value.streams[it], false) }
+            .filter { it !in failed && (!preferPrimary || it < primaryCount) }.minByOrNull { if (it == manualAvoid) Long.MAX_VALUE else score(value.streams[it], false) }
     }
 
     fun manual(previous: Int? = null) {

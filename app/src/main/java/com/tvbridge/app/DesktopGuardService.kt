@@ -80,11 +80,6 @@ class DesktopGuardService:AccessibilityService(){
         }
         fun showPowerMenu():Boolean =
             Build.VERSION.SDK_INT>=21 && instance?.performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)==true
-        fun performSystemAction(cmd:String):Boolean {
-            val s=instance?:return false
-            if(cmd=="home")s.ownHomeAt=SystemClock.uptimeMillis()
-            return PointerGestures.performGlobal(s,cmd)
-        }
         fun sourceSwitchStarted(){instance?.let{it.sourceGraceUntil=SystemClock.uptimeMillis()+3000;it.cancelWakeInputCheck()}}
         fun openStock(context:Context,component:ComponentName,direct:()->Boolean):Boolean {
             allowStockLauncher(true,component.packageName,context)
@@ -478,7 +473,7 @@ class DesktopGuardService:AccessibilityService(){
                 ui.removeCallbacks(switchHold);ui.postDelayed(switchHold,5500)
             }
             Intent.ACTION_SCREEN_ON->onWake()
-            Intent.ACTION_USER_UNLOCKED->onUserUnlocked()
+            Intent.ACTION_USER_UNLOCKED->if(DesktopTakeover.unlocked(this@DesktopGuardService))onUserUnlocked()
             Intent.ACTION_SCREEN_OFF->{
                 cancelWakeInputCheck()
                 screenOff=true

@@ -87,7 +87,9 @@ object GeckoPluginBridge {
         return runCatching { pm.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY) != null }.getOrDefault(false)
     }
 
-    fun installedVersion(context: Context): String? {
+    fun installedVersion(context: Context) = installedInfo(context)?.versionName
+
+    fun installedInfo(context: Context): android.content.pm.PackageInfo? {
         if (!isInstalled(context)) return null
         return runCatching {
             val pm = context.packageManager
@@ -97,7 +99,7 @@ object GeckoPluginBridge {
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(PLUGIN_PACKAGE, 0)
             }
-            info.versionName
+            info
         }.getOrNull()
     }
 

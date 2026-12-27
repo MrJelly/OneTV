@@ -164,7 +164,14 @@ object DesktopTakeover {
     }
     private var unlockWatch:BroadcastReceiver?=null
     private var unlockPoll:Runnable?=null
-    fun unlocked(context:Context)=Build.VERSION.SDK_INT<24||runCatching{(context.getSystemService(Context.USER_SERVICE) as? UserManager)?.isUserUnlocked==true}.getOrDefault(false)
+    fun unlocked(context:Context):Boolean {
+        if(Build.VERSION.SDK_INT<24)return true
+        return runCatching{
+            if((context.getSystemService(Context.USER_SERVICE) as? UserManager)?.isUserUnlocked!=true)return false
+            context.getSharedPreferences("startup",Context.MODE_PRIVATE)
+            true
+        }.getOrDefault(false)
+    }
     fun afterUnlock(context:Context){
         if (Looper.myLooper() != Looper.getMainLooper()) {
             val app = context.applicationContext
@@ -180,7 +187,7 @@ object DesktopTakeover {
             recover(app)
         }
         val receiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){
-            if(i.action!=Intent.ACTION_USER_UNLOCKED)return
+            if(i.action!=Intent.ACTION_USER_UNLOCKED||!unlocked(app))return
             done()
         }}
         Receivers.register(app,receiver,IntentFilter(Intent.ACTION_USER_UNLOCKED),androidx.core.content.ContextCompat.RECEIVER_EXPORTED)

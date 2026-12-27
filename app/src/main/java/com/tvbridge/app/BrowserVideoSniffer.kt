@@ -55,10 +55,7 @@ internal class BrowserVideoSniffer {
         return false
     }
 
-    fun subtitleUrls(nowMs: Long): List<String> = synchronized(entries) {
-        val cutoff = nowMs - ENTRY_TTL_MS
-        subtitleEntries.entries.filter { it.value >= cutoff }.sortedByDescending { it.value }.map { it.key }
-    }
+    fun subtitleUrls(): List<String> = synchronized(entries) { subtitleEntries.entries.sortedByDescending { it.value }.map { it.key } }
 
     fun mimeHint(url: String): String? {
         val kind = synchronized(entries) { entries[url]?.kind } ?: classify(url) ?: return null
@@ -214,7 +211,7 @@ internal class BrowserVideoSniffer {
         return ordered.take(MAX_CANDIDATES)
     }
 
-    fun playbackHeaders(url: String, pageUrl: String?): Map<String, String> {
+    fun playbackHeaders(url: String, pageUrl: String?, includeCookies: Boolean = true): Map<String, String> {
         val sniffed = synchronized(entries) { entries[url]?.headers ?: emptyMap() }
         val referer = headerIgnoreCase(sniffed, "Referer") ?: pageUrl?.takeIf { it.isNotBlank() }
         val origin = headerIgnoreCase(sniffed, "Origin")
@@ -222,6 +219,7 @@ internal class BrowserVideoSniffer {
         val result = LinkedHashMap<String, String>()
         if (referer != null) result["Referer"] = referer
         if (origin != null) result["Origin"] = origin
+        if (!includeCookies) return result
         val cookie = runCatching { android.webkit.CookieManager.getInstance().getCookie(url) }.getOrNull()
             ?: pageUrl?.let { runCatching { android.webkit.CookieManager.getInstance().getCookie(it) }.getOrNull() }
         if (!cookie.isNullOrBlank()) result["Cookie"] = cookie
@@ -403,7 +401,7 @@ internal class BrowserVideoSniffer {
 
         const val DOM_DETECT_JS = """
             (function(){
-              var activeUrl='',activeArea=-1,fallbackUrl='',fallbackArea=-1,hasBlob=false,playingLarge=false,jsUrls=[];
+              var activeUrl='',activeArea=-1,fallbackUrl='',fallbackArea=-1,hasBlob=false,playingLarge=false,jsUrls=[],chosen=null,rank=-1;
               function pushJs(arr){
                 if(!arr||!arr.length)return;
                 for(var i=0;i<arr.length;i++){
@@ -428,6 +426,8 @@ internal class BrowserVideoSniffer {
                   var area=(rect.width||0)*(rect.height||0);
                   var isPlaying=!v.paused&&!v.ended&&v.readyState>=2;
                   if(isPlaying&&(rect.width>=200||v.videoWidth>=320))playingLarge=true;
+                  var score=area+(isPlaying?1e12:0);
+                  if(score>=rank){chosen=v;rank=score;}
                   var u=videoSrc(v);
                   if(/^blob:/i.test(u)){hasBlob=true;continue;}
                   if(/^https?:\/\//i.test(u)){
@@ -444,7 +444,7 @@ internal class BrowserVideoSniffer {
                 }
               }
               scan(document,window,0);
-              return JSON.stringify({activeUrl:activeUrl,fallbackUrl:fallbackUrl,jsUrls:jsUrls,hasBlob:hasBlob,playingLarge:playingLarge});
+              return JSON.stringify({positionMs:chosen&&isFinite(chosen.duration)?Math.round(chosen.currentTime*1000):0,rate:chosen?chosen.playbackRate:1,activeUrl:activeUrl,fallbackUrl:fallbackUrl,jsUrls:jsUrls,hasBlob:hasBlob,playingLarge:playingLarge});
             })();
         """
     }
