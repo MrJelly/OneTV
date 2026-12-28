@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: test-build-${{ github.ref }}
@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   test-build:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/public-test' || startsWith(github.ref, 'refs/heads/release-')
+    if: github.repository == 'MrJelly/OneTV' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -82,10 +82,10 @@ jobs:
             cp "$apk" "dist/$name.apk"
           done
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
-      - name: Upload to prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag="test-$VERSION-${GITHUB_RUN_NUMBER}"
-          gh release create "$tag" --prerelease --title "OneTV $VERSION · Test ${GITHUB_RUN_NUMBER}" --notes "开发测试包（私有仓预发布，仅自己可见）。验证完成后可删除；正式发布仍走 v 标签流程。" dist/*
+      - name: Archive signed test APKs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: One-${{ env.VERSION }}-test-${{ github.run_number }}
+          retention-days: 7
+          if-no-files-found: error
+          path: dist/*

@@ -142,7 +142,7 @@ object PlaybackErrorClassifier {
     }
 
     fun retryDelayMs(classification: Classification, attempt: Int): Long? {
-        if (classification.kind != Kind.CONN_REFUSED) return null
+        if (classification.kind != Kind.CONN_REFUSED) return playbackRetryDelayMs(classification, attempt)
         if (classification.isLoopback) return null
         return CONN_REFUSED_RETRY_DELAYS_MS.getOrNull(attempt)
     }
@@ -150,7 +150,7 @@ object PlaybackErrorClassifier {
     fun playbackRetryDelayMs(classification: Classification, attempt: Int): Long? {
         if (classification.kind == Kind.CONN_REFUSED && classification.isLoopback) return null
         val transient = when (classification.kind) {
-            Kind.TIMEOUT, Kind.CONN_RESET, Kind.NETWORK, Kind.UNREACHABLE, Kind.CONN_REFUSED -> true
+            Kind.TIMEOUT, Kind.CONN_RESET, Kind.NETWORK, Kind.UNREACHABLE, Kind.CONN_REFUSED, Kind.DNS -> true
             Kind.HTTP -> (classification.httpStatusCode ?: 0) in 500..599
             else -> false
         }

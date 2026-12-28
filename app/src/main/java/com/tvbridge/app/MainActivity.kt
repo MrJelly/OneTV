@@ -57,7 +57,7 @@ class MainActivity:Activity() {
     private var pointerConnecting=false
     private val startupPrefs by lazy{getSharedPreferences("startup",MODE_PRIVATE)}
     private var screen="home"
-    private val screenSaver by lazy{HomeScreenSaver(this){visible&&screen=="home"&&!isCasting&&!NativeUi.isDialogShowing()}}
+    private val screenSaver by lazy{HomeScreenSaver(this){visible&&hasWindowFocus()&&screen=="home"&&!isCasting&&!NativeUi.isDialogShowing()}}
     private val bootRemotePrompt by lazy{BootRemotePrompt(this,root,
         {visible&&screen=="home"&&!isCasting&&startupDialog?.isShowing!=true&&!NativeUi.isDialogShowing()&&!InstallHandoff.active(this)},
         {if(::home.isInitialized)home.qrBitmap()else null},
@@ -632,10 +632,12 @@ class MainActivity:Activity() {
         }
         val code=when(cmd){"up"->KeyEvent.KEYCODE_DPAD_UP;"down"->KeyEvent.KEYCODE_DPAD_DOWN;"left"->KeyEvent.KEYCODE_DPAD_LEFT;"right"->KeyEvent.KEYCODE_DPAD_RIGHT;"ok"->KeyEvent.KEYCODE_DPAD_CENTER;else->return false}
         if(screen=="settings")ensureSettingsFocus()
-        if(screen=="home")return if(home.handleKey(code))true else NativeUi.move(root,cmd)
-        if(screen=="settings"){if(moveSettingsFocus(cmd))return true;dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,code));dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,code));return true}
-        if(NativeUi.pressKey(root,cmd))return true
-        dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,code));dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,code));return true
+        if(screen=="home" && cmd!="ok" && (home.handleKey(code)||NativeUi.move(root,cmd)))return true
+        if(screen=="settings" && moveSettingsFocus(cmd))return true
+        if(screen!="settings" && cmd!="ok" && NativeUi.pressKey(root,cmd))return true
+        val down=dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,code))
+        val up=dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,code))
+        return down||up
     }
     private fun requestGlobalPointer(){
         if(pointerConnecting||pointerSettingsRequest!=0||pointerSetupDialog?.isShowing==true)return
@@ -797,9 +799,7 @@ class MainActivity:Activity() {
         UiSounds.key(this,event)
         if(event.action==KeyEvent.ACTION_DOWN&&screen=="home"&&::home.isInitialized&&home.handleKey(event.keyCode))return true
         if(event.action==KeyEvent.ACTION_DOWN&&event.repeatCount==0&&screen=="home"&&event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER)&&::home.isInitialized&&home.visibility==View.VISIBLE){
-            val focus=currentFocus
-            val bad=focus==null||focus.visibility!=View.VISIBLE||!focus.isFocusable||!isInHome(focus)||focus===home
-            if(bad){home.focusFirst();return super.dispatchKeyEvent(event)}
+            home.ensureFocus()
         }
         if(event.action==KeyEvent.ACTION_DOWN&&screen=="home"&&event.keyCode==KeyEvent.KEYCODE_SETTINGS){showAppSettings();return true}
         if(event.action==KeyEvent.ACTION_DOWN&&screen=="home"&&event.keyCode==KeyEvent.KEYCODE_MENU){showAppSettings();return true}
@@ -828,12 +828,13 @@ class MainActivity:Activity() {
     private fun resumeLiveEntry(){if(::home.isInitialized&&screen=="liveSetup"&&Hub.live.isLoaded&&Hub.live.resumeChannel()!=null){showLive(false);livePanel?.command("liveFull","")}}
     private fun resumeHomeFront(){SystemControls.homeResumed();DesktopRecovery.setHomeInFront(this,true);if(startupPrefs.getBoolean("boot",false)&&!BootReceiver.arrivedThisBoot(this))BootReceiver.markArrived(this);DesktopGuardService.onOneResumed();desktopConnectionChanged()}
     override fun onPause(){if(!::root.isInitialized){handler.removeCallbacks(awaitStorage);super.onPause();return};pausedAtElapsed=android.os.SystemClock.elapsedRealtime();handler.removeCallbacks(homeBackExitDelay);bootRemotePrompt.pause();screenSaver.pause();ApkInstaller.attached(this)?.onPause();bootStability?.let{handler.removeCallbacks(it)};bootStability=null;startupDialog?.dismiss();visible=false;if(mirrorPanel!=null)AirPlayReceiver.disconnect();DesktopRecovery.setHomeInFront(this,false);DesktopGuardService.onOnePaused();handler.removeCallbacks(ticker);(castPanel?:livePanel)?.pause();super.onPause()}
-    private fun isInHome(view:View):Boolean{var current:View?=view;while(current!=null){if(current===home)return true;current=current.parent as? View};return false}
     override fun onWindowFocusChanged(hasFocus:Boolean){
         super.onWindowFocusChanged(hasFocus)
-        if(hasFocus&&screen=="home"&&!isCasting&&::home.isInitialized&&home.visibility==View.VISIBLE){
-            val focus=currentFocus
-            if(focus==null||focus.visibility!=View.VISIBLE||!focus.isFocusable||!isInHome(focus)){home.focusFirst()}
+        if(!hasFocus||!::home.isInitialized||screen!="home"||isCasting)return
+        screenSaver.input()
+        home.postOnAnimation{
+            if(visible&&hasWindowFocus()&&screen=="home"&&!isCasting&&home.isShown&&!NativeUi.isDialogShowing())
+                home.ensureFocus()
         }
     }
     override fun onStop(){livePanel?.releaseInBackground();super.onStop()}

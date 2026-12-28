@@ -245,10 +245,10 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     }
 
     init{setWillNotDraw(false);isFocusable=false;clipChildren=false
+        NativeUi.touchClicks(controlButton)
         controlButton.apply{text="";contentDescription="控制中心";id=generateViewId();isAllCaps=false;isFocusableInTouchMode=true;if(android.os.Build.VERSION.SDK_INT>=21)backgroundTintList=null;if(android.os.Build.VERSION.SDK_INT>=21)stateListAnimator=null;if(android.os.Build.VERSION.SDK_INT>=26)defaultFocusHighlightEnabled=false;setTextColor(Color.WHITE);setPadding(0,0,0,0);minWidth=0;minimumWidth=0;minHeight=0;minimumHeight=0;setOnClickListener{rememberedFocus="控制中心";settings.run()}}
         controlButton.setOnFocusChangeListener{_,focus->if(focus)rememberedFocus="控制中心";controlButton.animate().scaleX(if(focus)1.08f else 1f).scaleY(if(focus)1.08f else 1f).setDuration(120).start()}
         controlButton.nextFocusLeftId=controlButton.id;controlButton.nextFocusRightId=controlButton.id;controlButton.nextFocusUpId=controlButton.id
-        NativeUi.touchClicks(controlButton)
         plateView.isFocusable=false
         shelfView.isFocusable=false
         addView(shelfView)
@@ -900,7 +900,6 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
     }
     private val shadowPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val frostRect = RectF()
-    private val expandedShade = android.graphics.PorterDuffColorFilter(0x60000000, android.graphics.PorterDuff.Mode.SRC_OVER)
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -1147,6 +1146,12 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         if(minuteChanged)shelfView.invalidate()
         if(connectionChanged||minuteChanged)invalidate()
     }
+    fun ensureFocus(){
+        val focus=findFocus()
+        if(focus!=null&&focus.isShown&&focus.isEnabled&&focus.isFocusable&&
+            (focus===controlButton||focus is AppTileView&&tiles.getOrNull(focus.homeGridIndex)===focus))return
+        focusFirst()
+    }
     fun focusFirst(){
         val entry=rememberedFocus
         val target=when{
@@ -1154,7 +1159,8 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
             entry=="控制中心"->controlButton
             else->tiles.firstOrNull{tileKey(it)==entry}
         }
-        (target?:tiles.firstOrNull()?:controlButton).requestFocus()
+        if(target?.requestFocus()==true)return
+        if(tiles.firstOrNull()?.requestFocus()!=true)controlButton.requestFocus()
     }
     fun resetToInitial(){
         animateScrollTo(0f)
@@ -1214,9 +1220,7 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         if (frost != null) {
             frostRect.set(0f, 0f, width.toFloat(), height.toFloat())
             paint.alpha = (lift * 255).toInt().coerceIn(0, 255)
-            paint.colorFilter = expandedShade
             c.drawBitmap(frost, null, frostRect, paint)
-            paint.colorFilter = null
             paint.alpha = 255
         }
     }

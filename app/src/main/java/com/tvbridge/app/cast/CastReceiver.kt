@@ -115,7 +115,7 @@ object CastReceiver {
         }
         session = castSession
         port = playerPort
-        seedVolume(castSession)
+        syncDeviceVolume(castSession)
         castSession.setVolumeSink { applyDeviceVolume(it) }
         castSession.setMuteSink { applyDeviceMute(it) }
         castSession.addListener { registry.publish("avt", eventBody("avt")) }
@@ -133,7 +133,7 @@ object CastReceiver {
                 }, delay)
             }
         }
-        val router = SoapRouter(castSession)
+        val router = SoapRouter(castSession) { syncDeviceVolume(castSession) }
         val uuid = DeviceUuid.derive(androidId(app)) ?: "uuid:${UUID.randomUUID()}"
         val http = runCatching {
             ControlServer.startWithFallback(
@@ -308,12 +308,15 @@ object CastReceiver {
             baseUrl = Net.lanIpv4()?.let { "http://$it:$boundPort" }.orEmpty(),
         )
 
-    private fun seedVolume(castSession: CastSession) {
+    private fun syncDeviceVolume(castSession: CastSession) {
         val audio = audio ?: return
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-        castSession.setVolume(cur * 100 / max)
-        castSession.setMute(if (Build.VERSION.SDK_INT >= 23) audio.isStreamMute(AudioManager.STREAM_MUSIC) else lastLegacyMuted == true && (mutedAtLevel == null || cur == 0))
+        if (VolumeMath.mapPercentToSteps(castSession.volume, max) != cur) {
+            castSession.updateDeviceVolume((cur * 100 + max / 2) / max)
+        }
+        val muted = if (Build.VERSION.SDK_INT >= 23) audio.isStreamMute(AudioManager.STREAM_MUSIC) else lastLegacyMuted == true && (mutedAtLevel == null || cur == 0)
+        if (castSession.muted != muted) castSession.updateDeviceMute(muted)
     }
 
     private fun applyDeviceVolume(percent: Int) {

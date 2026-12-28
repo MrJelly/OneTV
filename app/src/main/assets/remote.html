@@ -942,13 +942,28 @@ select,#panel-live #channelGroup,#browserEngine,#browserSpeedChoice,#browserSour
 <dialog id="deleteFileDialog"><div class="dialog-header"><h2>删除电视上的文件？</h2><button class="dialog-close" data-close="deleteFileDialog" aria-label="关闭"><svg><use href="#close"/></svg></button></div><div class="dialog-body"><p id="deleteFileName"></p><button class="primary" id="confirmDeleteFile">删除</button><button class="secondary" data-close="deleteFileDialog">取消</button></div></dialog>
 <dialog id="settings"><div class="dialog-header"><h2>连接设置</h2><button class="dialog-close" data-close="settings" aria-label="关闭"><svg><use href="#close"/></svg></button></div><div class="dialog-body"><p id="serverAddress"></p><button class="secondary" id="retry">检查连接</button><button class="secondary" id="disconnect">断开连接</button></div></dialog>
 <dialog id="powerDialog"><div class="dialog-header"><h2>电视电源菜单</h2><button class="dialog-close" data-close="powerDialog" aria-label="关闭"><svg><use href="#close"/></svg></button></div><div class="dialog-body"><p>请在电视上确认关机。</p><button class="primary" id="confirmPower">打开电源菜单</button><button class="secondary" data-close="powerDialog">取消</button></div></dialog>
-<dialog id="remoteTextDialog" class="input-dialog"><div class="dialog-header"><h2>发送文字</h2><button class="dialog-close" data-close="remoteTextDialog" aria-label="关闭"><svg><use href="#close"/></svg></button></div><div class="dialog-body"><form id="remoteTextForm" class="remote-text"><label for="remoteText" hidden>文字输入</label><div class="split"><input id="remoteText" type="text" maxlength="2000" placeholder="先选中电视输入框" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send"><button id="sendRemoteText" class="primary compact">发送</button></div></form></div></dialog>
+<dialog id="remoteTextDialog" class="input-dialog"><div class="dialog-header"><h2>发送文字</h2><button class="dialog-close" data-close="remoteTextDialog" aria-label="关闭"><svg><use href="#close"/></svg></button></div><div class="dialog-body"><form id="remoteTextForm" class="remote-text"><label for="remoteText" hidden>文字输入</label><div class="split"><input id="remoteText" type="text" maxlength="2000" placeholder="先选中电视输入框" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send"><button id="sendRemoteText" class="primary compact">发送</button></div></form><button class="secondary compact" id="remoteOptions">跨应用遥控设置</button></div></dialog>
 <dialog id="weatherCityDialog" class="input-dialog"><div class="dialog-header"><h2>天气城市</h2><button class="dialog-close" data-close="weatherCityDialog" aria-label="关闭"><svg><use href="#close"/></svg></button></div><div class="dialog-body"><form id="weatherCityForm" class="remote-text"><div class="split"><input id="weatherCityQuery" type="search" maxlength="40" placeholder="输入城市名或拼音" autocomplete="off" enterkeyhint="search" aria-label="城市名" required><button class="primary compact" id="weatherCitySearch">搜索</button></div></form><p id="weatherCityState" role="status" aria-live="polite"></p><div id="weatherCityResults"></div><button class="secondary" id="weatherCityAuto">恢复 IP 自动定位</button></div></dialog>
 <dialog id="liveDialog" class="input-dialog"><div class="dialog-header"><h2>添加频道</h2><button class="dialog-close" data-close="liveDialog" aria-label="关闭"><svg><use href="#close"/></svg></button></div><div class="dialog-body"><form id="subscriptionForm"><label for="subscription">节目单订阅链接</label><div class="clear-field"><input id="subscription" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="HTTPS / HTTP / GitHub 链接" required><button type="button" class="input-clear" data-clear="subscription" aria-label="清空" hidden><svg aria-hidden="true"><use href="#close"/></svg></button></div><button class="primary">保存订阅到电视</button></form><div class="heading-row"><h2>从文件导入</h2></div><label class="drop" style="min-height:86px">选择节目单文件<span>M3U、TXT、JSON、PLS、CSV、XSPF · 最大 20 MB</span><input class="file-input" id="playlistFile" type="file" accept=".m3u,.m3u8,.txt,.json,.pls,.csv,.xspf"></label><form id="pasteForm" style="margin-top:18px"><label for="playlistText">或粘贴节目单内容</label><textarea id="playlistText" placeholder="频道名称,http://直播地址" required></textarea><button class="secondary">导入节目单</button></form><form id="directForm" style="margin-top:24px"><label for="directUrl">单个直播直链</label><div class="clear-field"><input id="directUrl" inputmode="url" autocapitalize="off" placeholder="HTTP / HTTPS / RTSP / UDP 地址" required><button type="button" class="input-clear" data-clear="directUrl" aria-label="清空" hidden><svg aria-hidden="true"><use href="#close"/></svg></button></div><label for="directName">频道名称</label><div class="clear-field"><input id="directName" placeholder="自定义直播" maxlength="100"><button type="button" class="input-clear" data-clear="directName" aria-label="清空" hidden><svg aria-hidden="true"><use href="#close"/></svg></button></div><button class="secondary">添加直链</button></form></div></dialog>
 <dialog id="browserChoices"><div class="dialog-header"><h2 id="browserChoicesTitle">频道／选集</h2><button class="dialog-close" data-close="browserChoices" aria-label="关闭"><svg><use href="#close"/></svg></button></div><div class="dialog-body" id="browserChoicesBody"></div></dialog>
 <dialog id="browserPreferencesDialog"><div class="dialog-header"><h2>网页设置</h2><button class="dialog-close" data-close="browserPreferencesDialog" aria-label="关闭"><svg><use href="#close"/></svg></button></div><div class="dialog-body"><button class="browser-setting" id="browserAutoFullscreen" aria-pressed="false"><span>自动全屏播放</span><span class="browser-setting-value">关闭</span></button><button class="browser-setting" id="browserDesktopMode" aria-pressed="false"><span>桌面网页</span><span class="browser-setting-value">关闭</span></button><p class="small-note">自动全屏：页面视频开始播放时自动全屏。桌面网页：以电脑版网页打开。</p><div class="browser-scale-actions"><button class="secondary compact" data-browser="browserFit">适配宽度</button><button class="secondary compact" data-browser="browserOriginal">原始比例</button></div></div></dialog>
 <dialog id="browserHistoryDialog"><div class="dialog-header"><h2>历史记录</h2><button class="dialog-close" data-close="browserHistoryDialog" aria-label="关闭"><svg><use href="#close"/></svg></button></div><div class="dialog-body"><div id="browserHistoryBody"></div><button class="secondary compact" id="browserHistoryClear">清空全部</button></div></dialog>
 <dialog id="sourceDialog"><div class="dialog-header"><h2>直播源</h2><button class="dialog-close" data-close="sourceDialog" aria-label="关闭"><svg><use href="#close"/></svg></button></div><div class="dialog-body"><div id="sourceList"></div><button class="secondary" id="addSource">添加频道</button></div></dialog>
+<dialog id="adbPairDialog">
+ <div class="dialog-header"><h2>跨应用遥控</h2><button class="dialog-close" data-close="adbPairDialog" aria-label="关闭"><svg><use href="#close"/></svg></button></div>
+ <div class="dialog-body">
+  <p>在设备上开启「One 光标遥控」。若方向键不响应，可将「One 手机输入」设为默认键盘。</p>
+  <button id="remoteAccessSetup" class="secondary">无障碍设置</button>
+  <button id="remoteImeSetup" class="secondary">输入法设置</button>
+ </div>
+ <form id="adbPairForm" class="dialog-body">
+  <p>在电视或手机的开发者选项中打开「无线调试」，选择「使用配对码配对设备」。保持该页面打开，输入六位配对码。</p>
+  <button type="button" id="remoteWirelessSetup" class="secondary">无线调试设置</button>
+  <input id="adbPairCode" aria-label="无线调试配对码" type="password" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" required placeholder="六位配对码">
+  <button type="submit">配对并连接</button>
+  <p id="adbPairState" role="status"></p>
+ </form>
+</dialog>
 <script>
 'use strict';
 const $=id=>document.getElementById(id),store={get(){try{return localStorage.getItem('tv-token')||sessionStorage.getItem('tv-token')||''}catch{try{return sessionStorage.getItem('tv-token')||''}catch{return ''}}},set(v){for(const name of ['localStorage','sessionStorage'])try{if(v)window[name].setItem('tv-token',v);else window[name].removeItem('tv-token')}catch{}}};
@@ -994,12 +1009,6 @@ async function ensurePad(status=null){
  })();
  try{return await padSync}finally{padSync=null}
 }
-let preparingAdb=false;
-function prepareRemote(){
- if(!token||document.hidden||tab!=='remote'||preparingAdb)return;
- preparingAdb=true;
- post('/command','adbPrepare',16000).catch(()=>{}).finally(()=>{preparingAdb=false});
-}
 async function check(){
  if(!token)return;
  if(checkPending)return checkPending;
@@ -1020,7 +1029,30 @@ async function check(){
 }
 async function pair(code){$('connecting').hidden=false;$('pairForm').hidden=true;try{token=await post('/pair',code);store.set(token);render();switchTab('remote');connection('online','已连接');if(await check())say('已连接电视，可以开始使用。')}catch(e){render();if(token)await check();else say(e.message,true)}finally{$('connecting').hidden=true;$('pairForm').hidden=false;}}
 $('retryConnection').onclick=async()=>{const button=$('retryConnection');button.disabled=true;try{if(await check())say('已重新连接');else if(token){if(++manualRetryFails>=3){token='';store.set('');render();say('电视地址可能已变化，请重新扫描电视上的二维码',true)}else say('暂时无法连接电视，请确认电视地址和网络。',true)}}finally{button.disabled=false}};
-async function command(cmd,value='',quiet=false){try{await post('/command',cmd+'\n'+value);if(!quiet)say(cmd==='livePlay'?'已在电视全屏打开频道。':'已执行');return true;}catch(e){say(e.message,true);return false;}}
+const adbPairDialog=$('adbPairDialog'),adbPairCode=$('adbPairCode');
+$('remoteOptions').onclick=()=>{
+ showRemoteText(false);
+ $('adbPairForm').hidden=true;
+ adbPairDialog.showModal();
+};
+$('remoteAccessSetup').onclick=()=>command('navigationSetup','accessibility',true);
+$('remoteImeSetup').onclick=()=>command('navigationSetup','keyboard',true);
+$('remoteWirelessSetup').onclick=()=>command('navigationSetup','wireless',true);
+adbPairDialog.onclose=()=>{adbPairCode.value='';$('adbPairState').textContent=''};
+$('adbPairForm').onsubmit=async event=>{
+ event.preventDefault();
+ const button=event.currentTarget.querySelector('button');
+ if(button.disabled)return;
+ button.disabled=true;
+ $('adbPairState').textContent='正在配对…';
+ try{
+  await post('/command','adbPair\n'+adbPairCode.value,25000);
+  adbPairDialog.close();
+  say('已连接，可以遥控其他应用');
+ }catch(e){$('adbPairState').textContent=e.message}
+ finally{button.disabled=false;adbPairCode.value=''}
+};
+async function command(cmd,value='',quiet=false){try{const result=await post('/command',cmd+'\n'+value);if(cmd==='ok'&&result==='已定位，请再按确认')say(result);else if(!quiet)say(cmd==='livePlay'?'已在电视全屏打开频道。':'已执行');return true;}catch(e){if(e.message==='adbPairRequired'||e.message==='navigationSetupRequired'){$('adbPairForm').hidden=e.message!=='adbPairRequired';if(!adbPairDialog.open)adbPairDialog.showModal()}else say(e.message,true);return false;}}
 
 let weatherRequest=0;
 async function selectWeatherCity(city){
@@ -1078,8 +1110,10 @@ async function queueRemoteKey(key){
   const session=token;
   try{
     while(pendingRemoteKeys.length&&session&&token===session){
+      const started=performance.now();
       if(!await command(pendingRemoteKeys.shift(),'',true))break;
-      await new Promise(resolve=>setTimeout(resolve,45));
+      const remaining=45-(performance.now()-started);
+      if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));
     }
   }finally{
     pendingRemoteKeys.length=0;
@@ -1335,7 +1369,7 @@ function syncLiveFooter(){
  document.documentElement.style.setProperty('--live-content-inset',Math.ceil(inset)+'px');
 }
 if(window.ResizeObserver){const footerObserver=new ResizeObserver(syncLiveFooter);footerObserver.observe(document.querySelector('.live-actions'));footerObserver.observe($('tabs'));}else window.addEventListener('resize',syncLiveFooter);
-function switchTab(next){tab=next;document.body.dataset.page=next;document.querySelectorAll('[data-tab]').forEach(b=>{const selected=b.dataset.tab===next;b.setAttribute('aria-selected',String(selected));$('panel-'+b.dataset.tab).hidden=!selected;});window.scrollTo(0,0);if(next==='files')loadFiles();if(next==='live'){loadLive();syncLiveFooter();}if(next==='apps'){loadApps();check();}if(next==='remote'){check();prepareRemote()}}
+function switchTab(next){tab=next;document.body.dataset.page=next;document.querySelectorAll('[data-tab]').forEach(b=>{const selected=b.dataset.tab===next;b.setAttribute('aria-selected',String(selected));$('panel-'+b.dataset.tab).hidden=!selected;});window.scrollTo(0,0);if(next==='files')loadFiles();if(next==='live'){loadLive();syncLiveFooter();}if(next==='apps'){loadApps();check();}if(next==='remote'){check()}}
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>queueRemoteKey(b.dataset.c));document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
 $('pairForm').onsubmit=e=>{e.preventDefault();pair($('pin').value)};
 $('retry').onclick=async()=>{await check();say(document.body.dataset.connection==='online'?'已连接':'连接中断')};
@@ -1623,7 +1657,7 @@ $('playlistFile').onchange=async()=>{const file=$('playlistFile').files[0];if(!f
 $('directForm').onsubmit=async e=>{e.preventDefault();const body='liveDirect\n'+JSON.stringify({name:$('directName').value,url:$('directUrl').value});if(await liveJob('/command',body,e.submitter||e.target.querySelector('button'),'保存中'))$('liveDialog').close();};
 $('sourcesButton').onclick=async()=>{await loadLive();$('sourceList').replaceChildren(...liveData.sources.map(s=>{const section=document.createElement('div');section.className='section glass';const title=document.createElement('h2');title.textContent=(s.name)+' · '+s.count+' 个频道';const controls=document.createElement('div');controls.className='split';const choose=document.createElement('button');choose.className='secondary compact';choose.textContent=s.url===liveData.active?'使用中':'切换';choose.disabled=s.url===liveData.active;choose.onclick=async()=>{if(await command('liveSource',s.url,true)){$('sourceDialog').close()}await loadLive()};controls.append(choose);if(s.url!=='local'){const update=document.createElement('button');update.className='secondary compact';update.textContent='更新频道';update.onclick=()=>liveJob('/live/subscribe',s.url);controls.append(update)}const remove=document.createElement('button');remove.className='text-button';remove.textContent='删除';remove.onclick=async()=>{if(confirm('删除这个直播源？')){if(await command('liveRemove',s.url,true))section.remove();await loadLive()}};controls.append(remove);section.append(title,controls);return section}));openDialog('sourceDialog');};
 
-function resumeConnection(){resetPad();if(!document.hidden){check();prepareRemote()}}
+function resumeConnection(){resetPad();if(!document.hidden){check()}}
 document.addEventListener('visibilitychange',resumeConnection);window.addEventListener('pageshow',resumeConnection);window.addEventListener('online',resumeConnection);setInterval(()=>{if(!document.hidden&&token){if(tab!=='remote'||!browserMode)check();if(tab==='files'&&!activeUpload)loadFiles(true);if(tab==='live'&&!liveSwitching)loadLive();if(tab==='apps')loadApps()}},6000);
 render();switchTab('remote');
 (async()=>{

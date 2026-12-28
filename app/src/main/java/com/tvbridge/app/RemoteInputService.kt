@@ -32,6 +32,17 @@ class RemoteInputService:InputMethodService(){
     companion object {
         @Volatile private var active=WeakReference<RemoteInputService>(null)
         val isActive:Boolean get()=active.get()?.editing==true
+        fun sendNavigationKey(code: Int): Boolean {
+            val connection = active.get()?.currentInputConnection ?: return false
+            val time = SystemClock.uptimeMillis()
+            val sent = runCatching {
+                connection.sendKeyEvent(KeyEvent(time, time, KeyEvent.ACTION_DOWN, code, 0))
+            }.getOrDefault(false)
+            if (!sent) return false
+            runCatching { connection.sendKeyEvent(KeyEvent(time, time, KeyEvent.ACTION_UP, code, 0)) }
+            return true
+        }
+
         fun commit(text:String,waitMs:Long=2000):Boolean {
             if(!RemoteText.valid(text))return false
             if(Looper.myLooper()==Looper.getMainLooper())return active.get()?.insert(text)==true

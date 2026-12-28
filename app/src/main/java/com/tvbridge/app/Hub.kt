@@ -36,10 +36,54 @@ object Hub {
     }
     val pointerInputReady:Boolean get()=PointerGestures.ready||adb.ready
 
+    private fun isNavigationKey(cmd: String) = RemoteNavigation.keyCode(cmd) != 0
+
     private fun systemKey(cmd:String):Boolean {
+        if (adb.ready) {
+            if (adb.command(cmd)) return true
+            textMessage.set(adb.message)
+            return false
+        }
+        if (isNavigationKey(cmd)) {
+            val task = FutureTask { RemoteNavigation.dispatch(cmd) }
+            when (val result = runOnMain(task)) {
+                RemoteNavigation.Result.SENT, RemoteNavigation.Result.FOCUSED -> {
+                    textMessage.set(if (result == RemoteNavigation.Result.FOCUSED && cmd == "ok")
+                        "已定位，请再按确认" else "按键已发送")
+                    return true
+                }
+                RemoteNavigation.Result.UNHANDLED -> Unit
+                null -> {
+                    textMessage.set("遥控按键未完成，请重试")
+                    return false
+                }
+            }
+        }
         if(adb.tryAutoConnect()&&adb.command(cmd))return true
-        textMessage.set(adb.message.ifBlank{"请先在 One 中授权 ADB 系统遥控"})
+        textMessage.set(when {
+            adb.needsPairing -> "adbPairRequired"
+            isNavigationKey(cmd) && !adb.ready -> "navigationSetupRequired"
+            else -> adb.message
+        })
         return false
+    }
+
+    private fun <T> runOnMain(task: FutureTask<T>): T? {
+        if (!main.post(task)) return null
+        return try {
+            task.get(3, TimeUnit.SECONDS)
+        } catch (_: ExecutionException) {
+            null
+        } catch (_: TimeoutException) {
+            task.cancel(false)
+            main.removeCallbacks(task)
+            null
+        } catch (_: InterruptedException) {
+            task.cancel(false)
+            main.removeCallbacks(task)
+            Thread.currentThread().interrupt()
+            null
+        }
     }
 
     private fun pointerCommand(app:Context,cmd:String,value:String):Boolean{
@@ -57,12 +101,11 @@ object Hub {
                 }
             }
             if(!GlobalPointer.enabled||!pointerInputReady)return@FutureTask false
-            val local=activity?.visible==true||BrowserActivity.active!=null
             if(cmd=="touchClick"){
                 val (x,y)=GlobalPointer.position()
                 val browser=BrowserActivity.active
                 if(browser!=null){browser.pointerClick(x,y);return@FutureTask true}
-                sendInput={(local&&PointerGestures.tap(x,y)==true)||(adb.tryAutoConnect()&&adb.pointerTap(x,y))}
+                sendInput={(PointerGestures.tap(x,y)==true)||(adb.tryAutoConnect()&&adb.pointerTap(x,y))}
             }else{
                 val parts=value.split(',')
                 if(parts.size!=2)return@FutureTask false
@@ -71,23 +114,11 @@ object Hub {
                 if(!dx.isFinite()||!dy.isFinite())return@FutureTask false
                 if(cmd=="touchMove")return@FutureTask GlobalPointer.move(dx,dy)
                 val points=GlobalPointer.scroll(dx,dy)
-                sendInput={(local&&PointerGestures.scroll(points)==true)||(adb.tryAutoConnect()&&adb.pointerScroll(points))}
+                sendInput={(PointerGestures.scroll(points)==true)||(adb.tryAutoConnect()&&adb.pointerScroll(points))}
             }
             true
         }
-        if(!main.post(input))return false
-        val accepted=try{
-            input.get(3,TimeUnit.SECONDS)
-        }catch(_:TimeoutException){
-            input.cancel(false)
-            main.removeCallbacks(input)
-            return false
-        }catch(_:InterruptedException){
-            input.cancel(false)
-            main.removeCallbacks(input)
-            Thread.currentThread().interrupt()
-            return false
-        }catch(_:ExecutionException){return false}
+        val accepted=runOnMain(input) ?: return false
         return accepted&&(sendInput?.invoke()?:true)
     }
     @Synchronized private fun startBlocking(context:Context){
@@ -191,6 +222,24 @@ object Hub {
                     }
                     return@LanServer done.await(5,TimeUnit.SECONDS)&&played
                 }
+                if (cmd == "navigationSetup") {
+                    val settings = when (value) {
+                        "accessibility" -> android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS
+                        "keyboard" -> android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS
+                        "wireless" -> android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+                        else -> return@LanServer false
+                    }
+                    return@LanServer runCatching {
+                        app.startActivity(Intent(settings).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true
+                    }.getOrDefault(false)
+                }
+                if(cmd=="adbPair"){
+                    val paired = adb.pairWireless(value)
+                    if(!paired)textMessage.set(adb.message)
+                    else main.post{RemoteHostService.ensureStarted(app,"adb_connect")}
+                    return@LanServer paired
+                }
                 if(cmd=="adbPrepare")return@LanServer adb.tryAutoConnect()
                 if(cmd=="adbConnect"){val connected=adb.connect(value.toIntOrNull()?:5555);if(connected)main.post{RemoteHostService.ensureStarted(app,"adb_connect")};return@LanServer connected}
                 if(cmd=="adbDisconnect"){
@@ -256,12 +305,16 @@ object Hub {
                     if(ok)main.post{activity?.liveUpdated(cmd=="liveSource")}
                     return@LanServer ok
                 }
-                if(activity?.visible!=true&&BrowserActivity.active==null&&GeckoPluginBridge.remoteState==null&&cmd in setOf("up","down","left","right","ok","back","menu","home","recents")){
+                val navigation = isNavigationKey(cmd)
+                if(activity?.visible!=true&&BrowserActivity.active==null&&GeckoPluginBridge.remoteState==null&&navigation){
                     return@LanServer systemKey(cmd)
                 }
                 val done=CountDownLatch(1);var result=false
+                var localNavigation=false
                 main.post{try{
                     val a=activity
+                    val localWindow=a?.visible==true&&(a.hasWindowFocus()||NativeUi.isDialogShowing()||a.hasRemotePopup())
+                    localNavigation=navigation&&cmd!="recents"&&(localWindow||BrowserActivity.active!=null)
                     result=when {
                         cmd=="volumeMute"->{
                             val audio=app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -303,18 +356,23 @@ object Hub {
                         BrowserActivity.active?.remoteCommand(cmd,value)==true->true
                         cmd=="home"&&a?.returnToOneHome()==true->true
                         cmd=="home"&&a?.visible==true->{a.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME));true}
-                        a?.visible==true&&(a.hasWindowFocus()||NativeUi.isDialogShowing()||a.hasRemotePopup())&&cmd !in setOf("home","recents","power")->a.command(cmd,value)
+                        localWindow&&a!=null&&cmd !in setOf("home","recents","power")->a.command(cmd,value)
                         else->false
                     }
                 }catch(_:Exception){result=false}finally{done.countDown()}}
                 if(!done.await(5,TimeUnit.SECONDS))return@LanServer false
                 if(cmd=="inputText"){
                     if(result){textMessage.set("已输入到电视");return@LanServer true}
-                    if((activity?.visible==true||BrowserActivity.active!=null)&&RemoteInputService.isActive&&RemoteInputService.commit(value,500)){textMessage.set("已输入到电视");return@LanServer true}
+                    if(RemoteInputService.isActive&&RemoteInputService.commit(value,500)){textMessage.set("已输入到电视");return@LanServer true}
                     if(adb.tryAutoConnect()){val ok=adb.sendText(value);textMessage.set(adb.message);return@LanServer ok}
                     return@LanServer false
                 }
-                if(result){return@LanServer true}
+                if(result)return@LanServer true
+                if(localNavigation){
+                    if(cmd!="ok")return@LanServer true
+                    textMessage.set("当前控件无法确认，请先选择目标")
+                    return@LanServer false
+                }
                 if(cmd.startsWith("browser")){return@LanServer false}
                 systemKey(cmd)
             }.also{s->

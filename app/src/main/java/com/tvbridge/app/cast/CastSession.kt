@@ -207,7 +207,7 @@ class CastSession(
     fun pause() {
         val next: TransportState? = synchronized(lock) {
             when (state) {
-                TransportState.PLAYING, TransportState.PAUSED_PLAYBACK -> {
+                TransportState.PLAYING, TransportState.PAUSED_PLAYBACK, TransportState.TRANSITIONING -> {
                     port.pause()
                     markElapsedPausedLocked()
                     state = TransportState.PAUSED_PLAYBACK
@@ -332,10 +332,10 @@ class CastSession(
             if (isLive() && playbackSpeed != PlaybackSpeedPolicy.DEFAULT_SPEED) {
                 resetPlaybackSpeedLocked()
             }
+            val pending = pendingSeekMs
+            pendingSeekMs = null
+            if (pending != null && !isLive()) port.seekTo(pending)
             if (state == TransportState.TRANSITIONING) {
-                val pending = pendingSeekMs
-                pendingSeekMs = null
-                if (pending != null && !isLive()) port.seekTo(pending)
                 state = TransportState.PLAYING
                 state
             } else {
@@ -440,22 +440,30 @@ class CastSession(
         elapsedRunningSinceMs = null
     }
 
-    fun setVolume(percent: Int) {
+    fun setVolume(percent: Int) = updateVolume(percent, true)
+
+    internal fun updateDeviceVolume(percent: Int) = updateVolume(percent, false)
+
+    private fun updateVolume(percent: Int, apply: Boolean) {
         val clamped = VolumeMath.clampPercent(percent)
         val currentMuted = synchronized(lock) {
             volume = clamped
             muted
         }
-        volumeSink?.onVolumeChanged(clamped)
+        if (apply) volumeSink?.onVolumeChanged(clamped)
         audioListeners.forEach { it.onAudioChanged(clamped, currentMuted) }
     }
 
-    fun setMute(mute: Boolean) {
+    fun setMute(mute: Boolean) = updateMute(mute, true)
+
+    internal fun updateDeviceMute(mute: Boolean) = updateMute(mute, false)
+
+    private fun updateMute(mute: Boolean, apply: Boolean) {
         val currentVol = synchronized(lock) {
             muted = mute
             volume
         }
-        muteSink?.onMuteChanged(mute)
+        if (apply) muteSink?.onMuteChanged(mute)
         audioListeners.forEach { it.onAudioChanged(currentVol, mute) }
     }
 

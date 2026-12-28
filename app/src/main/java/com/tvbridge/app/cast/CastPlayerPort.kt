@@ -42,7 +42,6 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
     @Volatile private var lastUri: String? = null
     @Volatile private var latestRequestedGeneration: Long = -1L
     private var boundPlayerGeneration: Long = -1L
-    private var retryCountForGeneration: Int = 0
     private var playbackRetryCount: Int = 0
     private var lastPlaybackRetryPositionMs: Long? = null
     private var pendingRetryResumeMs: Long? = null
@@ -76,7 +75,6 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
             when (state) {
                 Player.STATE_READY -> {
                     cancelPendingRetry()
-                    retryCountForGeneration = 0
                     recoveringLiveWindow = false
                     val p = exoPlayer ?: return
                     refreshCacheFrom(p)
@@ -115,7 +113,6 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
             if (isDecoderError(error) && softwareTracks != 3 && NativePlayback.softwareAvailable()) {
                 Log.i(TAG, "decoder error, rebuild with software tracks gen=$gen")
                 softwareTracks = 3
-                retryCountForGeneration = 0
                 rebuildAndPrepare(uri, cachedPositionMs)
                 return
             }
@@ -129,37 +126,30 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
                 return
             }
             val classification = classifyError(error, uri)
-            val sessionState = session?.state
-            val midPlayback = sessionState == TransportState.PLAYING ||
-                sessionState == TransportState.PAUSED_PLAYBACK
-            val lastRetryPositionMs = lastPlaybackRetryPositionMs
-            if (midPlayback && lastRetryPositionMs != null &&
-                cachedPositionMs - lastRetryPositionMs > PLAYBACK_RETRY_PROGRESS_RESET_MS) {
+            val state = session?.state
+            val loading = state == TransportState.TRANSITIONING
+            val playing = state == TransportState.PLAYING || state == TransportState.PAUSED_PLAYBACK
+            val lastPosition = lastPlaybackRetryPositionMs
+            if (lastPosition != null && cachedPositionMs - lastPosition >= PLAYBACK_RETRY_PROGRESS_RESET_MS) {
                 playbackRetryCount = 0
             }
-            val delayMs = when (sessionState) {
-                TransportState.TRANSITIONING ->
-                    PlaybackErrorClassifier.retryDelayMs(classification, retryCountForGeneration)
-                TransportState.PLAYING, TransportState.PAUSED_PLAYBACK ->
-                    PlaybackErrorClassifier.playbackRetryDelayMs(classification, playbackRetryCount)
+            val delayMs = when {
+                loading -> PlaybackErrorClassifier.retryDelayMs(classification, playbackRetryCount)
+                playing -> PlaybackErrorClassifier.playbackRetryDelayMs(classification, playbackRetryCount)
                 else -> null
             }
             if (delayMs != null && gen == latestRequestedGeneration) {
                 cancelPendingRetry()
-                if (midPlayback) {
-                    playbackRetryCount++
-                    lastPlaybackRetryPositionMs = cachedPositionMs
-                    pendingRetryResumeMs = cachedPositionMs
-                } else {
-                    retryCountForGeneration++
-                }
+                playbackRetryCount++
+                lastPlaybackRetryPositionMs = cachedPositionMs
+                pendingRetryResumeMs = cachedPositionMs
                 val task = Runnable {
                     pendingRetry = null
                     val resumeMs = pendingRetryResumeMs ?: 0L
                     pendingRetryResumeMs = null
                     if (!released && gen == latestRequestedGeneration && gen == boundPlayerGeneration &&
                         gen == session?.mediaGeneration()) {
-                        prepareSourceOnMain(uri, resumeMs, session?.state != TransportState.PAUSED_PLAYBACK)
+                        prepareSourceOnMain(uri, resumeMs)
                     }
                 }
                 pendingRetry = task
@@ -231,7 +221,6 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
         main.post {
             if (released || gen != latestRequestedGeneration || gen != session?.mediaGeneration()) return@post
             cancelPendingRetry()
-            retryCountForGeneration = 0
             playbackRetryCount = 0
             lastPlaybackRetryPositionMs = null
             recoveringLiveWindow = false
@@ -280,7 +269,6 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
             if (released) return@post
             main.removeCallbacks(poller)
             cancelPendingRetry()
-            retryCountForGeneration = 0
             playbackRetryCount = 0
             lastPlaybackRetryPositionMs = null
             boundPlayerGeneration = -1L
@@ -340,7 +328,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
             p.setPlaybackSpeed(session?.playbackSpeed ?: 1.0f)
             if (positionMs > 0L) p.seekTo(positionMs)
             p.prepare()
-            p.playWhenReady = true
+            p.playWhenReady = session?.state != TransportState.PAUSED_PLAYBACK
         }
     }
 
@@ -352,14 +340,14 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
         }
     }
 
-    private fun prepareSourceOnMain(uri: String, startPositionMs: Long = 0L, playWhenReady: Boolean = true) {
+    private fun prepareSourceOnMain(uri: String, startPositionMs: Long = 0L) {
         val p = obtain()
         openedAtMs = SystemClock.elapsedRealtime()
         p.setMediaSource(mediaSource(uri, chosenMime))
         p.setPlaybackSpeed(session?.playbackSpeed ?: 1.0f)
         if (startPositionMs > 0L) p.seekTo(startPositionMs)
         p.prepare()
-        p.playWhenReady = playWhenReady
+        p.playWhenReady = session?.state != TransportState.PAUSED_PLAYBACK
     }
 
     private fun dataSources(): DataSource.Factory {
@@ -464,6 +452,6 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
         private const val POLL_MS = 500L
         private const val CONNECT_TIMEOUT_MS = 8000
         private const val READ_TIMEOUT_MS = 8000
-        private const val PLAYBACK_RETRY_PROGRESS_RESET_MS = 60_000L
+        private const val PLAYBACK_RETRY_PROGRESS_RESET_MS = 3_000L
     }
 }

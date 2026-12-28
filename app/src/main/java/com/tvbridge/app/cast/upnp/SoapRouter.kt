@@ -4,7 +4,7 @@ import com.tvbridge.app.cast.CastSession
 import com.tvbridge.app.cast.PlaybackSpeedPolicy
 import com.tvbridge.app.cast.TransportActions
 
-class SoapRouter(private val session: CastSession) {
+class SoapRouter(private val session: CastSession, private val syncAudio: () -> Unit = {}) {
 
     data class Result(val httpStatus: Int, val body: String)
 
@@ -69,12 +69,20 @@ class SoapRouter(private val session: CastSession) {
             ok(action, UpnpService.AVT)
         }
         "Seek" -> {
-            val unit = args["Unit"] ?: ""
-            val target = args["Target"]
-            if ((unit == "REL_TIME" || unit == "ABS_TIME") && target != null) {
-                UpnpTime.parseHmsToMs(target)?.let { session.seekTo(it) }
+            val unit = args["Unit"]
+            if (unit != "REL_TIME" && unit != "ABS_TIME") {
+                Result(500, SoapResponses.fault(710, "Seek mode not supported"))
+            } else {
+                val target = UpnpTime.parseHmsToMs(args["Target"])
+                if (target == null) {
+                    Result(500, SoapResponses.fault(711, "Illegal seek target"))
+                } else if (session.currentUri == null || session.isLive()) {
+                    Result(500, SoapResponses.fault(701, "Transition not available"))
+                } else {
+                    session.seekTo(target)
+                    ok(action, UpnpService.AVT)
+                }
             }
-            ok(action, UpnpService.AVT)
         }
         "GetPositionInfo" -> Result(
             200,
@@ -121,14 +129,20 @@ class SoapRouter(private val session: CastSession) {
             }
             ok(action, UpnpService.RCS)
         }
-        "GetVolume" -> Result(200, SoapResponses.getVolume(session.volume))
+        "GetVolume" -> {
+            syncAudio()
+            Result(200, SoapResponses.getVolume(session.volume))
+        }
         "SetMute" -> {
             if (isMasterChannel(args["Channel"])) {
                 parseUpnpBoolean(args["DesiredMute"])?.let { session.setMute(it) }
             }
             ok(action, UpnpService.RCS)
         }
-        "GetMute" -> Result(200, SoapResponses.getMute(session.muted))
+        "GetMute" -> {
+            syncAudio()
+            Result(200, SoapResponses.getMute(session.muted))
+        }
         "ListPresets" -> Result(200, SoapResponses.listPresets())
         "SelectPreset" -> ok(action, UpnpService.RCS)
         "GetVolumeDBRange" -> Result(200, SoapResponses.getVolumeDbRange())

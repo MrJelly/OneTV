@@ -18,8 +18,14 @@ import java.util.concurrent.TimeUnit
 class PointerGestures : AccessibilityService() {
     companion object {
         @Volatile private var bound: PointerGestures? = null
-        val ready: Boolean get() = bound != null
-        val overlayContext: Context? get() = bound
+        val ready: Boolean get() = Build.VERSION.SDK_INT >= 24 && bound != null &&
+            ((bound?.serviceInfo?.capabilities ?: 0) and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0
+        val overlayContext: Context? get() = if (ready) bound else null
+
+        internal fun navigate(keyCode: Int): RemoteNavigation.Result {
+            val service = bound ?: return RemoteNavigation.Result.UNHANDLED
+            return RemoteNavigation.perform(service, keyCode)
+        }
 
         @WorkerThread
         fun tap(x: Int, y: Int): Boolean? =
@@ -35,6 +41,7 @@ class PointerGestures : AccessibilityService() {
         @Synchronized
         private fun send(x: Int, y: Int, endX: Int, endY: Int, duration: Long): Boolean? {
             if (Build.VERSION.SDK_INT < 24 || Looper.myLooper() == Looper.getMainLooper()) return null
+            if (!ready) return null
             val service = bound ?: return null
             val path = Path().apply {
                 moveTo(x.toFloat(), y.toFloat())
@@ -46,11 +53,8 @@ class PointerGestures : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        if (Build.VERSION.SDK_INT >= 24 &&
-            ((serviceInfo?.capabilities ?: 0) and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0) {
-            bound = this
-            Hub.activity?.onPointerServiceConnected()
-        }
+        bound = this
+        if (ready) Hub.activity?.onPointerServiceConnected()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}

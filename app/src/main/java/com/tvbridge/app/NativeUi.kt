@@ -416,6 +416,7 @@ object NativeUi {
     }
     fun move(root:View,cmd:String):Boolean {
         if(pressKey(root,cmd))return true
+        if(cmd=="ok")return false
         val next=root.getFocusables(View.FOCUS_FORWARD).firstOrNull{it.isShown}?:return false
         return next.requestFocusFromTouch()==true
     }

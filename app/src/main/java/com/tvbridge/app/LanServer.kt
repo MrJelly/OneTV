@@ -429,6 +429,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                         if (ok) 200 else 409,
                         when {
                             cmd == "inputText" -> detail
+                            ok && detail.isNotBlank() -> detail
                             ok -> "已执行"
                             detail.isNotBlank() -> detail
                             else -> "操作未完成，请检查电视连接。"

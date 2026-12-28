@@ -165,7 +165,7 @@ class SubscriptionRegistry {
                     if (line.length == 1024) return false
                     line.toString().trimEnd('\r')
                 }
-                status.contains(" 200")
+                status.substringAfter(' ').substringBefore(' ').toIntOrNull() in 200..299
             }
         } catch (e: Exception) {
             false

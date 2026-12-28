@@ -59,6 +59,8 @@ class SsdpAgent(
 
         listenThread = Thread {
             val buf = ByteArray(2048)
+            var searchWindowStart = 0L
+            var searchCount = 0
             while (running) {
                 val sock = socket
                 if (sock == null || sock.isClosed) {
@@ -95,7 +97,17 @@ class SsdpAgent(
                         }
                     }
                     when (val msg = SsdpMessageParser.parse(copy, packet.address, packet.port)) {
-                        is SsdpInbound.MSearch -> scheduleResponses(msg)
+                        is SsdpInbound.MSearch -> {
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - searchWindowStart >= 1000L) {
+                                searchWindowStart = now
+                                searchCount = 0
+                            }
+                            if (searchCount < 32) {
+                                searchCount++
+                                scheduleResponses(msg)
+                            }
+                        }
                         is SsdpInbound.Ignored -> Unit
                     }
                 } catch (_: Exception) {

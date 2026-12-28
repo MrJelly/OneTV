@@ -25,10 +25,15 @@ object UpnpTime {
     private val pattern = Regex("""^(\d+):(\d{1,2}):(\d{1,2})(\.\d+)?$""")
 
     fun parseHmsToMs(text: String?): Long? {
-        val m = pattern.matchEntire(text?.trim() ?: return null) ?: return null
-        val hours = m.groupValues[1].toLong()
+        val value = text?.trim() ?: return null
+        val secondsOnly = value.toLongOrNull()
+        if (secondsOnly != null) return secondsOnly.takeIf { it in 0..Long.MAX_VALUE / 1000 }?.times(1000)
+        val m = pattern.matchEntire(value) ?: return null
+        val hours = m.groupValues[1].toLongOrNull() ?: return null
+        if (hours > Long.MAX_VALUE / 3_600_000 - 1) return null
         val minutes = m.groupValues[2].toLong()
         val seconds = m.groupValues[3].toLong()
+        if (minutes >= 60 || seconds >= 60) return null
         val fractionSeconds = m.groupValues[4].takeIf { it.isNotEmpty() }?.toDouble() ?: 0.0
         return hours * 3_600_000 + minutes * 60_000 + seconds * 1_000 + (fractionSeconds * 1_000).toLong()
     }

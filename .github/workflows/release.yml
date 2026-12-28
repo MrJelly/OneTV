@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   release:
-    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.verify_only && github.ref == 'refs/heads/main')
+    if: github.repository == 'MrJelly/OneTV' && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.verify_only && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +44,8 @@ jobs:
           fi
           echo "APK_VERSION=$apk_version" >> "$GITHUB_ENV"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          awk -v version="$apk_version" '$0 == "## " version { found=1; next } /^## / && found { exit } found { print }' CHANGELOG.md > release-notes.md
+          grep -q '[^[:space:]]' release-notes.md || { echo "::error::Missing CHANGELOG.md entry for $apk_version"; exit 1; }
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" >/dev/null
       - name: Check for staged packages
         if: github.event_name != 'workflow_dispatch' || !inputs.verify_only
@@ -163,6 +165,14 @@ jobs:
             cp "dist/One-$APK_VERSION.apk" "dist/One-$VERSION.apk"
           fi
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+      - name: Archive verified APKs
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_only
+        uses: actions/upload-artifact@v4
+        with:
+          name: One-${{ env.APK_VERSION }}-verified-${{ github.run_number }}
+          retention-days: 7
+          if-no-files-found: error
+          path: dist/*
       - name: Publish release
         if: steps.stage.outputs.published != 'true' && (github.event_name != 'workflow_dispatch' || !inputs.verify_only)
         env:
@@ -174,8 +184,6 @@ jobs:
           if status="$(gh release view "$tag" --json isDraft --jq .isDraft)"; then
             [[ "$status" == true ]] || exit 0
           else
-            awk -v version="$APK_VERSION" '$0 == "## " version { found=1; next } /^## / && found { exit } found { print }' CHANGELOG.md > release-notes.md
-            grep -q '[^[:space:]]' release-notes.md
             gh release create "$tag" --verify-tag --draft --title "OneTV $APK_VERSION" --notes-file release-notes.md
           fi
           gh release upload "$tag" dist/* --clobber
