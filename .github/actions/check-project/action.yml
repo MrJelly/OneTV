@@ -1,0 +1,29 @@
+name: Check OneTV release
+description: Run the same unsigned tests before publishing main and plugin packages
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - name: Release helpers and cross-client tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 -m unittest discover -s scripts -p 'test_*.py'
+        bash scripts/test-stage-release.sh
+        pwsh -NoProfile -File scripts/test-restore-desktop.ps1
+        node scripts/test-diagnostics.mjs
+        npm install --no-save --no-package-lock --ignore-scripts --prefix "$RUNNER_TEMP/onetv-browser" playwright@1.62.1
+        export NODE_PATH="$RUNNER_TEMP/onetv-browser/node_modules"
+        CHROME_BIN="$(command -v google-chrome)"
+        export CHROME_BIN
+        node scripts/test-remote.cjs
+        node scripts/test-page-tools.cjs
+    - name: Android tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        ./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest :gecko-plugin:testReleaseUnitTest
+        ./gradlew --project-cache-dir .gradle/kitkat -PoneKitkatApk=true :app:testReleaseUnitTest
+        ./gradlew --project-cache-dir .gradle/modern-armv7 -PoneModernArmv7Apk=true :app:testReleaseUnitTest

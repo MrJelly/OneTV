@@ -6,13 +6,33 @@ import java.security.*
 import java.util.*
 import java.util.concurrent.*
 
-class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> Unit)? = null,private val commands:Commands):Closeable {
+internal object RemoteTiming {
+    private val adbMs=ThreadLocal<Long>()
+    fun start()=adbMs.remove()
+    fun recordAdb(started:Long){adbMs.set((System.nanoTime()-started)/1_000_000)}
+    fun header(started:Long):String {
+        val tvMs=(System.nanoTime()-started)/1_000_000
+        val adb=adbMs.get()
+        adbMs.remove()
+        return "Server-Timing: tv;dur=$tvMs"+(if(adb==null)"" else ", adb;dur=$adb")+"\r\n"
+    }
+}
+
+class LanServer(
+    base: File,
+    html: InputStream,
+    private val onFatal: ((LanServer) -> Unit)? = null,
+    private val bindAddress: InetAddress? = null,
+    private val commands: Commands
+) : Closeable {
     fun interface TextSource { fun get():String }
     fun interface Commands { @Throws(Exception::class) fun run(command:String,value:String):Boolean }
-    private val directory=File(base,"received").apply{check(isDirectory||mkdirs()){"无法创建接收目录"}}
+    private val transfers=TransferFiles(base)
+    private val directory=transfers.received
+    private val uploadDir=transfers.prepareUploads()
     private val page=html.use{it.readBytes()}
     private val random=SecureRandom()
-    private val sessions=LinkedHashMap<String,Boolean>(32,.75f,true)
+    private val sessions=LinkedHashMap<String,Long>(32,.75f,true)
     private val sessionFile=File(base,"paired-sessions")
     private val pool=ThreadPoolExecutor(8,8,30,TimeUnit.SECONDS,ArrayBlockingQueue(32)).apply{allowCoreThreadTimeOut(true)}
     private val playlistImports=java.util.concurrent.Semaphore(1)
@@ -30,7 +50,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     private var codeExpires=0L
     private var failures=0
     private var blockedUntil=0L
-    @Volatile private var lastAction="等待手机连接"
+
     @Volatile private var capabilities=TextSource{"{}"}
     @Volatile private var liveData:(String)->String={"{}"}
     @Volatile private var playlistImport:((Reader)->Boolean)?=null
@@ -44,8 +64,8 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     @Volatile private var playbackData=TextSource{"{}"}
     @Volatile private var textMessage=TextSource{"请先选中电视输入框，并连接系统遥控"}
     init{
-        directory.listFiles{_,name->name.endsWith(".part")}?.forEach{it.delete()}
-        try{if(sessionFile.isFile&&sessionFile.length()<=16384)sessionFile.readLines().filter{it.matches(Regex("[0-9a-f]{64}"))}.take(32).forEach{sessions[it]=true}}catch(_:IOException){}
+
+        try{if(sessionFile.isFile&&sessionFile.length()<=16384)sessionFile.readLines().filter{it.matches(Regex("[0-9a-f]{64}"))}.take(32).forEach{sessions[it]=0L}}catch(_:IOException){}
         newPin()
     }
     private val sessionWriteLock = Any()
@@ -57,26 +77,26 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
     @Synchronized fun pin():String {if(System.currentTimeMillis()>codeExpires)newPin();return code}
     @Synchronized fun scanSecret():String {pin();return scan}
     private fun newPin(){code=String.format(Locale.US,"%06d",random.nextInt(1000000));scan=randomToken();codeExpires=System.currentTimeMillis()+600000}
-    fun refreshInvite(){
-        synchronized(sessionWriteLock){
-            synchronized(this){
-                newPin()
-                failures=0
-                blockedUntil=0
-                sessions.clear()
-                downloadTickets.clear()
-                lastAction="等待手机连接"
-            }
-            try{
-                saveSessions(emptyList())
-            }catch(_:IOException){
-                try{sessionFile.delete()}catch(_:Throwable){}
-            }
+    fun refreshInvite():Boolean = synchronized(sessionWriteLock) {
+        try{saveSessions(emptyList())}catch(_:IOException){return false}
+        synchronized(this){
+            newPin()
+            failures=0
+            blockedUntil=0
+            sessions.clear()
+            downloadTickets.clear()
         }
+        true
     }
-    @Synchronized fun sessionCount():Int=sessions.size
-    @Synchronized private fun hasSession(token:String)=sessions[token]==true
-    fun lastAction()=lastAction
+
+    @Synchronized fun hasRecentClient(now:Long=System.nanoTime()):Boolean =
+        sessions.values.any{it!=0L && now-it in 0L..TimeUnit.SECONDS.toNanos(30)}
+
+    @Synchronized private fun hasSession(token:String):Boolean {
+        if(!sessions.containsKey(token))return false
+        sessions[token]=System.nanoTime()
+        return true
+    }
     fun capabilities(value:TextSource){capabilities=value}
     fun liveData(value:(String)->String){liveData=value}
     fun appsData(value:(String)->String){appsData=value}
@@ -90,21 +110,33 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
             if(!MessageDigest.isEqual(code.toByteArray(),bytes)&&!MessageDigest.isEqual(scan.toByteArray(),bytes)){
                 if(++failures>=5){blockedUntil=now+60000;failures=0};return null
             }
-            if(hasSession(existing)){failures=0;lastAction="手机已连接";return existing}
-            if(sessions.size>=32)sessions.remove(sessions.keys.first())
-            val created=randomToken();sessions[created]=true;failures=0;lastAction="手机已连接"
-            created to sessions.keys.toList()
+            if(hasSession(existing)){failures=0;return existing}
+            val created=randomToken()
+            created to (sessions.keys.toList().takeLast(31)+created)
         }
         saveSessions(snapshot)
+        synchronized(this){
+            sessions.keys.retainAll(snapshot.toSet())
+            sessions[token]=System.nanoTime()
+            failures=0
+        }
         token
     }
     private fun randomToken()=ByteArray(32).also{random.nextBytes(it)}.joinToString(""){"%02x".format(it)}
-    @Throws(IOException::class) fun start(){
+    @Synchronized @Throws(IOException::class)
+    fun start() {
+        check(!closed && listener == null) { "Listener is already started or closed" }
         var lastError:IOException?=null
         for(candidate in 8888..8999){
             var pending:ServerSocket?=null
             try{
-                pending=ServerSocket();pending.reuseAddress=true;pending.bind(InetSocketAddress(candidate));listener=pending;boundPort=candidate;lastError=null;break
+                pending = ServerSocket()
+                pending.reuseAddress = true
+                pending.bind(InetSocketAddress(bindAddress, candidate))
+                listener = pending
+                boundPort = pending.localPort
+                lastError = null
+                break
             }catch(e:IOException){lastError=e;try{pending?.close()}catch(_:IOException){}}
         }
         if(lastError!=null)throw lastError
@@ -310,11 +342,30 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                     response(out, 200, "application/json; charset=utf-8", appsData(read(input, length.toInt())).toByteArray(), keepAlive)
                     return keepAlive
                 }
+                "/apps/order" -> {
+                    if(length>256*1024)return reject(413,"排序列表过长")
+                    val ok=commands.run("appsOrder",read(input,length.toInt()))
+                    reply(out,if(ok)200 else 409,if(ok)"排序已保存" else "应用列表有变化，请刷新后重试",keepAlive)
+                    return keepAlive
+                }
                 "/files" -> {
-                    if (length > 8192) return reject(413, "请求体过大")
-                    if (length > 0) read(input, length.toInt())
-                    val files = directory.listFiles { f -> !f.name.endsWith(".part") }.orEmpty().sortedByDescending { it.lastModified() }.take(100)
-                    val json = files.joinToString(",", "[", "]") { "{\"name\":${quote(it.name)},\"size\":${it.length()}}" }
+                    if (length > 32) return reject(413, "页码无效")
+                    val request=read(input,length.toInt())
+                    val page=request.removePrefix("page:").toIntOrNull()
+                    if(request.isNotEmpty() && (!request.startsWith("page:")||page==null||page<0)){
+                        reply(out,400,"页码无效",keepAlive)
+                        return keepAlive
+                    }
+                    val files=directory.listFiles{f->f.isFile&&TransferFiles.visible(f.name)}.orEmpty()
+                        .sortedWith(compareByDescending<File>{it.lastModified()}.thenBy{it.name})
+                    val pageSize=100
+                    val index=(page?:0).coerceAtMost((files.size-1).coerceAtLeast(0)/pageSize)
+                    val start=index*pageSize
+                    val rows=files.subList(start,minOf(start+pageSize,files.size)).joinToString(",", "[", "]") {
+                        "{\"name\":${quote(it.name)},\"size\":${it.length()}}"
+                    }
+                    val json=if(page==null)rows else
+                        """{"page":$index,"pageSize":$pageSize,"total":${files.size},"files":$rows}"""
                     response(out, 200, "application/json; charset=utf-8", json.toByteArray(), keepAlive)
                     return keepAlive
                 }
@@ -327,7 +378,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                     }
                     val file = File(directory, name)
                     val canonical = file.canonicalFile
-                    if (file.name != name || name.endsWith(".part") || canonical.parentFile != directory.canonicalFile || canonical.name != name) {
+                    if (file.name != name || !TransferFiles.visible(name) || canonical.parentFile != directory.canonicalFile || canonical.name != name) {
                         reply(out, 400, "无效文件名", keepAlive)
                         return keepAlive
                     }
@@ -373,7 +424,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                     }
                     val file = File(directory, name)
                     val canonical = file.canonicalFile
-                    if (file.name != name || name.endsWith(".part") || canonical.parentFile != directory.canonicalFile || canonical.name != name) {
+                    if (file.name != name || !TransferFiles.visible(name) || canonical.parentFile != directory.canonicalFile || canonical.name != name) {
                         reply(out, 400, "无效文件名", keepAlive)
                         return keepAlive
                     }
@@ -420,6 +471,9 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                         reply(out,409,"已有节目单正在导入，请稍后重试",keepAlive=false)
                         return false
                     }
+                    val timed=RemoteNavigation.keyCode(cmd)!=0
+                    val started=if(timed)System.nanoTime() else 0L
+                    if(timed)RemoteTiming.start()
                     val ok = try { commands.run(cmd, value) } finally {
                         if (importsPlaylist) playlistImports.release()
                     }
@@ -434,7 +488,8 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                             detail.isNotBlank() -> detail
                             else -> "操作未完成，请检查电视连接。"
                         },
-                        keepAlive
+                        keepAlive,
+                        if(timed)RemoteTiming.header(started) else ""
                     )
                     return keepAlive
                 }
@@ -489,7 +544,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
                 return
             }
             val id = UUID.randomUUID().toString()
-            partial = File(directory, "$id.part")
+            partial = File(uploadDir, "$id.part")
             val uploadDeadline = System.nanoTime() + 10L * 60L * 1_000_000_000L
             partial.outputStream().buffered().use { file ->
                 val buffer = ByteArray(65536)
@@ -504,8 +559,10 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
             }
             val target = File(directory, id.take(8) + "_" + name)
             check(partial.renameTo(target)) { "保存失败" }
-            lastAction = "已接收：$name"
+
             reply(out, 200, "已保存：${target.name}", keepAlive = false)
+        } catch (_: SocketTimeoutException) {
+            reply(out, 408, "上传超时，请重新发送", keepAlive = false)
         } finally {
             partial?.takeIf { it.exists() }?.delete()
             uploads.release()
@@ -527,7 +584,7 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
         if (name.any { it == '\\' || it.isISOControl() }) return null
         val file = File(directory, name)
         val canonical = file.canonicalFile
-        if (file.name != name || name.endsWith(".part") || canonical.parentFile != directory.canonicalFile || canonical.name != name) return null
+        if (file.name != name || !TransferFiles.visible(name) || canonical.parentFile != directory.canonicalFile || canonical.name != name) return null
         return file
     }
 
@@ -548,18 +605,18 @@ class LanServer(base:File,html:InputStream,private val onFatal: ((LanServer) -> 
         out.flush()
     }
 
-    private fun reply(out: OutputStream, status: Int, text: String, keepAlive: Boolean = false) =
-        response(out, status, "text/plain; charset=utf-8", text.toByteArray(), keepAlive)
+    private fun reply(out: OutputStream, status: Int, text: String, keepAlive: Boolean = false,timing:String="") =
+        response(out, status, "text/plain; charset=utf-8", text.toByteArray(), keepAlive,timing)
 
-    private fun response(out: OutputStream, status: Int, type: String, bytes: ByteArray, keepAlive: Boolean = false) {
+    private fun response(out: OutputStream, status: Int, type: String, bytes: ByteArray, keepAlive: Boolean = false,timing:String="") {
         val conn = if (keepAlive) "keep-alive\r\nKeep-Alive: timeout=3, max=64" else "close"
-        val headers = "HTTP/1.1 $status Response\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\nConnection: $conn\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'\r\n\r\n"
+        val headers = "HTTP/1.1 $status Response\r\n${timing}Content-Type: $type\r\nContent-Length: ${bytes.size}\r\nConnection: $conn\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'\r\n\r\n"
         out.write(headers.toByteArray(Charsets.US_ASCII))
         out.write(bytes)
         out.flush()
     }
 
-    override fun close() {
+    @Synchronized override fun close() {
         closed = true
         try { listener?.close() } catch (_: IOException) {}
         connections.forEach { try { it.close() } catch (_: IOException) {} }

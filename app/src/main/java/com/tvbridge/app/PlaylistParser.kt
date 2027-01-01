@@ -83,6 +83,17 @@ object PlaylistParser {
         return PlaylistTextReader.parse(input.reader(),scope,baseUrl)
     }
 
+    internal class LimitExceeded(message:String):IllegalArgumentException(message)
+
+    internal fun routes(value:String):List<String> =
+        if('#' in value)routeSeparator.split(value,limit=101).also{checkRouteLimit(it.size)} else listOf(value)
+
+    internal fun checkedRoutes(urls:List<String>)=urls.distinct().also{checkRouteLimit(it.size)}
+
+    private fun checkRouteLimit(size:Int) {
+        if(size>100)throw LimitExceeded("每个频道最多 100 条线路，已保留原节目单")
+    }
+
     internal class Channels(private val scope:String,private val baseUrl:String?,private val previous:((String)->LiveChannel?)?){
         private val channels=linkedMapOf<String,LiveChannel>()
         private val names=mutableSetOf<String>()
@@ -95,7 +106,7 @@ object PlaylistParser {
             val streams=urls.mapNotNull {value->
                 val clean=value.trim().replace(streamDecoration,"")
                 streamUrl(clean)?:if(baseUrl!=null)try{val request=StreamRequest.parse(clean);streamUrl(request.copy(url=URI(baseUrl).resolve(request.url).toString()).encoded())}catch(_:Exception){null}else null
-            }.distinct().take(100)
+            }.let(::checkedRoutes)
             if(streams.isEmpty())return
             val group=groupValue.trim().take(60).ifEmpty{"未分组"}
             if(noticeGroup.containsMatchIn(group))return
@@ -117,9 +128,10 @@ object PlaylistParser {
             }
             val previous=channels[id]
             if(previous!=null){
-                if(previous.streams.size<100&&streams.any{it !in previous.streams})channels[id]=previous.copy(streams=(previous.streams+streams).distinct().take(100))
+                if(streams.any{it !in previous.streams})channels[id]=previous.copy(streams=checkedRoutes(previous.streams+streams))
             }
-            else if(channels.size<MAX_CHANNELS){
+            else {
+                if(channels.size>=MAX_CHANNELS)throw LimitExceeded("最多 $MAX_CHANNELS 个频道，已保留原节目单")
                 channels[id]=LiveChannel(id,name,group,streams,guideId?.takeIf{name.startsWith("CCTV",true)||name.endsWith("卫视")})
                 names.add(name)
             }
@@ -156,7 +168,7 @@ object PlaylistParser {
         }
         fun route(line:String){
             val clean=line.trim('"')
-            val urls=if('#' in clean)routeSeparator.split(clean,limit=101).take(100) else listOf(clean)
+            val urls=routes(clean)
             add(name,group,if(headers.isEmpty())urls else urls.map{url->
                 runCatching{
                     val request=StreamRequest.parse(url)
@@ -170,7 +182,7 @@ object PlaylistParser {
         when {
             text.startsWith("{")||text.startsWith("[")&&!text.startsWith("[playlist]",true)->{
                 val list=if(text.startsWith("["))JSONArray(text) else JSONObject(text).optJSONArray("channels")?:error("JSON 需要 channels 数组")
-                for(i in 0 until minOf(list.length(),MAX_CHANNELS)){
+                for(i in 0 until list.length()){
                     val item=list.optJSONObject(i)?:continue
                     val streams=item.optJSONArray("streams")?.let{a->(0 until a.length()).map{a.optString(it)}}?:listOf(item.optString("url",item.optString("location")))
                     result.add(item.optString("name",item.optString("title")),item.optString("group"),streams)
@@ -182,7 +194,7 @@ object PlaylistParser {
                 val factory=DocumentBuilderFactory.newInstance().apply {isNamespaceAware=true;isExpandEntityReferences=false}
                 val doc=factory.newDocumentBuilder().parse(text.byteInputStream())
                 val tracks=doc.getElementsByTagNameNS("*","track")
-                for(i in 0 until minOf(tracks.length,MAX_CHANNELS)){
+                for(i in 0 until tracks.length){
                     val track=tracks.item(i) as org.w3c.dom.Element
                     val locations=track.getElementsByTagNameNS("*","location")
                     result.add(track.getElementsByTagNameNS("*","title").item(0)?.textContent?:"","未分组",(0 until locations.length).map{locations.item(it).textContent})

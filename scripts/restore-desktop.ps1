@@ -35,13 +35,16 @@ function Restore-Vidaa([string]$Property, [string]$Key, [string]$Backup) {
     if (($Backup -ne '-' -and $Backup -notmatch '^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$') -or $Backup -eq $one) {
         throw "Invalid VIDAA backup: $Key"
     }
-    if ((Invoke-DeviceShell "getprop $Property") -ne $one) {
-        Write-Warning "VIDAA property is no longer owned by One. Backup retained: $Property"
-        return
-    }
     $original = if ($Backup -eq '-') { '' } else { $Backup }
-    $null = Invoke-DeviceShell "setprop $Property '$original'"
-    if ((Invoke-DeviceShell "getprop $Property") -cne $original) { throw "VIDAA verification failed: $Property" }
+    $current = Invoke-DeviceShell "getprop $Property"
+    if ($current -ceq $one) {
+        $null = Invoke-DeviceShell "setprop $Property '$original'"
+    } elseif ($current -cne $original) {
+        throw "VIDAA property has changed. Backup retained: $Property"
+    }
+    if ((Invoke-DeviceShell "getprop $Property") -cne $original -or (Read-Setting global $Key) -cne $Backup) {
+        throw "VIDAA verification failed: $Property"
+    }
     $null = Invoke-DeviceShell "settings delete global $Key"
     if ((Read-Setting global $Key) -ne 'none') { throw "VIDAA backup cleanup failed: $Key" }
     Write-Host "VIDAA property restored: $Property"
@@ -79,19 +82,26 @@ try {
             $previous[1] -notmatch '^[A-Za-z0-9_./$]+$' -or $previous[0] -in $ownBootComponents) {
             throw 'Invalid boot app backup.'
         }
-        if ((Read-Setting system boot_app_componentname) -in $ownBootComponents) {
-            $bootMode = Read-Setting system boot_app_mode
-            if ($bootMode -cne $previous[1] -and ($previous[1] -ne 'none' -or $bootMode -ne 'boot_launcher')) {
+        $current = Read-Setting system boot_app_componentname
+        $bootMode = Read-Setting system boot_app_mode
+        if ($current -cin $ownBootComponents) {
+            if ($bootMode -cne $previous[1] -and ($previous[1] -cne 'none' -or $bootMode -cne 'boot_launcher')) {
                 throw 'Boot mode has changed since takeover. Backup retained.'
             }
-            Restore-Setting boot_app_mode $previous[1]
+            if ($bootMode -cne $previous[1]) { Restore-Setting boot_app_mode $previous[1] }
+            if ((Read-Setting system boot_app_componentname) -cnotin $ownBootComponents) {
+                throw 'Boot app changed during restore. Backup retained.'
+            }
             Restore-Setting boot_app_componentname $previous[0]
-            $null = Invoke-DeviceShell 'settings delete global onetv_boot_previous'
-            if ((Read-Setting global onetv_boot_previous) -ne 'none') { throw 'Boot backup cleanup failed.' }
-            Write-Host 'Boot app restored.'
-        } else {
-            Write-Warning 'Boot app is no longer owned by One. Backup retained.'
         }
+        if ((Read-Setting system boot_app_componentname) -cne $previous[0] -or
+            (Read-Setting system boot_app_mode) -cne $previous[1] -or
+            (Read-Setting global onetv_boot_previous) -cne $bootBackup) {
+            throw 'Boot settings changed. Backup retained.'
+        }
+        $null = Invoke-DeviceShell 'settings delete global onetv_boot_previous'
+        if ((Read-Setting global onetv_boot_previous) -ne 'none') { throw 'Boot backup cleanup failed.' }
+        Write-Host 'Boot app restored.'
     }
 } catch {
     $issues += $_

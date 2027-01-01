@@ -137,10 +137,10 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
         var picker:android.app.AlertDialog?=null
         fun back(){picker?.dismiss();show(anchor)}
         val pendingRows=mutableListOf<com.tvbridge.browserui.UnifiedList.Row>()
-        fun addRow(title:String,glyph:String,action:()->Unit){
+        fun addRow(title:String,glyph:String?=null,action:()->Unit){
             pendingRows+=com.tvbridge.browserui.UnifiedList.Row(title,icon=glyph){picker?.dismiss();action()}
         }
-        addRow("新建文件夹","plus"){
+        addRow("新建文件夹"){
             val field=TvEditText(android.view.ContextThemeWrapper(context,R.style.FolderInput)).apply{
                 hint="文件夹名称";isSingleLine=true
                 val defaultName=if("文件夹" !in names)"文件夹" else
@@ -172,14 +172,14 @@ class HomeAppMenu(private val context:Context,private val launcherApps:LauncherA
         }
         names.forEach{name->addRow(name,"folder"){assign(name)}}
         val rows=com.tvbridge.browserui.UnifiedList(context,scale,com.tvbridge.browserui.UnifiedList.Style(
-            gapDp=4,paddingDp=0,iconSizeDp=16,panelBackground=false,rowPaddingDp=10,showCheck=false,
+            gapDp=4,paddingDp=0,iconSizeDp=16,panelBackground=false,rowPaddingDp=10,showCheck=false,requireFocus=true,
             textColor=GlassUi.colors(context).defaultColor,
-            rowBackground={rowView,_,_->GlassUi.surface(rowView,16f,border=false,plain=true)},
+            rowBackground={rowView,_,_->GlassUi.selectedBorder(rowView,16f)},
             iconDrawable={key,color->AppIcons.Vector(key){color}}
         ))
         rows.setRows(pendingRows,7)
         picker=NativeUi.show(android.app.AlertDialog.Builder(context).setTitle("移到文件夹").setView(rows)
-            .setNegativeButton("返回"){_,_->back()},widthDp=220,anchor=anchor,initialFocus=rows.listView)
+            .setNegativeButton("返回"){_,_->back()},widthDp=190,anchor=anchor,initialFocus=rows.listView)
         rows.post{rows.focusInitial()}
         picker?.setOnCancelListener{show(anchor)}
     }

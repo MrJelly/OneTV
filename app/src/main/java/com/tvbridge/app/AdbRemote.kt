@@ -10,16 +10,27 @@ import java.security.*
 import java.security.interfaces.*
 import java.security.spec.*
 import java.math.BigInteger
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import android.util.Base64
 import javax.crypto.Cipher
 
-class AdbRemote(context:Context){
+class AdbRemote(context:Context,private val submitPair:(()->Unit,()->Unit)->Boolean=AppThreads::onNet){
+    internal companion object {
+        val desktopStartupOps=listOf("APP_AUTO_START","APP_ASSOC_START","AUTO_START","ASSOC_START")
+    }
     private val appContext=context.applicationContext
     private val prefs=context.getSharedPreferences("remote-adb",Context.MODE_PRIVATE)
     private val keyDir=File(context.filesDir,"adb-key").apply{mkdirs()}
     @Volatile var ready=false;private set
     @Volatile var message="未连接。先开启设备 ADB 调试，再确认屏幕上的授权请求。";private set
+    private var keyProvider:(()->KeyPair)?=null
+    private var loopbackOnly=false
+    @Volatile private var cleanupCancelled=false
     private val keyPair:KeyPair by lazy {
+        keyProvider?.let{return@lazy it()}
         val privateFile=File(keyDir,"private.der");val publicFile=File(keyDir,"public.der")
         if(privateFile.exists()&&publicFile.exists()){
             try{
@@ -32,114 +43,214 @@ class AdbRemote(context:Context){
         }
         else KeyPairGenerator.getInstance("RSA").apply{initialize(2048)}.generateKeyPair().also{privateFile.writeBytes(it.private.encoded);publicFile.writeBytes(it.public.encoded)}
     }
-    private val adbLock=Any()
+    private val adbLock=ReentrantLock()
     @Volatile private var adbSocket:Socket?=null
     private var lastAdbUse=0L
-    @Volatile private var connectingSocket:Socket?=null
-    @Volatile private var connectionGeneration=0L
+    private enum class Mode { PAIR, CONNECT, RESTORE, AUTO, RECONNECT }
+
+    private inner class Attempt(val mode:Mode,val target:Int,val code:String,val id:String) {
+        val interactive get()=mode==Mode.PAIR||id.isNotEmpty()
+        var socket:Socket?=null
+        val task=FutureTask{runAttempt(this)}
+        fun track(value:Socket)=synchronized(connectionStateLock){
+            check(active===this){"连接已取消"}
+            socket=value
+        }
+    }
+
     private val connectionStateLock=Any()
+    @Volatile private var active:Attempt?=null
     private var adbInput:DataInputStream?=null
     private var adbOutput:OutputStream?=null
     private var adbPort=-1
     private var adbLocalId=1
     @Volatile private var lastAutoProbeAt=0L
+    @Volatile var needsPairing=false
+        private set
+    val supportsPairing get()=!BuildConfig.KITKAT_APK&&WirelessAdbBackend.pairingSupported()
+    val pairing get()=active?.mode==Mode.PAIR
+    val probing get()=active?.let{it.mode!=Mode.PAIR}==true
+    private var pairRequest=""
+    private var pairResult=""
+    private var requestSucceeded=false
+
     fun enabled()=prefs.getBoolean("enabled",false)
     fun port()=prefs.getInt("port",5555)
-    fun disconnect(){
-        synchronized(connectionStateLock){connectionGeneration++;prefs.edit().putBoolean("enabled",false).putBoolean("manual_disconnect",true).apply();ready=false}
-        runCatching{adbSocket?.close()}
-        runCatching{connectingSocket?.close()}
-        needsPairing = false
-        message="已关闭 ADB 系统遥控"
-        AppThreads.onIo{synchronized(adbLock){if(!enabled())closeAdb()}}
-    }
-    @Synchronized fun restore():Boolean {
-        if (!enabled()) return false
-        if (ready && adbSocket?.isClosed == false) return true
-        return connectAvailable(connectionGeneration, false)
+    fun restore()=enabled() && start(Mode.RESTORE)
+    fun connect(port:Int,request:String="")=start(Mode.CONNECT,port,id=request)
+    fun tryAutoConnect()=start(Mode.AUTO)
+    fun reconnectInBackground(){if(enabled())start(Mode.RECONNECT)}
+    fun pairWireless(code:String,request:String="")=start(Mode.PAIR,code=code,id=request)
+
+    fun status(json:org.json.JSONObject)=synchronized(connectionStateLock){
+        json.put("adbPort",port()).put("systemRemote",ready).put("adbEnabled",enabled()).put("adbReady",ready)
+            .put("adbPairSupported",supportsPairing).put("adbPairing",pairing)
+            .put("adbRequestPending",active?.interactive==true)
+            .put("adbRequestSucceeded",requestSucceeded)
+            .put("adbPairRequest",pairRequest).put("adbPairResult",pairResult).put("adbMessage",message)
     }
 
-    val supportsPairing get() = !BuildConfig.KITKAT_APK && WirelessAdbBackend.pairingSupported()
+    fun cancelRequest(request:String)=cancel(request)
+    fun disconnect()=cancel(null)
 
-    @Synchronized fun pairWireless(code: String): Boolean {
-        if (!supportsPairing || code.length != 6 || code.any { it !in '0'..'9' }) {
-            message = "请检查设备是否支持无线配对及六位配对码"
+    private fun cancel(request:String?){
+        val sockets=synchronized(connectionStateLock){
+            val job=active
+            if(request!=null&&(request.isEmpty()||job?.id!=request))return
+            active=null
+            job?.task?.cancel(true)
+            pairResult=if(job?.mode==Mode.PAIR&&request!=null)"已取消配对" else "已取消连接"
+            if(request==null){
+                ready=false
+                needsPairing=false
+                prefs.edit().putBoolean("enabled",false).putBoolean("manual_disconnect",true).apply()
+                message="已关闭 ADB 系统遥控"
+            }
+            listOfNotNull(job?.socket,if(request==null)adbSocket else null)
+        }
+        sockets.forEach{runCatching{it.close()}}
+    }
+
+    private fun start(mode:Mode,target:Int=port(),code:String="",id:String=""):Boolean {
+        var join=false
+        val job=synchronized(connectionStateLock){
+            if(id.isNotEmpty()&&(id.length!=32||id.any{it !in '0'..'9'&&it !in 'a'..'f'}))return false
+            if(mode==Mode.PAIR){
+                if(!supportsPairing||code.length!=6||code.any{it !in '0'..'9'}){
+                    message="请检查设备是否支持无线配对及六位配对码"
+                    return false
+                }
+            }else if(mode!=Mode.CONNECT){
+                if(ready&&adbSocket?.isClosed==false)return true
+                if(prefs.getBoolean("manual_disconnect",false))return false
+                // Join a background probe without holding the lock it needs to finish.
+                // Explicit pairing and port requests keep their own cancellation scope.
+                val current=active
+                if(current!=null && !current.interactive && (mode==Mode.AUTO || mode==Mode.RESTORE)){
+                    join=true
+                    return@synchronized current
+                }
+                if(mode!=Mode.RESTORE&&lastAutoProbeAt!=0L&&SystemClock.elapsedRealtime()-lastAutoProbeAt<10_000)return false
+            }
+            if(active!=null){
+                if(mode==Mode.PAIR||mode==Mode.CONNECT)message="正在配对或连接，请稍后再试"
+                return false
+            }
+            if(mode==Mode.PAIR||id.isNotEmpty()){
+                pairRequest=id
+                requestSucceeded=false
+                pairResult=if(mode==Mode.PAIR)"正在配对…" else "正在连接…"
+            }
+            Attempt(mode,target,code,id).also{active=it}
+        }
+        if(join){
+            return try {
+                job.task.get(if(mode==Mode.AUTO) 8L else 12L,TimeUnit.SECONDS) && ready && enabled()
+            } catch(_:InterruptedException){
+                Thread.currentThread().interrupt()
+                false
+            } catch(_:java.util.concurrent.ExecutionException){false}
+              catch(_:java.util.concurrent.CancellationException){false}
+              catch(_:java.util.concurrent.TimeoutException){false}
+        }
+        if(job.interactive||mode==Mode.RECONNECT){
+            val reject={
+                synchronized(connectionStateLock){
+                    if(active===job){
+                        message="任务繁忙，请稍后重试"
+                        if(job.interactive)pairResult=message
+                        job.task.cancel(false)
+                        active=null
+                    }
+                }
+            }
+            return if(job.interactive)submitPair(reject){job.task.run()}
+                else AppThreads.onIo(reject){job.task.run()}
+        }
+        job.task.run()
+        return runCatching{job.task.get()}.getOrDefault(false)
+    }
+
+    private fun runAttempt(job:Attempt):Boolean {
+        val paired=job.mode==Mode.PAIR
+        try{
+            if(active!==job)return false
+            if(paired){
+                WirelessAdbBackend.pair(appContext,keyPair,keyDir,job.code,job::track)
+                synchronized(connectionStateLock){
+                    if(active!==job)return false
+                    job.socket=null
+                    pairResult="已配对，正在连接…"
+                    lastAutoProbeAt=0L
+                }
+            }
+            val connected=when(job.mode){
+                Mode.CONNECT->connect(job,job.target,60_000,true)
+                else->ready&&adbSocket?.isClosed==false||connectAvailable(job)
+            }
+            synchronized(connectionStateLock){
+                if(active!==job)return false
+                if(job.interactive)requestSucceeded=connected
+                if(paired){
+                    if(!connected)prefs.edit().putBoolean("enabled",true).putBoolean("manual_disconnect",false).apply()
+                    pairResult=if(connected)"已配对并连接" else "已配对，暂未连接，请保持无线调试开启"
+                }else if(job.interactive)pairResult=message
+                else if(job.mode!=Mode.CONNECT)lastAutoProbeAt=if(connected)0L else SystemClock.elapsedRealtime()
+                active=null
+            }
+            return connected
+        }catch(error:Exception){
+            synchronized(connectionStateLock){
+                if(active===job){
+                    if(paired)pairResult=if(error is IllegalStateException)error.message?:"无线配对未完成"
+                        else "配对失败，请核对六位配对码并保持配对页面打开"
+                    active=null
+                }
+            }
             return false
         }
-        val generation = connectionGeneration
-        try {
-            WirelessAdbBackend.pair(appContext, keyPair, keyDir, code)
-        } catch (error: IllegalStateException) {
-            message = error.message ?: "无线配对未完成"
-            return false
-        } catch (_: Exception) {
-            message = "配对失败，请核对六位配对码并保持配对页面打开"
-            return false
-        }
-        synchronized(connectionStateLock) {
-            if (generation != connectionGeneration) return false
-            prefs.edit().putBoolean("enabled", true).putBoolean("manual_disconnect", false).apply()
-        }
-        lastAutoProbeAt = 0L
-        if (connectAvailable(generation, false)) return true
-        message = "已配对，暂未连上无线调试，请保持无线调试开启后再按一次遥控键"
-        return false
     }
 
-    @Synchronized fun tryAutoConnect():Boolean {
-        if(ready && adbSocket?.isClosed == false)return true
-        if(prefs.getBoolean("manual_disconnect",false))return false
-        val now=SystemClock.elapsedRealtime()
-        if(lastAutoProbeAt!=0L&&now-lastAutoProbeAt<10_000L)return false
-        lastAutoProbeAt=now
-        val connected=connectAvailable(connectionGeneration, true)
-        lastAutoProbeAt=if(connected)0L else SystemClock.elapsedRealtime()
-        return connected
+    private fun connectAvailable(job:Attempt):Boolean {
+        val deadline=SystemClock.elapsedRealtime()+12_000L
+        fun remaining()=(deadline-SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        fun probe(port:Int)=active===job&&remaining()>0&&connect(job,port,remaining().toInt(),job.mode==Mode.AUTO)
+        if(probe(job.target))return true
+        if(needsPairing||active!==job)return false
+        if(job.target!=5555&&probe(5555))return true
+        if(!WirelessAdbBackend.supported()||remaining()==0L||needsPairing||active!==job)return false
+        val discovered=WirelessAdbBackend.discoverConnectPort(appContext,minOf(3500L,remaining()))
+        return discovered in 1024..65535&&discovered!=job.target&&discovered!=5555&&probe(discovered)
     }
-    private fun connectAvailable(generation: Long, authorize: Boolean): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + 12_000L
-        fun remaining() = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-        fun probe(port: Int) = generation == connectionGeneration && remaining() > 0 &&
-            connect(port, generation, remaining().toInt(), authorize)
-        val saved = port()
-        if (probe(saved)) return true
-        if (needsPairing || generation != connectionGeneration) return false
-        if (saved != 5555 && probe(5555)) return true
-        if (!WirelessAdbBackend.supported() || remaining() == 0L || needsPairing) return false
-        val discovered = WirelessAdbBackend.discoverConnectPort(appContext, minOf(3500L, remaining()))
-        return discovered in 1024..65535 && discovered != saved && discovered != 5555 && probe(discovered)
-    }
-
-    @Volatile var needsPairing = false
-        private set
-
-    fun connect(port:Int):Boolean = connect(port,connectionGeneration,60_000)
-    private fun connect(port:Int,generation:Long,timeoutMs:Int,authorize:Boolean=true):Boolean = synchronized(adbLock) {
+    private fun connect(job:Attempt,port:Int,timeoutMs:Int,authorize:Boolean):Boolean = adbLock.withLock {
         if(port !in 1024..65535){message="端口应为 1024–65535";return false}
-        if(generation!=connectionGeneration||timeoutMs<=0)return false
+        if(active!==job||timeoutMs<=0)return false
         needsPairing = false
         try {
-            val result = shell("echo tvbridge-adb-ready", port, authorize, timeoutMs)
+            val result = shellExchange("echo tvbridge-adb-ready",port,authorize,timeoutMs,null,job=job)
             check(result.contains("tvbridge-adb-ready")) { "ADB 测试未通过" }
             synchronized(connectionStateLock) {
-                check(generation == connectionGeneration) { "连接已取消" }
+                check(active===job){"连接已取消"}
                 prefs.edit().putInt("port", port).putBoolean("enabled", true)
                     .putBoolean("manual_disconnect", false).apply()
                 ready = true
+                lastAdbUse=SystemClock.elapsedRealtime()
+                job.socket=null
                 message = "ADB 已授权，可跨应用遥控"
             }
             true
         } catch (error: Exception) {
             closeAdb()
-            if (generation != connectionGeneration) return@synchronized false
-            ready = false
-            needsPairing = supportsPairing && error is javax.net.ssl.SSLException
-            message = when (error) {
+            synchronized(connectionStateLock){
+                if(active!==job)return@withLock false
+                needsPairing = supportsPairing && error is javax.net.ssl.SSLException
+                message = when (error) {
                 is javax.net.ssl.SSLException -> "One 未获得本机无线调试授权，请先完成配对"
                 is EOFException -> "ADB 连接已断开，请检查调试服务或其他设备占用情况"
                 is ConnectException -> "本机 ADB 端口 $port 拒绝连接，请检查调试服务和端口"
                 is SocketTimeoutException -> "连接本机 ADB 端口 $port 超时，请检查无线调试状态"
                 else -> "ADB 不可用：${error.message ?: "请检查调试端口和屏幕授权"}"
+                }
             }
             false
         }
@@ -152,52 +263,55 @@ class AdbRemote(context:Context){
         return runCatching{(appContext.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager)
             .checkOpNoThrow(op,android.os.Process.myUid(),appContext.packageName)==android.app.AppOpsManager.MODE_ALLOWED}.getOrDefault(false)
     }
-    private fun bootAppApplicable():Boolean {
-        if(cleanSetting(shell("settings get system boot_app_componentname",port(),false))!="none")return true
-        return shell("pm path com.tcl.ttvs",port(),false).contains("package:")
+    private val bootSettings by lazy {
+        BootAppSettings(appContext.packageName, appContext.getSharedPreferences("startup", 0)) { shell(it) }
+    }
+    private val vidaaSettings by lazy {
+        VidaaHomeSettings(appContext.packageName, appContext.getSharedPreferences("startup", 0)) { shell(it) }
     }
     fun authorizeDesktop():Boolean {
         if(!enabled()||!ready)return false
         return try{
             val pkg=appContext.packageName;check(pkg=="com.tvbridge.app")
             val report=linkedMapOf<String,Boolean>()
-            shell("pm grant $pkg android.permission.WRITE_SECURE_SETTINGS",port(),false)
+            shell("pm grant $pkg android.permission.WRITE_SECURE_SETTINGS")
             report["系统设置写入"]=androidx.core.content.ContextCompat.checkSelfPermission(appContext,android.Manifest.permission.WRITE_SECURE_SETTINGS)==android.content.pm.PackageManager.PERMISSION_GRANTED
             if(android.os.Build.VERSION.SDK_INT>=21){
-                shell("appops set $pkg GET_USAGE_STATS allow",port(),false)
+                shell("appops set $pkg GET_USAGE_STATS allow")
                 report["使用情况访问"]=DesktopPolicy.usageAllowed(appContext)
             }
             if(android.os.Build.VERSION.SDK_INT>=23){
-                runCatching{shell("appops set $pkg SYSTEM_ALERT_WINDOW allow",port(),false)}
+                runCatching{shell("appops set $pkg SYSTEM_ALERT_WINDOW allow")}
                 report["悬浮窗"]=appOpsAllowed(android.app.AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW)
             }
             runCatching{
-                for(op in listOf("APP_AUTO_START","APP_ASSOC_START","AUTO_START","ASSOC_START","REQUEST_INSTALL_PACKAGES"))shell("appops set $pkg $op allow",port(),false)
-                if(android.os.Build.VERSION.SDK_INT>=33)shell("appops set $pkg ACCESS_RESTRICTED_SETTINGS allow",port(),false)
+                // Install permission is unrelated to HOME; changing it can kill this process.
+                for(op in desktopStartupOps)shell("appops set $pkg $op allow")
+                if(android.os.Build.VERSION.SDK_INT>=33)shell("appops set $pkg ACCESS_RESTRICTED_SETTINGS allow")
             }
-            if(DesktopPolicy.volumeFilterUnsafe(appContext)&&runCatching{shell("service list",port(),false).contains("skyresource")}.getOrDefault(false)){
+            if(DesktopPolicy.volumeFilterUnsafe(appContext)&&runCatching{shell("service list").contains("skyresource")}.getOrDefault(false)){
                 runCatching{
-                    shell("service call skyresource 5 s16 $pkg i32 0 i32 1",port(),false)
-                    shell("service call skyresource 5 s16 $pkg i32 1 i32 2",port(),false)
+                    shell("service call skyresource 5 s16 $pkg i32 0 i32 1")
+                    shell("service call skyresource 5 s16 $pkg i32 1 i32 2")
                 }
                 report["厂商自启/后台放行"]=runCatching{
-                    val mine=shell("dumpsys skyresource app_strategy",port(),false).lineSequence().filter{it.contains(pkg)}.joinToString(" ")
+                    val mine=shell("dumpsys skyresource app_strategy").lineSequence().filter{it.contains(pkg)}.joinToString(" ")
                     mine.contains("autoallow:1")&&mine.contains("backstrate:2")
                 }.getOrDefault(false)
             }
-            if(DesktopPolicy.stockHomeMustRemainDefault(appContext)){
-                runCatching{shell("appops set $pkg ${DesktopPolicy.MIUI_BACKGROUND_START_OP} allow",port(),false)}
+            if(DesktopPolicy.isMiui(appContext)){
+                runCatching{shell("appops set $pkg ${DesktopPolicy.MIUI_BACKGROUND_START_OP} allow")}
                 report["后台弹出界面"]=DesktopPolicy.stockHomeBackgroundAllowed(appContext)
             }
             runCatching{
                 val guard=ComponentName(appContext,DesktopGuardService::class.java)
-                val current=cleanSetting(shell("settings get secure enabled_accessibility_services",port(),false))
+                val current=cleanSetting(shell("settings get secure enabled_accessibility_services"))
                 val listed=current.split(':').mapNotNull{ComponentName.unflattenFromString(it)}
                 if(guard !in listed){
                     val joined=(listed.map{it.flattenToString()}+guard.flattenToString()).joinToString(":")
-                    shell("settings put secure enabled_accessibility_services ${ShellArgument.quote(joined)}",port(),false)
+                    shell("settings put secure enabled_accessibility_services ${ShellArgument.quote(joined)}")
                 }
-                shell("settings put secure accessibility_enabled 1",port(),false)
+                shell("settings put secure accessibility_enabled 1")
             }
             report["无障碍 · One 桌面守护"]=runCatching{
                 val guard=ComponentName(appContext,DesktopGuardService::class.java)
@@ -208,14 +322,14 @@ class AdbRemote(context:Context){
             if(android.os.Build.VERSION.SDK_INT>=24){
                 runCatching{
                     if(android.os.Build.VERSION.SDK_INT>=26){
-                        shell("cmd notification allow_listener $pkg/.DesktopRevivalService",port(),false)
+                        shell("cmd notification allow_listener $pkg/.DesktopRevivalService")
                     }else{
                         val listenerComp=ComponentName(appContext,DesktopRevivalService::class.java)
-                        val cur=cleanSetting(shell("settings get secure enabled_notification_listeners",port(),false))
+                        val cur=cleanSetting(shell("settings get secure enabled_notification_listeners"))
                         val listed=cur.split(':').mapNotNull{ComponentName.unflattenFromString(it)}
                         if(listenerComp !in listed){
                             val joined=(listed.map{it.flattenToString()}+listenerComp.flattenToString()).joinToString(":")
-                            shell("settings put secure enabled_notification_listeners ${ShellArgument.quote(joined)}",port(),false)
+                            shell("settings put secure enabled_notification_listeners ${ShellArgument.quote(joined)}")
                         }
                     }
                 }
@@ -223,7 +337,7 @@ class AdbRemote(context:Context){
                 report["通知监听"]=android.provider.Settings.Secure.getString(appContext.contentResolver,"enabled_notification_listeners").orEmpty()
                     .split(':').any{ComponentName.unflattenFromString(it)==listener}
             }
-            if(bootAppApplicable())report["开机启动项"]=applyBootApp()
+            bootSettings.applyIfSupported()?.let { report["开机启动项"] = it }
             authReport=report.toList()
             val failed=report.filterValues{!it}.keys
             message=if(failed.isEmpty())"桌面授权已配置" else "授权未全部完成：${failed.joinToString("、")}未生效"
@@ -231,186 +345,73 @@ class AdbRemote(context:Context){
         }catch(_:Exception){message="授权未完成，请检查系统遥控连接";false}
     }
     private fun cleanSetting(value:String)=value.trim().let{if(it.isEmpty()||it=="null")"none" else it}
-    private val bootBackupValue=Regex("^[A-Za-z0-9_./$]+$")
+
 
     private fun localDesktopBackup(key:String):String? =
         runCatching{android.provider.Settings.Global.getString(appContext.contentResolver,key)?.trim()?.takeUnless{it.isEmpty()||it=="null"}}.getOrNull()
 
-    private fun readDesktopBackup(key:String):String? {
-        val value=shell("settings get global $key",port(),false).trim()
-        check(value.isNotEmpty()){ "无法读取桌面配置备份" }
-        return value.takeUnless{it=="null"}
-    }
-
-    private fun saveDesktopBackup(key:String,value:String):Boolean {
-        val existing=readDesktopBackup(key)
-        if(existing!=null)return existing==value
-        shell("settings put global $key ${ShellArgument.quote(value)}",port(),false)
-        return readDesktopBackup(key)==value
-    }
-
-    private fun clearDesktopBackup(key:String):Boolean {
-        shell("settings delete global $key",port(),false)
-        return readDesktopBackup(key)==null
-    }
-
-    @Synchronized
-    fun applyBootApp():Boolean {
-        if(!ready)return false
-        val own="${appContext.packageName}/.MainActivity"
-        val current=cleanSetting(shell("settings get system boot_app_componentname",port(),false))
-
-        val tcl=shell("pm path com.tcl.ttvs",port(),false).contains("package:")
-        if(!tcl&&current=="none")return false
-        val mode=cleanSetting(shell("settings get system boot_app_mode",port(),false))
-        val prefs=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE)
-        val backup=readDesktopBackup("onetv_boot_previous")?.split('|')
-        val previousApp=backup?.getOrNull(0)?:prefs.getString("boot_app_previous",null)?:current
-        val previousMode=backup?.getOrNull(1)?:prefs.getString("boot_mode_previous",null)?:mode
-        if(previousApp==own){
-            if(current!=own)return false
-            if(backup==null){
-                val originalMode=if(bootBackupValue.matches(mode))mode else "none"
-                if(!saveDesktopBackup("onetv_boot_previous","none|$originalMode"))return false
-                if(!prefs.edit().putString("boot_app_previous","none").putString("boot_mode_previous",originalMode).commit())return false
-            }
-            return true
-        }
-        if(!bootBackupValue.matches(previousApp)||!bootBackupValue.matches(previousMode))return false
-        if(!saveDesktopBackup("onetv_boot_previous","$previousApp|$previousMode"))return false
-        if(!prefs.edit().putString("boot_app_previous",previousApp).putString("boot_mode_previous",previousMode).commit())return false
-        if(current==own)return true
-        if(mode=="none")shell("settings put system boot_app_mode boot_launcher",port(),false)
-        shell("settings put system boot_app_componentname ${ShellArgument.quote(own)}",port(),false)
-        return cleanSetting(shell("settings get system boot_app_componentname",port(),false))==own
-    }
     fun bootAppPending():Boolean=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE).contains("boot_app_previous")||
-        localDesktopBackup("onetv_boot_previous")!=null
-    fun vendorHomePending():Boolean=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE).contains("desktop_vt_previous")||
-        localDesktopBackup("onetv_vt_home_previous")!=null||localDesktopBackup("onetv_vt_boot_source_previous")!=null
+        localDesktopBackup(BootAppSettings.BACKUP)!=null
+    fun vendorHomePending():Boolean=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE).contains(VidaaHomeSettings.LOCAL_HOME)||
+        localDesktopBackup(VidaaHomeSettings.HOME_BACKUP)!=null || localDesktopBackup(VidaaHomeSettings.SOURCE_BACKUP)!=null
     @Synchronized
-    fun restoreBootApp():Boolean {
-        if(!bootAppPending())return true
-        if(!ready)return false
-        val prefs=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE)
-        return try{
-            val backup=readDesktopBackup("onetv_boot_previous")?.split('|')
-            if(backup!=null&&backup.size!=2)return false
-            val app=backup?.get(0)?:prefs.getString("boot_app_previous",null)?:return true
-            val mode=backup?.get(1)?:prefs.getString("boot_mode_previous","none").orEmpty()
-            if(!bootBackupValue.matches(app)||!bootBackupValue.matches(mode)||app=="${appContext.packageName}/.MainActivity")return false
-            val current=cleanSetting(shell("settings get system boot_app_componentname",port(),false))
-            if(current!="${appContext.packageName}/.MainActivity"&&current!=app){
-                if(!clearDesktopBackup("onetv_boot_previous"))return false
-                return prefs.edit().remove("boot_app_previous").remove("boot_mode_previous").commit()
-            }
-            if(app=="none")shell("settings delete system boot_app_componentname",port(),false)
-            else shell("settings put system boot_app_componentname ${ShellArgument.quote(app)}",port(),false)
-            if(mode=="none")shell("settings delete system boot_app_mode",port(),false)
-            else shell("settings put system boot_app_mode ${ShellArgument.quote(mode)}",port(),false)
-            val nowApp=cleanSetting(shell("settings get system boot_app_componentname",port(),false))
-            val nowMode=cleanSetting(shell("settings get system boot_app_mode",port(),false))
-            if(nowApp!=app||nowMode!=mode)return false
-            if(!clearDesktopBackup("onetv_boot_previous"))return false
-            prefs.edit().remove("boot_app_previous").remove("boot_mode_previous").commit()
-        }catch(_:Exception){false}
-    }
+    fun restoreBootApp():Boolean = !bootAppPending() ||
+        (ready && runCatching { bootSettings.restore() }.getOrDefault(false))
     @Synchronized
     fun setDefaultHome(component:ComponentName):Boolean {
         if(!ready||android.os.Build.VERSION.SDK_INT<21)return false
-        if(component.packageName==appContext.packageName&&DesktopPolicy.keepStockHome(appContext))return false
         val id=component.flattenToString()
         if(!Regex("^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$").matches(id))return false
         return try{
             val pkg=component.packageName
-            val startup=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE)
-            val packagePattern=Regex("^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+$")
-            var vendorHome=false
-            if(pkg==appContext.packageName&&DesktopPolicy.passKeys(appContext)){
-                vendorHome=runCatching{
-                    val before=shell("getprop persist.vt.use_home_pkg",port(),false).trim()
-                    val hasVidaaLauncher=DesktopPolicy.installed(appContext,"com.jamdeo.tv.vod")
-                    val originallyEmpty=before.isEmpty()&&hasVidaaLauncher
-                    if(packagePattern.matches(before)||originallyEmpty){
-                        val previous=readDesktopBackup("onetv_vt_home_previous")
-                            ?:startup.getString("desktop_vt_previous",null)
-                            ?:if(originallyEmpty||before==pkg)"-" else before
-                        if(previous!=null&&previous!=pkg&&(previous=="-"||packagePattern.matches(previous))&&
-                            saveDesktopBackup("onetv_vt_home_previous",previous)&&
-                            startup.edit().putString("desktop_vt_previous",previous).commit()&&before!=pkg){
-                            shell("setprop persist.vt.use_home_pkg ${ShellArgument.quote(pkg)}",port(),false)
-                        }
-                        val homeApplied=shell("getprop persist.vt.use_home_pkg",port(),false).trim()==pkg
-                        if(homeApplied&&android.os.Build.VERSION.SDK_INT>=30&&hasVidaaLauncher){
-                            runCatching{applyVidaaBootSource(pkg)}.onFailure{android.util.Log.w("OneDesktop","VIDAA boot source was not configured",it)}
-                        }
-                        homeApplied
-                    }else false
+            val vendorHome = if (pkg == appContext.packageName && DesktopPolicy.passKeys(appContext)) {
+                runCatching {
+                    vidaaSettings.applyHome(
+                        hasLauncher = DesktopPolicy.installed(appContext,"com.jamdeo.tv.vod"),
+                        configureSource = android.os.Build.VERSION.SDK_INT >= 30
+                    )
                 }.getOrDefault(false)
-            }else if(pkg!=appContext.packageName){
-                restoreVendorHomePkg()
+            } else {
+                if (pkg != appContext.packageName && !restoreVendorHomePkg()) return false
+                false
             }
             val command=if(android.os.Build.VERSION.SDK_INT>=24)"cmd package"else "pm"
-            if(android.os.Build.VERSION.SDK_INT>=29)runCatching{shell("cmd role add-role-holder --user 0 android.app.role.HOME '$pkg'",port(),false,timeout=2500)}
-            shell("$command set-home-activity --user 0 '$id'",port(),false)
-            val result=shell("$command resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME",port(),false)
+            if(android.os.Build.VERSION.SDK_INT>=29)runCatching{shell("cmd role add-role-holder --user 0 android.app.role.HOME '$pkg'",timeout=2500)}
+            shell("$command set-home-activity --user 0 '$id'")
+            val result=shell("$command resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME")
             vendorHome||result.lineSequence().mapNotNull{ComponentName.unflattenFromString(it.trim())}.lastOrNull()?.packageName==component.packageName
         }catch(_:Exception){false}
     }
-    private fun applyVidaaBootSource(packageName:String) {
-        val current=shell("getprop persist.sys.boot.source_pkg",port(),false).trim()
-        if(current.isNotEmpty()){
-            if(current==packageName&&readDesktopBackup("onetv_vt_boot_source_previous")==null){
-                saveDesktopBackup("onetv_vt_boot_source_previous","-")
-            }
-            return
-        }
-        if(saveDesktopBackup("onetv_vt_boot_source_previous","-")){
-            shell("setprop persist.sys.boot.source_pkg ${ShellArgument.quote(packageName)}",port(),false)
-            check(shell("getprop persist.sys.boot.source_pkg",port(),false).trim()==packageName)
-        }
-    }
-
-    private fun restoreVidaaProperty(property:String,key:String,previous:String):Boolean {
-        val original=if(previous=="-")"" else previous
-        if(shell("getprop $property",port(),false).trim()==appContext.packageName){
-            shell("setprop $property ${ShellArgument.quote(original)}",port(),false)
-            if(shell("getprop $property",port(),false).trim()!=original)return false
-        }
-        return clearDesktopBackup(key)
-    }
-
     @Synchronized
-    fun restoreVendorHomePkg():Boolean {
-        if(!vendorHomePending())return true
-        if(!ready)return false
-        val startup=appContext.getSharedPreferences("startup",Context.MODE_PRIVATE)
-        return try{
-            val sourceRestored=runCatching{
-                val source=readDesktopBackup("onetv_vt_boot_source_previous")
-                source==null||source=="-"&&restoreVidaaProperty("persist.sys.boot.source_pkg","onetv_vt_boot_source_previous",source)
-            }.getOrDefault(false)
-            val previous=readDesktopBackup("onetv_vt_home_previous")
-                ?:startup.getString("desktop_vt_previous",null)?:return sourceRestored
-            val packagePattern=Regex("^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+$")
-            val own=appContext.packageName
-            if((previous!="-"&&!packagePattern.matches(previous))||previous==own)return false
-            if(!restoreVidaaProperty("persist.vt.use_home_pkg","onetv_vt_home_previous",previous))return false
-            startup.edit().remove("desktop_vt_previous").commit()&&sourceRestored
-        }catch(_:Exception){false}
+    fun restoreVendorHomePkg():Boolean = !vendorHomePending() || (ready && vidaaSettings.restore())
+
+    /** Own socket and cancellation scope; never borrows or disconnects the remote-control channel. */
+    internal inner class CleanupSession:Closeable {
+        private val transport=AdbRemote(appContext).also { it.keyProvider={keyPair};it.loopbackOnly=true }
+        @Volatile private var cancelled=false
+        fun run():DeepCleanup.Result {
+            if(!enabled())return DeepCleanup.Result(issue="后台未清理")
+            if(probing||pairing)return DeepCleanup.Result(issue="后台未清理")
+            return try {
+                check(!cancelled)
+                val uid=transport.shellExchange("id -u",port(),false,3500,null,totalTimeoutMs=3500).trim()
+                check(uid=="2000"||uid=="0"){"非系统调试连接"}
+                DeepCleanup.run(cancelled={cancelled}){command,timeout->
+                    check(!cancelled)
+                    transport.shellExchange(command,port(),false,timeout,null,totalTimeoutMs=timeout)
+                }
+            }catch(_:Exception){
+                DeepCleanup.Result(issue=if(cancelled)"已取消" else "后台未清理")
+            }finally{transport.closeAdb()}
+        }
+        override fun close(){cancelled=true;transport.cleanupCancelled=true;transport.closeAdb()}
     }
-    fun cleanSystem(killBackground:Boolean,trimCaches:Boolean):Boolean {
-        if(!enabled())return false
-        if(!ready&&!restore())return false
-        return try{
-            if(killBackground)shell("am kill-all",port(),false,4000)
-            if(trimCaches)shell("pm trim-caches 9999999999",port(),false,8000)
-            ready=true;true
-        }catch(_:Exception){false}
-    }
-    fun command(cmd:String):Boolean {
-        if(!enabled())return false
-        fun exec(shellCmd:String):String? = shell(shellCmd,port(),false)
+    internal fun cleanupSession()=CleanupSession()
+
+    enum class KeyResult { SENT, NOT_SENT, UNCERTAIN }
+
+    fun command(cmd:String,code:Int=RemoteNavigation.keyCode(cmd)):KeyResult {
+        if(!ready||!enabled())return KeyResult.NOT_SENT
         val inputCmd=when(cmd){
             "liveOpen"->"am start -n com.tvbridge.app/.MainActivity --ez open_live true"
             else->{
@@ -419,25 +420,44 @@ class AdbRemote(context:Context){
                     "volumeUp"->24
                     "volumeDown"->25
                     "volumeMute"->164
-                    else->RemoteNavigation.keyCode(cmd).takeIf{it!=0}?:return false
+                    else->if(code!=0)code else return KeyResult.NOT_SENT
                 }
                 "input keyevent "+(if(cmd=="power"&&android.os.Build.VERSION.SDK_INT>=21)"--longpress " else "")+key
             }
         }
+        val acquired=try { adbLock.tryLock(350,TimeUnit.MILLISECONDS) }
+            catch(_:InterruptedException){Thread.currentThread().interrupt();false}
+        if(!acquired){
+            message="ADB 通道繁忙，按键未发送"
+            return KeyResult.NOT_SENT
+        }
+        val started=System.nanoTime()
+        var sending=false
         return try{
-            val output=exec(inputCmd)?:return false
-            if(cmd!="liveOpen")check(!Regex("permission denied|exception|usage:|error:|unknown|not found",RegexOption.IGNORE_CASE).containsMatchIn(output)){"设备拒绝此输入命令"}
-            ready=true
-            true
-        }catch(e:Exception){ready=false;lastAutoProbeAt=0L;message="ADB 已断开，请重试：${e.message.orEmpty()}";false}
+            if(!ready||!enabled())return KeyResult.NOT_SENT
+            val output=shell(inputCmd,timeout=3000,beforeSend={sending=true})
+            if(cmd!="liveOpen"&&inputError.containsMatchIn(output)){
+                message="设备拒绝此输入命令"
+                KeyResult.NOT_SENT
+            }else KeyResult.SENT
+        }catch(e:Exception){
+            ready=false
+            lastAutoProbeAt=0L
+            message=if(sending)"按键结果未确认，请检查电视画面" else "ADB 已断开，正在重新连接"
+            if(sending)KeyResult.UNCERTAIN else KeyResult.NOT_SENT
+        }finally{
+            adbLock.unlock()
+            RemoteTiming.recordAdb(started)
+        }
     }
+    private val inputError=Regex("permission denied|exception|usage:|error:|unknown|not found",RegexOption.IGNORE_CASE)
     fun pointerTap(x:Int,y:Int)=pointerInput("input tap ${x.coerceIn(0,16384)} ${y.coerceIn(0,16384)}")
     fun sendText(text:String):Boolean {
         if(!RemoteText.valid(text))return false
         if(!enabled()||!ready){message="文字未发送，请先连接系统遥控";return false}
         return try{
             val component=ComponentName(appContext,RemoteInputService::class.java).flattenToShortString()
-            val result=TextInputSession.send(text,component,{shell(it,port(),false)},{RemoteInputService.commit(it)})
+            val result=TextInputSession.send(text,component,{shell(it)},{RemoteInputService.commit(it)})
             message=when{
                 result.committed&&!result.restored->"文字已输入；恢复键盘失败，请在电视切换键盘"
                 result.committed->"文字已输入到电视"
@@ -452,7 +472,7 @@ class AdbRemote(context:Context){
     }
     private fun pointerInput(command:String):Boolean {
         if(!enabled()||!ready)return false
-        return try{val output=shell(command,port(),false);check(!output.contains("Exception",true)&&!output.contains("Permission denied",true)&&!output.contains("Error:",true));true}catch(e:Exception){ready=false;message="系统输入失败，请重新连接";false}
+        return try{val output=shell(command);check(!output.contains("Exception",true)&&!output.contains("Permission denied",true)&&!output.contains("Error:",true));true}catch(e:Exception){ready=false;message="系统输入失败，请重新连接";false}
     }
     fun installApk(file:File):Boolean {
         if(!enabled()||!ready)return false
@@ -462,30 +482,26 @@ class AdbRemote(context:Context){
         }
         return try{
             check(file.isFile&&file.extension.equals("apk",true)&&file.canonicalFile.parentFile==File(appContext.filesDir,"received").canonicalFile)
-            shell("pm install -r -S ${file.length()}",port(),false,120000,file).trim().endsWith("Success")
+            shell("pm install -r -S ${file.length()}",120000,file).trim().endsWith("Success")
         }catch(_:Exception){false}
     }
     private fun closeAdb(){
+        ready=false
         runCatching{adbSocket?.close()}
         adbSocket=null;adbInput=null;adbOutput=null;adbPort=-1;lastAdbUse=0L
     }
-    private fun ensureAdb(port:Int,authorize:Boolean,deadline:Long,timeout:Int){
-        if(adbSocket!=null&&adbPort==port&&adbInput!=null&&adbOutput!=null)return
+    private fun ensureAdb(port:Int,authorize:Boolean,deadline:Long,timeout:Int,job:Attempt?){
+        if(adbSocket?.isClosed==false&&adbPort==port&&adbInput!=null&&adbOutput!=null)return
         closeAdb()
-        val socket=Socket()
-        connectingSocket=socket
-        var activeSocket:Socket=socket
-        try{
-            try {
-                socket.connect(InetSocketAddress("127.0.0.1",port),2500)
-            } catch (error: ConnectException) {
-                val local = com.tvbridge.app.cast.Net.lanIpv4() ?: throw error
-                if (local == "127.0.0.1") throw error
-                socket.close()
-                activeSocket = Socket()
-                connectingSocket = activeSocket
-                activeSocket.connect(InetSocketAddress(local, port),2500)
+        var activeSocket=AdbWire.connectLocal(port,2500,localOnly=loopbackOnly){
+            check(!cleanupCancelled){"清理已取消"}
+            if(job!=null)job.track(it) else synchronized(connectionStateLock){
+                check(enabled()){"ADB 已关闭"}
+                adbSocket=it
             }
+        }
+        try{
+            check(!cleanupCancelled){"清理已取消"}
             activeSocket.tcpNoDelay=true
             activeSocket.soTimeout=if(authorize)30000 else timeout
             var input=DataInputStream(BufferedInputStream(activeSocket.getInputStream()));var output=activeSocket.getOutputStream()
@@ -512,32 +528,36 @@ class AdbRemote(context:Context){
             }}}
             check(connected){"未获授权，请在投影仪确认后重试"}
             adbSocket=activeSocket;adbInput=input;adbOutput=output;adbPort=port
-        }catch(e:Exception){runCatching{activeSocket.close()};throw e}finally{connectingSocket=null}
+        }catch(e:Exception){runCatching{activeSocket.close()};throw e}
     }
-    private fun shell(command:String,port:Int,authorize:Boolean,timeout:Int=5000,payload:File?=null):String = synchronized(adbLock){
-        if(!authorize)check(enabled()){"ADB 已关闭"}
+    private fun shell(command:String,timeout:Int=5000,payload:File?=null,beforeSend:(()->Unit)?=null):String = adbLock.withLock{
+        val port=port()
+        check(enabled()){"ADB 已关闭"}
         if(adbSocket!=null&&SystemClock.elapsedRealtime()-lastAdbUse>=60_000){
             runCatching{check(shellExchange("echo one-connection-check",port,false,2500,null).contains("one-connection-check"))}
                 .onFailure{closeAdb()}
         }
         val reused=adbSocket!=null
         val output=try{
-            shellExchange(command,port,authorize,timeout,payload)
+            shellExchange(command,port,false,timeout,payload,beforeSend)
         }catch(e:IOException){
-            if(reused&&payload==null&&(!authorize||enabled())){
+            if(reused&&payload==null&&beforeSend==null&&enabled()){
                 closeAdb()
-                shellExchange(command,port,authorize,timeout,null)
+                shellExchange(command,port,false,timeout,null)
             }else throw e
         }
-        if(!authorize)check(enabled()){"ADB 已关闭"}
+        synchronized(connectionStateLock){
+            check(enabled()&&adbSocket?.isClosed==false){"ADB 已关闭"}
+            ready=true
+        }
         lastAdbUse=SystemClock.elapsedRealtime()
         output
     }
-    private fun shellExchange(command:String,port:Int,authorize:Boolean,timeout:Int,payload:File?):String {
-        val budget=if(payload!=null||authorize||command=="echo tvbridge-adb-ready")timeout else 30000
+    private fun shellExchange(command:String,port:Int,authorize:Boolean,timeout:Int,payload:File?,beforeSend:(()->Unit)?=null,job:Attempt?=null,totalTimeoutMs:Int?=null):String {
+        val budget=totalTimeoutMs?:if(payload!=null||job!=null||beforeSend!=null)timeout else 30000
         val deadline=SystemClock.elapsedRealtime()+budget
         try{
-            ensureAdb(port,authorize,deadline,timeout)
+            ensureAdb(port,authorize,deadline,timeout,job)
             val socket=adbSocket!!;val input=adbInput!!;val output=adbOutput!!
             val localId=adbLocalId++
             if(adbLocalId>0x3fffffff)adbLocalId=1
@@ -547,6 +567,7 @@ class AdbRemote(context:Context){
                 socket.soTimeout=minOf(remaining,if(authorize)30000L else timeout.toLong()).coerceAtLeast(1000).toInt()
                 return AdbWire.read(input)
             }
+            beforeSend?.invoke()
             AdbWire.write(output,"OPEN",localId,0,("shell:$command\u0000").toByteArray());val text=ByteArrayOutputStream();var remote=0
             val upload=payload?.inputStream()
             try{
@@ -569,6 +590,25 @@ class AdbRemote(context:Context){
 }
 
 object AdbWire {
+    internal fun connectLocal(port:Int,timeout:Int,localOnly:Boolean=false,track:((Socket)->Unit)?=null):Socket {
+        fun open(address:String):Socket {
+            val socket=Socket()
+            try {
+                track?.invoke(socket)
+                socket.connect(InetSocketAddress(address,port),timeout)
+                return socket
+            } catch (error:Exception) {
+                runCatching{socket.close()}
+                throw error
+            }
+        }
+        return try { open("127.0.0.1") } catch (error:ConnectException) {
+            if(localOnly)throw error
+            val local=com.tvbridge.app.cast.Net.lanIpv4() ?: throw error
+            if(local=="127.0.0.1")throw error
+            open(local)
+        }
+    }
     data class Packet(val command:String,val arg0:Int,val arg1:Int,val data:ByteArray)
     private fun code(command:String)=ByteBuffer.wrap(command.toByteArray(Charsets.US_ASCII)).order(ByteOrder.LITTLE_ENDIAN).int
     fun write(out:OutputStream,command:String,a:Int,b:Int,data:ByteArray=byteArrayOf()){

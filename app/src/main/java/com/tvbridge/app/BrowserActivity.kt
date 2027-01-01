@@ -93,6 +93,7 @@ class BrowserActivity : Activity() {
     private var parkedHistory: Bundle? = null
     private var parkedHistoryIndex = 0
     private var parkedHistorySize = 0
+    private var restorePageAfterGecko = false
     private var pageEpoch = 0
     private var pendingManualZoom = false
     private val zoomPreferences by lazy { getSharedPreferences("browser-page-zoom", MODE_PRIVATE) }
@@ -153,6 +154,7 @@ class BrowserActivity : Activity() {
         super.onCreate(state)
         ApkInstaller.of(this).restore(state)
         observedAutoFullscreen = stores.settings.autoFullscreen()
+        restorePageAfterGecko = state?.getBoolean("one.restorePageAfterGecko", false) == true
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         if (Build.VERSION.SDK_INT >= 28) {
             window.attributes = window.attributes.apply {
@@ -228,6 +230,7 @@ class BrowserActivity : Activity() {
             override fun desktopMode() = desktop
             override fun setDesktopMode(value: Boolean) = this@BrowserActivity.setDesktopMode(value)
             override fun settingsChanged() = onBrowserSettingsChanged()
+            override fun openGeckoPage() = launchGeckoPage(web.url.orEmpty())
         })
         sniffer.onSniffed = { _, _, total ->
             AppThreads.main.post {
@@ -304,6 +307,7 @@ class BrowserActivity : Activity() {
 
     private fun handleExternalTakeover(intent: android.content.Intent?): Boolean {
         if (intent?.action != GeckoPluginBridge.ACTION_PLAY_SNIFFED) return false
+        restorePageAfterGecko = false
         val streamUrl = intent.getStringExtra(GeckoPluginBridge.EXTRA_STREAM_URL)?.trim().orEmpty()
         if (!streamUrl.startsWith("http://", true) && !streamUrl.startsWith("https://", true)) return false
         val headers = LinkedHashMap<String, String>()
@@ -602,7 +606,7 @@ class BrowserActivity : Activity() {
                 handler.cancel()
                 if(view===webInstance&&error.url==view.url){
                     CrashReporter.signal(this@BrowserActivity,CrashReporter.Signal.WEBVIEW_TLS_ERROR,error.primaryError,"stage=main_frame")
-                    pageErrorShown=true;NativeUi.notice(this@BrowserActivity,"网页证书无法验证，请检查电视系统时间，或安装 Gecko 插件打开")
+                    pageErrorShown=true;NativeUi.notice(this@BrowserActivity, if (GeckoPluginBridge.canInstall()) "网页证书无法验证，请检查电视系统时间，或安装 Gecko 插件打开" else "网页证书无法验证，请检查电视系统时间")
                 }
             }
 
@@ -1111,6 +1115,15 @@ class BrowserActivity : Activity() {
 
     private var lastNavigateValue = ""
     private var lastNavigateAt = 0L
+    private fun launchGeckoPage(url:String):Boolean {
+        if (!GeckoPluginBridge.launch(this, url, desktop, autoTakeover = stores.settings.autoFullscreen())) return false
+        if (webInstance != null) {
+            // Keep navigation state, not a second live engine behind the plugin.
+            showHomepage()
+            restorePageAfterGecko = parkedHistory != null
+        }
+        return true
+    }
     private fun navigate(value: String) {
         val now = android.os.SystemClock.uptimeMillis()
         if (value == lastNavigateValue && now - lastNavigateAt < 800L) return
@@ -1130,13 +1143,13 @@ class BrowserActivity : Activity() {
         updateVideoAvailability(0)
         webInstance?.stopLoading()
         finishAddressEditing()
-        if (GeckoPluginBridge.isInstalled(this) && stores.settings.useGeckoPlugin()) {
+        if (stores.settings.useGeckoPlugin() && GeckoPluginBridge.canLaunch() && GeckoPluginBridge.isInstalled(this)) {
             address.setText(candidate)
             stores.history.record(candidate, candidate)
-            if (GeckoPluginBridge.launch(this, candidate, desktop, autoTakeover = stores.settings.autoFullscreen())) return
+            if (launchGeckoPage(candidate)) return
         }
         if (webInstance == null && !createPage()) {
-            NativeUi.notice(this, "系统 WebView 组件异常，无法打开网页，可安装 Gecko 插件后重试")
+            NativeUi.notice(this, if (GeckoPluginBridge.canInstall()) "系统 WebView 组件异常，无法打开网页，可安装 Gecko 插件后重试" else "系统 WebView 组件异常，请检查系统更新")
             return
         }
         address.setText(candidate)
@@ -1294,6 +1307,7 @@ class BrowserActivity : Activity() {
     }
     override fun onSaveInstanceState(state: Bundle) {
         super.onSaveInstanceState(state)
+        state.putBoolean("one.restorePageAfterGecko", restorePageAfterGecko)
         ApkInstaller.attached(this)?.save(state)
         if (parkedHistory != null) {
             state.putBundle("one.parkedHistory", parkedHistory)
@@ -1325,10 +1339,7 @@ class BrowserActivity : Activity() {
     }
 
     fun remoteCommand(command: String, value: String = ""): Boolean {
-        if (NativeUi.isDialogShowing() && command in setOf("up", "down", "left", "right", "ok", "back", "menu")) {
-            NativeUi.dialogCommand(command)
-            return true
-        }
+        if (NativeUi.isDialogShowing()) NativeUi.dialogCommand(command)?.let{return it}
         if (NativeUi.isDialogShowing() && command in setOf("browserTouchMove", "browserTouchScroll", "touchMove", "touchScroll")) return true
         if (command in setOf("browserInspect", "browserChooseVideo", "browserChooseItem", "browserPageTools", "browserPlaylist", "browserSpeed", "browserLoop", "browserSelectSource")) clearAddressFocus()
         if (command.startsWith("browserTouch") && GlobalPointer.enabled) GlobalPointer.hide()
@@ -1387,7 +1398,8 @@ class BrowserActivity : Activity() {
         }
         if (command == "inputText") {
             if (!RemoteText.valid(value)) return false
-            if (RemoteText.insert(currentFocus, value)) {
+            if (currentFocus is android.widget.EditText) {
+                if (!RemoteText.insert(currentFocus, value)) return false
                 (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(address.windowToken, 0)
                 return true
             }
@@ -1429,19 +1441,9 @@ class BrowserActivity : Activity() {
             cursor.click()
             return true
         }
-        val code = when (command) {
-            "up" -> 19
-            "down" -> 20
-            "left" -> 21
-            "right" -> 22
-            "ok" -> 23
-            "menu" -> 82
-            "back" -> 4
-            else -> return false
-        }
-        dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-        dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
-        return true
+        val code=RemoteNavigation.keyCode(command)
+        if(code==0||code==KeyEvent.KEYCODE_HOME||code==KeyEvent.KEYCODE_APP_SWITCH)return false
+        return RemoteNavigation.press(code,send=::dispatchKeyEvent)
     }
 
     override fun onPause() {
@@ -1463,14 +1465,19 @@ class BrowserActivity : Activity() {
     override fun onResume() {
         super.onResume()
         active = this
+        if (restorePageAfterGecko) {
+            restorePageAfterGecko = false
+            if (!navigateHistory(0)) showHomepage()
+        }
         ApkInstaller.of(this).apply { onResume(); checkInstallStatus() }
         if (::homepage.isInitialized && homepage.visibility == View.VISIBLE) {
             renderBookmarks()
             updateBookmarkButton()
         }
-        if (webInstance != null && homepage.visibility != View.VISIBLE) web.onResume()
+        val nativePlayback=::videoController.isInitialized && videoController.ownsNativePlayback
+        if (webInstance != null && homepage.visibility != View.VISIBLE && !nativePlayback) web.onResume()
         if (::videoController.isInitialized) videoController.onActivityResume()
-        if (webInstance != null && homepage.visibility != View.VISIBLE) scheduleAutoFullscreen()
+        if (webInstance != null && homepage.visibility != View.VISIBLE && !nativePlayback) scheduleAutoFullscreen()
     }
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {

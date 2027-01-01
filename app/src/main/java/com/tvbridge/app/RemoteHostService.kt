@@ -77,7 +77,7 @@ class RemoteHostService:Service(){
         if(Build.VERSION.SDK_INT>=26)manager.createNotificationChannel(NotificationChannel("remote","手机遥控与文件传输",NotificationManager.IMPORTANCE_LOW))
         val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_UPDATE_CURRENT or if(Build.VERSION.SDK_INT>=23)PendingIntent.FLAG_IMMUTABLE else 0)
         val builder=if(Build.VERSION.SDK_INT>=26)Notification.Builder(this,"remote")else Notification.Builder(this)
-        val notification=builder.setSmallIcon(R.drawable.notification_icon).setContentTitle("One手机连接服务运行中").setContentText("用于局域网遥控与传文件，可在One遥控设置中停止").setContentIntent(open).setOngoing(true).build()
+        val notification=builder.setSmallIcon(R.drawable.notification_icon).setContentTitle("One 后台服务运行中").setContentText("用于局域网遥控、传文件、投屏和桌面守护").setContentIntent(open).setOngoing(true).build()
         if(Build.VERSION.SDK_INT>=29)startForeground(1,notification,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)else startForeground(1,notification)
     }
     private fun startWhenReady(){
@@ -94,7 +94,6 @@ class RemoteHostService:Service(){
         started=true
         if(screenOff)AppThreads.onState{if(started)DesktopTakeover.recover(this@RemoteHostService)}
         else health.post(check)
-        if(Hub.adb.enabled())AppThreads.onIo{Hub.adb.restore()}
     }
     override fun onBind(intent:Intent?)=null
     override fun onDestroy(){started=false;pendingUntil=0L;screenReceiver?.let{try{unregisterReceiver(it)}catch(_:Throwable){}};screenReceiver=null;health.removeCallbacksAndMessages(null);GlobalPointer.hide();running=false;if(Hub.activity==null&&BrowserActivity.active==null)Hub.stop();super.onDestroy()}

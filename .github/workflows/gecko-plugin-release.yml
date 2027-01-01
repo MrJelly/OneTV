@@ -92,7 +92,7 @@ jobs:
             name="One-gecko-plugin-$PLUGIN_VERSION-$abi.apk"
             apk="gecko-plugin/build/outputs/apk/release/gecko-plugin-$abi-release.apk"
             cp "$apk" "dist/$name"
-            python3 scripts/verify-apks.py "dist/$name"
+            python3 scripts/verify-apks.py --legacy-gecko-115 "dist/$name"
             "$tools/apksigner" verify --min-sdk-version "$PLUGIN_MIN_SDK" --print-certs "$apk" | grep -Fx "Signer #1 certificate SHA-256 digest: $expected"
             badging="$("$tools/aapt" dump badging "$apk")"
             grep -F "package: name='com.tvbridge.app.gecko' versionCode='$PLUGIN_CODE' versionName='$PLUGIN_VERSION'" <<< "$badging"

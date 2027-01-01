@@ -12,8 +12,17 @@ object RemoteText {
         val value=editor.text
         val start=editor.selectionStart.takeIf{it>=0}?:value.length
         val end=editor.selectionEnd.takeIf{it>=0}?:start
-        value.replace(minOf(start,end),maxOf(start,end),text)
-        editor.setSelection((minOf(start,end)+text.length).coerceAtMost(editor.text.length))
+        val from=minOf(start,end)
+        val to=maxOf(start,end)
+        // Refuse a partial paste before editing, so retrying cannot duplicate a prefix.
+        for(filter in value.filters){
+            val filtered=filter.filter(text,0,text.length,value,from,to)
+            if(filtered!=null&&!text.contentEquals(filtered))return false
+        }
+        val expected=value.toString().replaceRange(from,to,text)
+        value.replace(from,to,text)
+        if(!expected.contentEquals(editor.text))return false
+        editor.setSelection(from+text.length)
         return true
     }
 }

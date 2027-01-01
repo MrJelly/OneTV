@@ -29,8 +29,13 @@ internal object HomeWeatherPolicy {
     const val OBSERVATION_SKEW_MS = 15 * 60_000L
     fun shouldRefreshMissing(busy: Boolean, hasReading: Boolean, elapsed: Long, retryAfter: Long) =
         !busy && !hasReading && elapsed >= retryAfter
+    fun useCachedForecast(force:Boolean,completeAndFresh:Boolean,fetched:Long,now:Long) =
+        !force && completeAndFresh &&
+            fetched>0 && now-fetched in 0L until REFRESH_MS
     fun freshObservation(observed: Long, now: Long) =
         observed > 0 && now - observed in -OBSERVATION_SKEW_MS until MAX_AGE_MS
+    fun observationAnchor(observed:Long,now:Long,elapsed:Long):Long? =
+        if(freshObservation(observed,now)) elapsed-(now-observed) else null
     fun freshReading(observed: Long, dayEnd: Long, now: Long) =
         freshObservation(observed, now) && (dayEnd == 0L || now < dayEnd)
     fun displayable(observed: Long, dayEnd: Long, now: Long) =
@@ -39,7 +44,8 @@ internal object HomeWeatherPolicy {
     fun nextDelay(now: Long, observed: Long, dayEnd: Long): Long {
         var delay = REFRESH_MS
         if (dayEnd > 0) delay = minOf(delay, dayEnd - now)
-        delay = minOf(delay, observed + MAX_AGE_MS - now)
+        val expiry = observed + MAX_AGE_MS - now
+        if (expiry > 0) delay = minOf(delay, expiry)
         return delay.coerceAtLeast(0L)
     }
     fun failureReason(error: Throwable): String {
@@ -68,14 +74,18 @@ internal object HomeWeatherPolicy {
 
 class HomeWeather(private val activity: Activity, private val changed: (Reading?) -> Unit) {
     data class Reading(
-        val temperature: Double, val code: Int, val day: Boolean, val observed: Long,
+        val temperature: Double, val code: Int, val day: Boolean?, val observed: Long,
         val high: Double? = null, val low: Double? = null, val dayEnd: Long = 0L,
         val city: String = ""
     )
-    data class CityChoice(val name: String, val detail: String, val lat: Double, val lon: Double)
+    data class CityChoice(
+        val name: String, val detail: String, val lat: Double, val lon: Double, val timezone: String? = null
+    )
 
     private val prefs = activity.getSharedPreferences("home_weather", 0)
     private var reading = loadCachedWeather()
+    private var observedAtElapsed:Long? = null
+    private var recoveryPending = false
     private var busy = false
     @Volatile private var selectionGeneration = 0L
     private var nextAttempt = 0L
@@ -120,14 +130,21 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         networkCallback = null
     }
 
-    private fun onEnvironmentRecovered() {
-        if (busy || hasFreshReading()) return
+    private fun onEnvironmentRecovered(retryFailedRequest:Boolean=false) {
+        if (busy) {
+            recoveryPending = true
+            return
+        }
+        if (!retryFailedRequest && hasFreshReading()) {
+            changed(current())
+            return
+        }
         val elapsed = SystemClock.elapsedRealtime()
-        if (elapsed - lastRecoveryAt < 3_000L) return
+        if (!retryFailedRequest && elapsed - lastRecoveryAt < 3_000L) return
         lastRecoveryAt = elapsed
         retryAfter = 0L
         nextAttempt = 0L
-        update()
+        update(force=retryFailedRequest)
     }
 
     fun refreshIfMissing() {
@@ -145,41 +162,44 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             if (wasManual) edit.remove("cache").remove("fetched").remove("auto_at")
             edit.apply()
         }
-        val manual = manualPlace()
-        if (manual != null && cache?.optString("city") != manual.city) return null
-        return if (wasManual || cache == null) null else runCatching { parse(cache) }.getOrNull()
-    }
-
-    private fun manualPlace(): Coordinates? {
-        val name = prefs.getString("manual_city", null)?.takeIf { it.isNotBlank() } ?: return null
-        val lat = prefs.getString("manual_lat", null)?.toDoubleOrNull() ?: return null
-        val lon = prefs.getString("manual_lon", null)?.toDoubleOrNull() ?: return null
-        return coordinates(lat, lon, name)
+        if (wasManual || cache == null) return null
+        val manual = manualPlace(prefs)
+        if (manual == null && (prefs.contains("manual_city") || cache.has("manualLat"))) return null
+        if (manual != null && (cache.optString("city") != manual.city ||
+                cache.has("manualLat") && (cache.optDouble("manualLat")!=manual.lat || cache.optDouble("manualLon")!=manual.lon))) return null
+        return runCatching { parse(cache) }.getOrNull()
     }
 
     fun reload() {
         selectionGeneration++
         reading = loadCachedWeather()
+        observedAtElapsed = null
+        recoveryPending = false
         nextAttempt = 0
         retryAfter = 0
         consecutiveFailures = 0
         update()
     }
 
-    fun update() {
-        changed(current())
+    fun update(force:Boolean=false) {
+        val cached=current()
+        changed(cached)
         if (busy) return
         val now = System.currentTimeMillis()
         val elapsed = SystemClock.elapsedRealtime()
         if (elapsed < nextAttempt) return
-        val manual = manualPlace()
+        val manual = manualPlace(prefs)
         val generation = selectionGeneration
+        val fetched = prefs.getLong("fetched", 0)
+        val freshCache=HomeWeatherPolicy.useCachedForecast(force,cached?.high!=null&&hasFreshReading(),fetched,now)
         if (manual != null) {
-            if (hasFreshReading() && current()?.high != null && fresh(prefs.getLong("fetched", 0), now, REFRESH)) return
+            if (freshCache) return
             nextAttempt = elapsed + REFRESH
             busy = true
             AppThreads.onNet(onRejected = { busy = false; nextAttempt = 0 }) {
-                val result = runCatching { fetchForecast(manual) }
+                val result = runCatching {
+                    fetchForecast(manual).also { it.second.put("manualLat",manual.lat).put("manualLon",manual.lon) }
+                }
                 AppThreads.main.post {
                     busy = false
                     if (!alive()) return@post
@@ -189,10 +209,9 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             }
             return
         }
-        val fetched = prefs.getLong("fetched", 0)
         val city = prefs.getString("auto_city", null)
-        val localize = !prefs.getBoolean("auto_city_localized", false)
-        if (!localize && city != null && hasFreshReading() && current()?.high != null && fresh(fetched, now, REFRESH)) return
+        val localize = !prefs.getBoolean("auto_city_normalized", false)
+        if (!localize && city != null && freshCache) return
         val autoLat = prefs.getString("auto_lat", null)?.toDoubleOrNull()
         val autoLon = prefs.getString("auto_lon", null)?.toDoubleOrNull()
         val locate = city == null || autoLat == null || autoLon == null ||
@@ -212,6 +231,8 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
     }
 
     private fun applyResult(result: Result<Pair<Reading, JSONObject>>, stage: String) {
+        val recovered = recoveryPending
+        recoveryPending = false
         val error = result.exceptionOrNull()
         if (error != null) {
             val backoff = when (++consecutiveFailures) {
@@ -227,6 +248,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
                 detail = "stage=$stage reason=${HomeWeatherPolicy.failureReason(error)} " +
                     "exception=${failed.javaClass.simpleName}")
             changed(current())
+            if(recovered)onEnvironmentRecovered(retryFailedRequest=true)
             return
         }
         val pair = result.getOrNull() ?: return
@@ -234,37 +256,50 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         retryAfter = 0
         reading = pair.first
         val now = System.currentTimeMillis()
-        prefs.edit().putString("cache", pair.second.toString()).putLong("fetched", now).apply()
-        nextAttempt = SystemClock.elapsedRealtime() +
+        val elapsed = SystemClock.elapsedRealtime()
+        observedAtElapsed = HomeWeatherPolicy.observationAnchor(pair.first.observed,now,elapsed)
+        val cache=prefs.edit().putString("cache", pair.second.toString()).putLong("fetched", now)
+        zoneId(pair.second.optString("timezone"))?.let { id ->
+            cache.putString(if(pair.second.has("manualLat"))"manual_zone" else "auto_zone",id)
+        }
+        cache.apply()
+        nextAttempt = elapsed +
             HomeWeatherPolicy.nextDelay(now, pair.first.observed, pair.first.dayEnd)
         changed(current())
     }
 
     private fun alive() = !activity.isFinishing && !activity.isDestroyed
+    private fun observationTime(cached:Reading,now:Long):Long {
+        val elapsed = SystemClock.elapsedRealtime()
+        val anchor = observedAtElapsed ?: HomeWeatherPolicy.observationAnchor(cached.observed,now,elapsed)
+            ?.also { observedAtElapsed=it } ?: return cached.observed
+        return now-(elapsed-anchor)
+    }
     private fun hasFreshReading(): Boolean {
         val cached = reading ?: return false
-        return HomeWeatherPolicy.freshReading(cached.observed, cached.dayEnd, System.currentTimeMillis())
+        val now=System.currentTimeMillis()
+        return HomeWeatherPolicy.freshReading(observationTime(cached,now),cached.dayEnd,now)
     }
     private fun current(): Reading? {
         val now = System.currentTimeMillis()
         val cached = reading?.takeIf {
-            HomeWeatherPolicy.displayable(it.observed, it.dayEnd, now)
+            HomeWeatherPolicy.displayable(observationTime(it,now), it.dayEnd, now)
         } ?: return null
         return if (cached.high != null && cached.dayEnd > 0 && now >= cached.dayEnd) {
-            cached.copy(high = null, low = null)
+            cached.copy(high = null, low = null, day = null)
         } else cached
     }
 
     private fun fetch(locate: Boolean, autoLat: Double?, autoLon: Double?, city: String, localize: Boolean, generation: Long): Pair<Reading, JSONObject> {
-        val cached = if (autoLat != null && autoLon != null) coordinates(autoLat, autoLon, city) else null
+        val cached = if (autoLat != null && autoLon != null) coordinates(autoLat, autoLon, city,prefs.getString("auto_zone",null)) else null
         val detected = if (locate) locate() else null
         val source = detected ?: cached ?: error("IP lookup failed")
         val localizedCity = if (detected != null || localize) cityInChinese(source) else source.city
         val place = source.copy(city = localizedCity ?: source.city)
         if ((detected != null || localize) && generation == selectionGeneration) {
-            val edit = prefs.edit().putString("auto_city", place.city).putBoolean("auto_city_localized", localizedCity != null)
+            val edit = prefs.edit().putString("auto_city", place.city).putBoolean("auto_city_normalized", localizedCity != null)
             if (detected != null) edit.putString("auto_lat", place.lat.toString())
-                .putString("auto_lon", place.lon.toString()).putLong("auto_at", System.currentTimeMillis())
+                .putString("auto_lon", place.lon.toString()).putString("auto_zone",place.timezone).putLong("auto_at", System.currentTimeMillis())
             activity.runOnUiThread { if (alive() && generation == selectionGeneration) edit.apply() }
         }
         return fetchForecast(place)
@@ -288,7 +323,8 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         if (data.getJSONObject("current_units").getString("temperature_2m") != "°C") error("Unexpected unit")
         val daily = data.getJSONObject("daily")
         val start = daily.getJSONArray("time").getLong(0) * 1000L
-        val end = Calendar.getInstance(TimeZone.getTimeZone(data.getString("timezone"))).apply {
+        val zone=zoneId(data.getString("timezone"))?:error("Unknown forecast timezone")
+        val end = Calendar.getInstance(TimeZone.getTimeZone(zone)).apply {
             timeInMillis = start
             add(Calendar.DAY_OF_MONTH, 1)
         }.timeInMillis
@@ -296,7 +332,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         val low = daily.getJSONArray("temperature_2m_min").getDouble(0)
         val observed = current.getLong("time") * 1000L
         check(observed in start until end) { "Invalid daily weather date" }
-        return forecast(place, current.getDouble("temperature_2m"), current.getInt("weather_code"),
+        return forecast(place.copy(timezone=zone), current.getDouble("temperature_2m"), current.getInt("weather_code"),
             current.getInt("is_day") == 1, high, low, observed, end)
     }
 
@@ -320,34 +356,21 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             else -> report - dayMs
         }
 
-        val localDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
-        val today = localDate.format(Date(now))
-        val days = data.getJSONArray("weather")
-        val daily = (0 until days.length()).asSequence().map(days::getJSONObject)
-            .firstOrNull { it.optString("date") == today } ?: error("No forecast for today")
-        val end = Calendar.getInstance(localDate.timeZone).apply {
-            time = localDate.parse(today) ?: error("Invalid forecast date")
-            add(Calendar.DAY_OF_MONTH, 1)
-        }.timeInMillis
-        val localTime = SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.US)
-        val astronomy = daily.getJSONArray("astronomy").getJSONObject(0)
-        val sunrise = runCatching { localTime.parse("$today ${astronomy.getString("sunrise")}")?.time }.getOrNull()
-        val sunset = runCatching { localTime.parse("$today ${astronomy.getString("sunset")}")?.time }.getOrNull()
-        val day = sunrise != null && sunset != null && now in sunrise until sunset
-        return forecast(place, current.getDouble("temp_C"), wttrCode(current.getInt("weatherCode")), day,
-            daily.getDouble("maxtempC"), daily.getDouble("mintempC"), observed, end)
+        val local=localForecast(data.optJSONArray("weather"),place.timezone,now)
+        return forecast(place, current.getDouble("temp_C"), wttrCode(current.getInt("weatherCode")), local?.day,
+            local?.high, local?.low, observed, local?.end?:0L)
     }
 
     private fun forecast(
-        place: Coordinates, temperature: Double, code: Int, day: Boolean,
-        high: Double, low: Double, observed: Long, end: Long
+        place: Coordinates, temperature: Double, code: Int, day: Boolean?,
+        high: Double?, low: Double?, observed: Long, end: Long
     ): Pair<Reading, JSONObject> {
-        check(low in -100.0..high && high <= 70.0) { "Invalid daily weather" }
+        if(high!=null&&low!=null)check(low in -100.0..high && high <= 70.0) { "Invalid daily weather" }
         val cache = JSONObject().put("high", high).put("low", low).put("day_end", end)
             .put("temperature", temperature).put("city", place.city).put("code", code).put("day", day)
-            .put("observed", observed)
+            .put("observed", observed).put("timezone",place.timezone)
         val result = parse(cache)
-        if (!freshObservation(result.observed, System.currentTimeMillis())) error("Stale weather")
+        if (!HomeWeatherPolicy.displayable(result.observed, result.dayEnd, System.currentTimeMillis())) error("Stale weather")
         return result to cache
     }
 
@@ -362,7 +385,8 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
     }
 
     private fun freeIpCoordinates(ip: JSONObject) =
-        coordinates(ip.getDouble("latitude"), ip.getDouble("longitude"), ip.optString("cityName"))
+        coordinates(ip.getDouble("latitude"), ip.getDouble("longitude"), ip.optString("cityName"),
+            ip.optJSONArray("timeZones")?.takeIf{it.length()==1}?.optString(0)?:ip.optString("timeZone"))
 
     private fun lookupIpv4(): String? = runCatching {
         getOnce(activity, "https://ipv4.icanhazip.com").trim().takeIf(::validIpv4)
@@ -373,29 +397,13 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         return parts.size == 4 && parts.all { it.length in 1..3 && it.all { c -> c in '0'..'9' } && (it.toIntOrNull() ?: -1) in 0..255 }
     }
 
-    private fun coordinates(lat: Double, lon: Double, city: String) =
-        Coordinates(lat, lon, city.trim().take(36)).takeIf { lat in -90.0..90.0 && lon in -180.0..180.0 }
-
     private fun cityInChinese(place: Coordinates): String? {
-        if (place.city.length < 2 || place.city.any { it in '一'..'鿿' }) return place.city
+        if (place.city.length < 2) return place.city
         return runCatching {
             val query = URLEncoder.encode(place.city, "UTF-8")
             val results = get("https://geocoding-api.open-meteo.com/v1/search?name=$query&count=10&language=zh")
-                .optJSONArray("results") ?: return@runCatching place.city
-            var nearest = 60.0
-            var name = place.city
-            val longitudeScale = 111 * cos(Math.toRadians(place.lat))
-            for (i in 0 until results.length()) {
-                val candidate = results.getJSONObject(i)
-                val latitudeDelta = (candidate.getDouble("latitude") - place.lat) * 111
-                val longitudeDelta = (candidate.getDouble("longitude") - place.lon) * longitudeScale
-                val distance = hypot(latitudeDelta, longitudeDelta)
-                if (distance < nearest) {
-                    nearest = distance
-                    name = candidate.getString("name")
-                }
-            }
-            name
+                .optJSONArray("results")
+            localizedCityName(place.city, place.lat, place.lon, results)
         }.getOrNull()
     }
 
@@ -403,7 +411,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         val temperature = json.getDouble("temperature")
         val code = json.getInt("code")
         if (!valid(temperature, code)) error("Invalid weather")
-        return Reading(temperature, code, json.getBoolean("day"), json.getLong("observed"),
+        return Reading(temperature, code, json.opt("day") as? Boolean, json.getLong("observed"),
             json.optDouble("high").takeIf { it in -100.0..70.0 }, json.optDouble("low").takeIf { it in -100.0..70.0 },
             json.optLong("day_end"), json.optString("city"))
     }
@@ -414,20 +422,88 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         throw IllegalStateException("${URL(url).host} ${e.javaClass.simpleName}: ${e.message}", e)
     }
 
-    private data class Coordinates(val lat: Double, val lon: Double, val city: String)
+    private data class Coordinates(val lat: Double, val lon: Double, val city: String,val timezone:String?)
 
     companion object {
+        internal fun localizedCityName(original: String, lat: Double, lon: Double, results: org.json.JSONArray?): String {
+            if (results == null) return original
+            var nearest = 60.0
+            var chosen: JSONObject? = null
+            val longitudeScale = 111 * cos(Math.toRadians(lat))
+            for (i in 0 until results.length()) {
+                val candidate = results.optJSONObject(i) ?: continue
+                val candidateLat = candidate.optDouble("latitude", Double.NaN)
+                val candidateLon = candidate.optDouble("longitude", Double.NaN)
+                if (candidateLat !in -90.0..90.0 || candidateLon !in -180.0..180.0) continue
+                val distance = hypot((candidateLat - lat) * 111, (candidateLon - lon) * longitudeScale)
+                if (distance < nearest) {
+                    nearest = distance
+                    chosen = candidate
+                }
+            }
+            val candidate = chosen ?: return original
+            if (candidate.optString("country_code") != "CN") {
+                return candidate.optString("name").trim().ifEmpty { original }
+            }
+            return candidate.optString("admin2").trim().ifEmpty { original }
+        }
+
+        internal fun zoneId(value: String?): String? {
+            if (value.isNullOrBlank() || value.length > 80) return null
+            // TimeZone silently maps unknown identifiers to GMT.
+            return value.takeIf { TimeZone.getTimeZone(it).id == it }
+        }
+
+        internal data class LocalForecast(val high: Double, val low: Double, val end: Long, val day: Boolean?)
+        internal fun localForecast(days: org.json.JSONArray?, zoneName: String?, now: Long): LocalForecast? {
+            if (days == null) return null
+            val zone = TimeZone.getTimeZone(zoneId(zoneName) ?: return null)
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = zone }.format(Date(now))
+            val daily = (0 until days.length()).asSequence().mapNotNull { days.optJSONObject(it) }
+                .firstOrNull { it.optString("date") == today } ?: return null
+            val end = Calendar.getInstance(zone).apply {
+                timeInMillis = now
+                add(Calendar.DAY_OF_MONTH, 1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val clock = SimpleDateFormat("yyyy-MM-dd hh:mm a", Locale.US).apply {
+                timeZone = zone
+                isLenient = false
+            }
+            val astronomy = daily.optJSONArray("astronomy")?.optJSONObject(0)
+            fun at(key: String) = runCatching { clock.parse("$today ${astronomy?.getString(key)}")?.time }.getOrNull()
+            val rise = at("sunrise")
+            val set = at("sunset")
+            val day = if (rise != null && set != null && rise < set) now in rise until set else null
+            val high = daily.optDouble("maxtempC")
+            val low = daily.optDouble("mintempC")
+            if (low !in -100.0..high || high > 70.0) return null
+            return LocalForecast(high, low, end, day)
+        }
+
+        private fun coordinates(lat: Double, lon: Double, city: String, zone: String? = null) =
+            Coordinates(lat, lon, city.trim().take(36), zoneId(zone)).takeIf { lat in -90.0..90.0 && lon in -180.0..180.0 }
+
+        private fun manualPlace(prefs:android.content.SharedPreferences):Coordinates? {
+            val name = prefs.getString("manual_city", null)?.takeIf { it.isNotBlank() } ?: return null
+            val lat = prefs.getString("manual_lat", null)?.toDoubleOrNull() ?: return null
+            val lon = prefs.getString("manual_lon", null)?.toDoubleOrNull() ?: return null
+            return coordinates(lat, lon, name,prefs.getString("manual_zone",null))
+        }
+
         fun manualLabel(context: android.content.Context): String =
-            context.getSharedPreferences("home_weather", 0).getString("manual_city", null)
-                ?.takeIf { it.isNotBlank() } ?: "自动"
+            manualPlace(context.getSharedPreferences("home_weather", 0))?.city ?: "自动"
 
         fun setManual(context: android.content.Context, choice: CityChoice?) {
             val edit = context.getSharedPreferences("home_weather", 0).edit()
                 .remove("cache").remove("fetched")
-            if (choice == null) edit.remove("manual_city").remove("manual_lat").remove("manual_lon").remove("auto_at")
+            if (choice == null) edit.remove("manual_city").remove("manual_lat").remove("manual_lon").remove("manual_zone").remove("auto_at")
             else edit.putString("manual_city", choice.name)
                 .putString("manual_lat", choice.lat.toString())
-                .putString("manual_lon", choice.lon.toString())
+                .putString("manual_lon", choice.lon.toString()).putString("manual_zone",zoneId(choice.timezone))
             edit.apply()
         }
 
@@ -590,7 +666,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
                     if (p1 in 0 until count) add(fullNameOf(p1))
                     add("中国")
                 }.filter { it.isNotBlank() && it != fullName }.distinct().joinToString(" · ")
-                CityChoice(fullName, detail, lats[i], lons[i])
+                CityChoice(fullName, detail, lats[i], lons[i],"Asia/Shanghai")
             }
         }
 
@@ -614,7 +690,7 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
                     .filter { it.isNotBlank() && it != displayName }.distinct().joinToString(" · ")
                 val tier = adminTier(item.optString("feature_code"))
                 val pop = item.optLong("population", 0L)
-                choices.add(ScoredCity(CityChoice(displayName, detail, lat, lon), tier, pop))
+                choices.add(ScoredCity(CityChoice(displayName, detail, lat, lon,zoneId(item.optString("timezone"))), tier, pop))
             }
             return choices
         }
@@ -651,7 +727,6 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
         private const val LOCATION_AGE = 24 * 60 * 60_000L
 
         private const val OBSERVATION_SKEW = HomeWeatherPolicy.OBSERVATION_SKEW_MS
-        private fun freshObservation(at: Long, now: Long) = HomeWeatherPolicy.freshObservation(at, now)
         private fun fresh(at: Long, now: Long, age: Long) = at > 0 && now >= at && now - at < age
         private fun valid(temperature: Double, code: Int) =
             temperature.isFinite() && temperature in -100.0..70.0 && description(code).isNotEmpty()
@@ -674,8 +749,9 @@ class HomeWeather(private val activity: Activity, private val changed: (Reading?
             else -> error("Unknown wttr.in weather code")
         }
 
-        fun icon(code: Int, day: Boolean) = when {
-            code == 0 -> if (day) "sun" else "moon"
+        fun icon(code: Int, day: Boolean?) = when {
+            day == null && code in 0..2 -> ""
+            code == 0 -> if (day==true) "sun" else "moon"
             code == 1 || code == 2 -> "partly"
             code == 3 -> "cloud"
             code == 45 || code == 48 -> "fog"

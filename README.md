@@ -1,6 +1,6 @@
 # OneTV
 
-面向 Android 电视、盒子和投影仪的桌面，支持自定义直播、浏览器和手机控制。
+面向 Android 电视、盒子和投影仪的桌面，支持自定义直播、浏览器、无线投屏和手机控制。
 
 [下载最新版](https://github.com/MrJelly/OneTV/releases/latest) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/MrJelly/OneTV/issues)
 
@@ -15,6 +15,7 @@
 - 桌面接管、开机启动、应用排序与文件夹、自定义壁纸
 - 自定义节目单直播和频道收藏
 - 网页浏览、视频全屏播放和进度控制
+- 无线投屏：DLNA 与 AirPlay 接收，手机视频投到电视播放
 - 手机扫码遥控、应用管理和局域网文件传输
 
 ## 安装

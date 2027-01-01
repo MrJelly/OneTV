@@ -1,5 +1,7 @@
 package com.tvbridge.app
 
+import com.tvbridge.browserui.roundedRectPath
+
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -14,7 +16,8 @@ class WheelProgressDrawable(context: Context) : Drawable() {
     private val fillColor = 0xccf5f1e8.toInt()
     private val borderColor = 0x55ffffff
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rect = RectF()
+    private val path = android.graphics.Path()
+    private val arc = RectF()
     override fun onLevelChange(level: Int): Boolean {
         invalidateSelf()
         return true
@@ -29,13 +32,12 @@ class WheelProgressDrawable(context: Context) : Drawable() {
         val r = b.height() / 2f
         paint.style = Paint.Style.FILL
         paint.color = trackFill
-        rect.set(left, top, right, bottom)
-        canvas.drawRoundRect(rect, r, r, paint)
+        canvas.drawPath(roundedRectPath(left, top, right, bottom, r, path, arc), paint)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = scale
         paint.color = borderColor
-        rect.set(left + scale / 2, top + scale / 2, right - scale / 2, bottom - scale / 2)
-        canvas.drawRoundRect(rect, r, r, paint)
+        val inset = scale / 2
+        canvas.drawPath(roundedRectPath(left + inset, top + inset, right - inset, bottom - inset, r, path, arc), paint)
         val frac = (level / 10000f).coerceIn(0f, 1f)
         if (frac > 0f) {
             val fillRight = left + (right - left) * frac
@@ -43,8 +45,7 @@ class WheelProgressDrawable(context: Context) : Drawable() {
             paint.color = fillColor
             canvas.save()
             canvas.clipRect(left, top, fillRight, bottom)
-            rect.set(left, top, right, bottom)
-            canvas.drawRoundRect(rect, r, r, paint)
+            canvas.drawPath(roundedRectPath(left, top, right, bottom, r, path, arc), paint)
             canvas.restore()
         }
     }

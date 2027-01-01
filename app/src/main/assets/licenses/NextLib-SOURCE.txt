@@ -2,6 +2,12 @@ NextLib v0.8.2 (GPL-3.0)
 Source commit: 50eedfd724336ad7c8cd78c2791080c8307f0760
 Source and native FFmpeg build configuration: https://github.com/anilbeesetti/nextlib/tree/v0.8.2
 Artifact: com.github.anilbeesetti.nextlib:nextlib-media3ext:v0.8.2
-The original AAR is used without modifications.
+OneTV retains the upstream classes, resources and ARMv7 libraries.
+The standard distribution rebuilds ARM64 libmedia3ext, FFmpeg 6.0
+and libvpx v1.13.0 for 16 KiB page alignment using the sources
+and options in native/README.md and scripts/build-arm64-decoder.sh.
+FFmpeg: https://ffmpeg.org/releases/ (LGPL-3.0.txt, GPL-3.0.txt)
+libvpx: https://github.com/webmproject/libvpx/tree/v1.13.0
+See libvpx-LICENSE.txt, libvpx-PATENTS.txt and libvpx-AUTHORS.txt.
 Full license: GPL-3.0.txt
 One integration source: https://github.com/MrJelly/OneTV

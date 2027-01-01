@@ -1,7 +1,6 @@
 package com.tvbridge.app
 
 import android.app.*
-import android.os.Build
 import android.view.Gravity
 import android.widget.*
 
@@ -15,7 +14,7 @@ class UpdateController(private val activity:Activity){
         is javax.net.ssl.SSLException->"安全连接失败，请检查设备时间或系统证书"
         else->error.message?:"更新失败，请稍后重试"
     }
-    private fun available()=!destroyed&&!activity.isFinishing&&(Build.VERSION.SDK_INT<17||!activity.isDestroyed)
+    private fun available()=!destroyed&&!activity.isFinishing&&!activity.isDestroyed
     private fun safeDismiss(d:AlertDialog?){if(d!=null)runCatching{if(d.isShowing)d.dismiss()}}
     fun destroy(){destroyed=true;request?.cancel();request=null;safeDismiss(dialog);dialog=null}
     fun check(){

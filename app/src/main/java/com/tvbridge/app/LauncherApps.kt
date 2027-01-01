@@ -18,6 +18,10 @@ class LauncherApps(context:Context){
         fun trimMemory(critical:Boolean){
             if(critical)squares.evictAll() else squares.trimToSize(squares.maxSize()/2)
         }
+        fun trimUnusedIcons(retained:Collection<Entry>){
+            val keep=retained.mapTo(hashSetOf()){ "${it.component.flattenToString()}:${it.updated}" }
+            squares.snapshot().keys.filterNot{it in keep}.forEach{squares.remove(it)}
+        }
         fun refreshIfStale(){
             val current=catalog?:return
             if(current.revision==revision.get() && android.os.SystemClock.elapsedRealtime()-current.scannedAt>=60_000L)
@@ -167,9 +171,23 @@ class LauncherApps(context:Context){
         if(removed){
             clearBootAppOfPackage(pkg)
             synchronized(orderLock){
-                readIds(Defaults.ORDER_KEY)?.let{ids->
-                    if(ids.any{it.startsWith(prefix)})writeIds(Defaults.ORDER_KEY,ids.filterNot{it.startsWith(prefix)})
+                val editor=prefs.edit()
+                fun removeComponents(key:String):List<String> {
+                    val before=readIds(key).orEmpty()
+                    val remaining=before.filterNot{it.startsWith(prefix)}
+                    if(remaining.size!=before.size)editor.putString(key,JSONArray(remaining).toString())
+                    return remaining
                 }
+                removeComponents(Defaults.ORDER_KEY)
+                removeComponents("home_hidden")
+                prefs.all.keys.filter{it.startsWith("home_title:$prefix")}.forEach{editor.remove(it)}
+                val folders=folderNames().filter{name->
+                    val key="home_folder:$name"
+                    val keep=removeComponents(key).isNotEmpty()
+                    if(!keep)editor.remove(key)
+                    keep
+                }
+                editor.putString("home_folders",JSONArray(folders).toString()).apply()
             }
         }
         if('/' !in pkg)AppThreads.onIo{java.io.File(context.cacheDir,"tiles/$pkg.tile").delete()}
@@ -429,17 +447,23 @@ class LauncherApps(context:Context){
         return displayTitle(id,title)
     }
 
+    // Resolve only at launch. The stored tile, folder and boot IDs must survive firmware updates.
+    private fun start(component:ComponentName, homes:Set<ComponentName>, category:String=""):Boolean {
+        val target=DesktopPolicy.launchTarget(context,component,homes) ?: return false
+        val intent=Intent(Intent.ACTION_MAIN).setComponent(target)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        if(target==component && category.isNotEmpty())intent.addCategory(category)
+        return try{context.startActivity(intent);true}catch(_:RuntimeException){false}
+    }
+
     fun launchBootTarget(id:String):Boolean {
         val component=ComponentName.unflattenFromString(id)?:return false
-        val homeTarget=component.packageName!=context.packageName&&
-            (DesktopTakeover.isStockHome(context,component)||DesktopTakeover.homes(context).any{it.packageName==component.packageName})
+        val homes=DesktopTakeover.homes(context)
+        val homeTarget=component.packageName!=context.packageName&&homes.any{it.packageName==component.packageName}
         if(homeTarget)DesktopGuardService.allowStockLauncher(true,component.packageName)
-        val opened=runCatching{
-            context.startActivity(Intent(Intent.ACTION_MAIN).setComponent(component)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
-            DesktopRecovery.noteLeftForApp()
-        }.isSuccess
-        if(!opened&&homeTarget)DesktopGuardService.allowStockLauncher(false)
+        val opened=start(component,homes)
+        if(opened)DesktopRecovery.noteLeftForApp()
+        else if(homeTarget)DesktopGuardService.allowStockLauncher(false)
         return opened
     }
 
@@ -448,9 +472,9 @@ class LauncherApps(context:Context){
             val intent=ChanghongSettings.intent(context)
             if(intent!=null&&ChanghongSettings.open(context,intent)){BootOpen.done(context);return true}
         }
-        fun direct()=try{context.startActivity(Intent(Intent.ACTION_MAIN).apply{if(entry.category.isNotEmpty())addCategory(entry.category)}.setComponent(entry.component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));true}catch(_:RuntimeException){false}
-        val stock=DesktopTakeover.isStockHome(context,entry.component)||
-            DesktopTakeover.homes(context).any{it.packageName==entry.component.packageName}||
+        val homes=DesktopTakeover.homes(context)
+        fun direct()=start(entry.component,homes,entry.category)
+        val stock=homes.any{it.packageName==entry.component.packageName}||
             stockHomeEntry()?.component?.packageName==entry.component.packageName
         val opened=if(stock)DesktopGuardService.openStock(context,entry.component,::direct)else direct()
         if(opened&&!stock)DesktopRecovery.noteLeftForApp()

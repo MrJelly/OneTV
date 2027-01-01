@@ -13,7 +13,6 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.math.BigInteger
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.KeyPair
 import java.security.MessageDigest
@@ -54,14 +53,13 @@ object WirelessAdbBackend {
     fun discoverConnectPort(context: Context, timeoutMs: Long = 2500L): Int =
         discoverPort(context, CONNECT_SERVICE, timeoutMs)
 
-    fun pair(context: Context, keyPair: KeyPair, keyDir: File, code: String) {
+    fun pair(context: Context, keyPair: KeyPair, keyDir: File, code: String, track:(Socket)->Unit) {
         if (Build.VERSION.SDK_INT < 31) error("无线配对码需要 Android 12 及以上系统")
         val port = discoverPort(context, "_adb-tls-pairing._tcp.", 4000L)
         check(port > 0) { "请在设备无线调试中打开「使用配对码配对设备」并保持页面打开" }
-        val raw = Socket()
+        val raw = AdbWire.connectLocal(port, 4000, track=track)
         var tls: SSLSocket? = null
         try {
-            raw.connect(InetSocketAddress("127.0.0.1", port), 8_000)
             raw.soTimeout = 10_000
             tls = upgradeToTls(raw, keyPair, keyDir, 10_000)
             val exported = SSLSockets.exportKeyingMaterial(tls, "adb-label\u0000", null, 64)

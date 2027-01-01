@@ -56,7 +56,20 @@ object DesktopRecovery {
     }
     fun noteScreenOff(context:Context){
         if(!DesktopTakeover.unlocked(context))return
-        startupPrefs(context).edit().putLong(SCREEN_OFF_AT,SystemClock.elapsedRealtime()).putLong(SCREEN_OFF_BOOT,bootStamp()).putString(SCREEN_OFF_BOOT_ID,BOOT_ID).commit()
+        startupPrefs(context).edit().putLong(SCREEN_OFF_AT,SystemClock.elapsedRealtime())
+            .putLong(SCREEN_OFF_BOOT,bootStamp()).putString(SCREEN_OFF_BOOT_ID,BOOT_ID)
+            .putBoolean("screen_off_seen",true).commit()
+    }
+
+    // The broadcast and a late service bind can race. Consume once, and never
+    // treat a cold boot as a wake, even if the previous shutdown left a marker.
+    @Synchronized fun consumeWake(context:Context):Boolean {
+        if(!DesktopTakeover.unlocked(context))return false
+        val prefs=startupPrefs(context)
+        if(!prefs.getBoolean("screen_off_seen",false))return false
+        val wake=screenOffSince(context,-1)
+        prefs.edit().remove("screen_off_seen").apply()
+        return wake
     }
     fun screenOffSince(context:Context,elapsed:Long):Boolean{
         val prefs=startupPrefs(context);val off=prefs.getLong(SCREEN_OFF_AT,-1L)
@@ -151,19 +164,6 @@ object DesktopRecovery {
         if(!DesktopGuardService.connected)DesktopTakeover.noteRevival(context)
         DesktopTakeover.recover(context)
         RemoteHostService.ensureStarted(context,"desktop_recovery")
-    }
-    fun offer(activity:Activity){
-        if(listenerEnabled(activity))return
-        val lowRam=Build.VERSION.SDK_INT==28&&(activity.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice==true
-        if(lowRam){NativeUi.notice(activity,"此系统限制通知恢复，已使用本地恢复账号");return}
-        NativeUi.show(AlertDialog.Builder(activity).setTitle("后台恢复（可选）")
-            .setMessage("通知使用权可帮助恢复 One 桌面守护，不读取或保存通知。\n本地恢复账号不联网同步。")
-            .setPositiveButton("前往授权"){_,_->
-                try{
-                    val intent=if(Build.VERSION.SDK_INT>=30)Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,ComponentName(activity,DesktopRevivalService::class.java).flattenToString())else Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
-                    activity.startActivity(intent)
-                }catch(_:RuntimeException){try{activity.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))}catch(_:RuntimeException){NativeUi.notice(activity,"系统未提供通知授权入口，使用本地恢复")}}
-            }.setNegativeButton("暂不授权",null))
     }
     fun stop(context:Context){
         nextSyncCheck=0;nextListenerCheck=0

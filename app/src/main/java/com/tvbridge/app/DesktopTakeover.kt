@@ -9,7 +9,8 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 
 object DesktopTakeover {
-    private const val HOME_SETTINGS="android.settings.HOME_SETTINGS"
+    internal const val RESTORE_HOME="restore_home"
+    internal const val RESTORE_TARGET="restore_target"
     private val recovery = Handler(Looper.getMainLooper())
     private val stateLock = Any()
     private var recoveryPending = false
@@ -198,7 +199,7 @@ object DesktopTakeover {
         unlockPoll=poll
         recovery.postDelayed(poll,2000)
     }
-    fun reopenAdb(context:Context){
+    private fun reopenAdb(context:Context){
         if(androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.WRITE_SECURE_SETTINGS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return
         runCatching{
             val resolver=context.contentResolver
@@ -209,7 +210,7 @@ object DesktopTakeover {
         val app = context.applicationContext
         DeviceProfile.warm(app)
         if (!unlocked(app)) { afterUnlock(app); return }
-
+        advance(app)
         if (!wanted(app)) return
         if (standbyOut) return
         restoreHomeEntry(app)
@@ -243,8 +244,7 @@ object DesktopTakeover {
     }
     private fun reportUnboundGuard(context: Context) {
         recovery.postDelayed({
-            if (wanted(context) && !standbyOut && screenReady(context) && !DesktopGuardService.connected &&
-                defaultHome(context)?.packageName != context.packageName) {
+            if (wanted(context) && !standbyOut && screenReady(context) && !DesktopGuardService.connected) {
                 val secure = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_SECURE_SETTINGS) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 CrashReporter.signal(context, CrashReporter.Signal.DESKTOP_GUARD_UNBOUND,
                     detail="accessibility=${accessibilityEnabled(context)} listed=${enabled(context)} bound=false secureWrite=$secure")
@@ -301,7 +301,6 @@ object DesktopTakeover {
         context.sendBroadcast(Intent("action.jmgo.request.accessibility.service").setPackage("com.jmgo.hippo")
             .putExtra("compontentNameStr", guard.flattenToString()).putExtra("enabled", enable))
     }.isSuccess
-    private const val BOOT_APP_NOT_RESTORED="开机启动项仍指向 One：请连接 ADB 后再点一次「还原原桌面」，卸载前请先完成还原"
     const val ATTEMPT="com.tvbridge.app.BOOT_ATTEMPT"
     private const val REQUEST=7130
     private val delays=longArrayOf(4000,12000,25000)
@@ -329,8 +328,7 @@ object DesktopTakeover {
         val component=ComponentName(context,DesktopGuardService::class.java)
         return Settings.Secure.getString(context.contentResolver,Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':').any{ComponentName.unflattenFromString(it)==component}
     }
-    internal fun guardReady(context:Context)=DesktopGuardService.connected||(accessibilityEnabled(context)&&enabled(context))
-    fun configured(context:Context)=TakeoverPolicy.configured(context)
+    internal fun guardListed(context:Context)=accessibilityEnabled(context)&&enabled(context)
     fun defaultHome(context:Context):ComponentName? {
         val now=SystemClock.elapsedRealtime()
         if(defaultHomeCached&&now-defaultHomeCacheAt<2000)return defaultHomeCache
@@ -339,10 +337,6 @@ object DesktopTakeover {
         return found
     }
     private fun restoreHomeEntry(context:Context){
-        if(DesktopPolicy.keepStockHome(context)){
-            if(DesktopPolicy.stockHomeBackgroundAllowed(context))homeEntry(context,false)
-            return
-        }
         val pm=context.packageManager;val entry=ComponentName(context,"com.tvbridge.app.DesktopActivity")
         runCatching{
             if(pm.getComponentEnabledSetting(entry)!=android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED){
@@ -374,8 +368,16 @@ object DesktopTakeover {
     }
     private fun homeEntry(context:Context,enable:Boolean){
         context.packageManager.setComponentEnabledSetting(ComponentName(context,"com.tvbridge.app.DesktopActivity"),if(enable)android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,android.content.pm.PackageManager.DONT_KILL_APP)
+        invalidateHomeCaches()
     }
     fun returnsAfterStandby(context:Context)=true
+
+    internal fun bootLaunchIntent(context:Context):Intent {
+        val selected=defaultHome(context)?.takeIf{it.packageName==context.packageName}
+        val intent=if(selected!=null)Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setComponent(selected)
+            else Intent(context,MainActivity::class.java)
+        return intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("from_boot",true)
+    }
 
     private fun enableHomeEntry(activity:Activity){
         val previous=defaultHome(activity)?.takeIf{it.packageName!=activity.packageName&&it.packageName!="android"&&!it.className.endsWith("FallbackHome")}?:originalHome(activity)
@@ -383,185 +385,347 @@ object DesktopTakeover {
             prefs(activity).edit().putString("previous_home",previous.flattenToString()).apply()
             LauncherApps.invalidateCatalog()
         }
-        homeEntry(activity,!DesktopPolicy.keepStockHome(activity))
+        homeEntry(activity,true)
     }
 
-    private var setupCallback:java.lang.ref.WeakReference<Runnable>?=null
-    private fun handover(activity:Activity){
-        fun done(){setupCallback?.get()?.run()}
+    private const val FLOW="desktop_flow"
+    private const val FLOW_TRIED="desktop_flow_tried"
+    private const val FLOW_START="desktop_flow_start"
+    private const val FLOW_TARGET="desktop_flow_target"
+    private const val FLOW_WAITING="desktop_flow_waiting"
+    private var flowDialog:java.lang.ref.WeakReference<AlertDialog>?=null
+    private var bindWaits=0
+    private var bindWaiting=false
 
-        if(!handoverRunning.compareAndSet(false,true)){done();return}
+    private fun flowKind(context:Context)=when(prefs(context).getString(FLOW,null)){
+        "setup"->TakeoverFlow.Kind.SETUP
+        "restore"->TakeoverFlow.Kind.RESTORE
+        else->null
+    }
+    private fun flowTried(context:Context)=prefs(context).getInt(FLOW_TRIED,0)
+    internal fun selectingHome(context:Context)=unlocked(context)&&
+        flowKind(context)==TakeoverFlow.Kind.SETUP&&flowTried(context) and TakeoverFlow.HOME!=0
+    private fun markTried(context:Context,bit:Int){
+        if(flowKind(context)!=null)
+            prefs(context).edit().putInt(FLOW_TRIED,flowTried(context) or bit).commit()
+    }
+    private fun clearFlow(context:Context){
+        prefs(context).edit().remove(FLOW).remove(FLOW_TRIED).remove(FLOW_START).remove(FLOW_TARGET).remove(FLOW_WAITING).commit()
+        DesktopGuardService.policyChanged()
+    }
+    private fun startFlow(context:Context,kind:TakeoverFlow.Kind,target:ComponentName?=null){
+        val edit=prefs(context).edit()
+            .putString(FLOW,if(kind==TakeoverFlow.Kind.SETUP)"setup" else "restore")
+            .putInt(FLOW_TRIED,0).putInt(FLOW_WAITING,0).putLong(FLOW_START,System.currentTimeMillis())
+        if(target!=null)edit.putString(FLOW_TARGET,target.flattenToString()) else edit.remove(FLOW_TARGET)
+        edit.commit()
+    }
+    private fun foreground():Activity?=Hub.activity?.takeIf{it.visible&&!it.isFinishing&&!it.isDestroyed}
+    private fun notifyUi(){
+        refreshStatus(flowDialog?.get()?.takeIf{it.isShowing})
+        Hub.activity?.desktopConnectionChanged()
+    }
+    private fun noticeOrToast(context:Context,message:String){
+        val activity=foreground()
+        if(activity!=null)NativeUi.notice(activity,message)
+        else android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_LONG).show()
+    }
 
-        AppThreads.onIo(onRejected={handoverRunning.set(false);NativeUi.notice(activity,"任务繁忙，请稍后重试");done()}){
+    internal fun beginSetup(activity:Activity){
+        val active=flowKind(activity)
+        if(active!=null&&(active!=TakeoverFlow.Kind.SETUP||handoverRunning.get())){
+            refreshStatus(flowDialog?.get());return
+        }
+        defaultHomeCached=false
+        val status=TakeoverPolicy.status(activity)
+        if(status.enabled){clearFlow(activity);NativeUi.notice(activity,"桌面守护已开启");return}
+        enableHomeEntry(activity)
+        Hub.prepare(activity)
+        Hub.adb.clearAuthReport()
+        prefs(activity).edit().putBoolean("boot",true).putBoolean("desktop_guard",true).commit()
+        bindWaits=0
+        startFlow(activity,TakeoverFlow.Kind.SETUP)
+        DesktopGuardService.policyChanged()
+        advance(activity)
+    }
+
+    internal fun beginRestore(activity:Activity){
+        if(flowKind(activity)!=null){refreshStatus(flowDialog?.get());return}
+        Hub.prepare(activity)
+        defaultHomeCached=false
+        val current=defaultHome(activity)
+        val target=if(current==null||current.packageName==activity.packageName||current.packageName=="android")
+            originalHome(activity) else current
+        startFlow(activity,TakeoverFlow.Kind.RESTORE,target)
+        advance(activity)
+    }
+
+    internal fun advance(context:Context,selectorEnded:Boolean=false){
+        if(Looper.myLooper()!=Looper.getMainLooper()){
+            val app=context.applicationContext
+            recovery.post{advance(app,selectorEnded)}
+            return
+        }
+        val app=context.applicationContext
+        if(!unlocked(app))return
+        val kind=flowKind(app)?:return
+        if(handoverRunning.get())return
+        if(prefs(app).getInt(FLOW_WAITING,0)!=0){
+            val waited=System.currentTimeMillis()-prefs(app).getLong(FLOW_START,0L)
+            if(selectorEnded)prefs(app).edit().putInt(FLOW_WAITING,0).commit()
+            else if(waited>600000L){clearFlow(app);notifyUi();return}
+            else return
+        }
+        Hub.prepare(app)
+        defaultHomeCached=false
+        val state=TakeoverPolicy.status(app)
+        val target=prefs(app).getString(FLOW_TARGET,null)?.let{ComponentName.unflattenFromString(it)}
+        val vendor=Hub.adb.vendorHomePending()
+        val boot=Hub.adb.bootAppPending()
+        val step=TakeoverFlow.next(kind,flowTried(app),TakeoverFlow.Snapshot(
+            state.home,state.bound,state.background,DesktopPolicy.isMiui(app),vendor,boot,state.home&&target!=null,
+            GlobalPointer.permitted(app),Build.VERSION.SDK_INT<24||DesktopRecovery.listenerEnabled(app),
+            Build.VERSION.SDK_INT<21||DesktopPolicy.usageAllowed(app)))
+        val age=System.currentTimeMillis()-prefs(app).getLong(FLOW_START,0L)
+        if(step!=TakeoverFlow.Step.FAIL_VENDOR&&age>600000L&&
+            (step!=TakeoverFlow.Step.DONE||foreground()==null&&!selectorEnded)){
+            clearFlow(app)
+            notifyUi()
+            return
+        }
+        if(step==TakeoverFlow.Step.DONE&&foreground()==null&&!selectorEnded&&
+            (kind==TakeoverFlow.Kind.SETUP||flowTried(app) and TakeoverFlow.HOME!=0))return
+        when(step){
+            TakeoverFlow.Step.ADB->authorize(app)
+            TakeoverFlow.Step.ACCESS->{
+                if(enabled(app)){
+                    if(bindWaits>=30){markTried(app,TakeoverFlow.ACCESS);advance(app)}
+                    else if(!bindWaiting){
+                        bindWaiting=true
+                        bindWaits++
+                        if(bindWaits==10)rebindIfStalled(app)
+                        recovery.postDelayed({bindWaiting=false;advance(app)},1000L)
+                    }
+                }else launchManual(app,TakeoverFlow.ACCESS,Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            TakeoverFlow.Step.BACKGROUND->launchManual(app,TakeoverFlow.BACKGROUND,backgroundIntent(app))
+            TakeoverFlow.Step.OVERLAY->launchManual(app,TakeoverFlow.OVERLAY,
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,android.net.Uri.parse("package:${app.packageName}")))
+            TakeoverFlow.Step.LISTENER->launchManual(app,TakeoverFlow.LISTENER,Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+            TakeoverFlow.Step.USAGE->launchManual(app,TakeoverFlow.USAGE,Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            TakeoverFlow.Step.HOME->launchHome(app,kind,target)
+            TakeoverFlow.Step.REVOKE->revoke(app,target,state.home&&target!=null)
+            TakeoverFlow.Step.FAIL_VENDOR->failRestore(app,boot)
+            TakeoverFlow.Step.DONE->if(kind==TakeoverFlow.Kind.SETUP)finishSetup(app,state)
+                else finishRestore(app,boot)
+        }
+        notifyUi()
+    }
+
+    private fun authorize(context:Context){
+        if(!handoverRunning.compareAndSet(false,true))return
+        val app=context.applicationContext
+        AppThreads.onIo(onRejected={
+            markTried(app,TakeoverFlow.ADB)
+            recovery.post{handoverRunning.set(false);advance(app)}
+        }){
             try{
-                val needsGrant=!guardReady(activity)||androidx.core.content.ContextCompat.checkSelfPermission(activity,android.Manifest.permission.WRITE_SECURE_SETTINGS)!=android.content.pm.PackageManager.PERMISSION_GRANTED||
-                    (Build.VERSION.SDK_INT>=21&&!DesktopPolicy.usageAllowed(activity))||
-                    (Build.VERSION.SDK_INT>=29&&!GlobalPointer.permitted(activity))||
-                    !DesktopRecovery.listenerEnabled(activity)||!DesktopPolicy.stockHomeBackgroundAllowed(activity)
-                val needsHome=defaultHome(activity)?.packageName!=activity.packageName&&!DesktopPolicy.keepStockHome(activity)
-                val adbReady=runCatching{Hub.adb.ready||(Hub.adb.enabled()&&Hub.adb.restore())||((needsGrant||needsHome)&&Hub.adb.connect(Hub.adb.port()))}.getOrDefault(false)
-                val pending=prefs(activity)
-                if(adbReady&&pending.getBoolean("desktop_guard",false)){
+                val needsGrant=!DesktopGuardService.connected||androidx.core.content.ContextCompat.checkSelfPermission(app,android.Manifest.permission.WRITE_SECURE_SETTINGS)!=android.content.pm.PackageManager.PERMISSION_GRANTED||
+                    (Build.VERSION.SDK_INT>=21&&!DesktopPolicy.usageAllowed(app))||
+                    (Build.VERSION.SDK_INT>=29&&!GlobalPointer.permitted(app))||
+                    !DesktopRecovery.listenerEnabled(app)||!DesktopPolicy.stockHomeBackgroundAllowed(app)
+                val adbReady=runCatching{Hub.adb.ready||(Hub.adb.enabled()&&Hub.adb.restore())||(needsGrant&&Hub.adb.connect(Hub.adb.port()))}.getOrDefault(false)
+                if(adbReady&&prefs(app).getBoolean("desktop_guard",false)){
                     Hub.adb.authorizeDesktop()
-                    if(needsHome)
-                        Hub.adb.setDefaultHome(ComponentName(activity,"com.tvbridge.app.DesktopActivity"))
-                    DeviceProfile.invalidate(activity)
+                    DeviceProfile.invalidate(app)
                 }
             }catch(error:Exception){
-                CrashReporter.signal(activity, CrashReporter.Signal.DESKTOP_HANDOVER_ERROR, detail="stage=handover exception=${error.javaClass.simpleName}")
+                CrashReporter.signal(app,CrashReporter.Signal.DESKTOP_HANDOVER_ERROR,detail="stage=handover exception=${error.javaClass.simpleName}")
             }finally{
-                activity.runOnUiThread{
+                markTried(app,TakeoverFlow.ADB)
+                recovery.post{
                     handoverRunning.set(false)
-                    recover(activity.applicationContext)
-                    done()
+                    recover(app)
+                    advance(app)
                 }
             }
         }
     }
 
-    internal fun settings(activity:Activity,setup:GuardSetup,changed:()->Unit):AlertDialog{
+    private fun backgroundIntent(context:Context):Intent{
+        val miui=Intent("miui.intent.action.APP_PERM_EDITOR").setPackage("com.miui.securitycenter")
+            .putExtra("extra_pkgname",context.packageName)
+        return if(miui.resolveActivity(context.packageManager)!=null)miui
+            else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+context.packageName))
+    }
+
+    private fun launchManual(context:Context,bit:Int,intent:Intent){
+        val activity=foreground()?:return
+        markTried(context,bit)
+        if(intent.resolveActivity(activity.packageManager)==null){advance(context);return}
+        try{
+            activity.startActivity(intent)
+            bindWaits=0
+            prefs(context).edit().putInt(FLOW_WAITING,bit).commit()
+        }catch(_:RuntimeException){advance(context)}
+    }
+
+    private fun launchHome(context:Context,kind:TakeoverFlow.Kind,target:ComponentName?){
+        val activity=foreground()?:return
+        if(kind==TakeoverFlow.Kind.RESTORE)teardown(context)
+        markTried(context,TakeoverFlow.HOME)
+        DesktopGuardService.policyChanged()
+        val intent=Intent(activity,HomeSelectionActivity::class.java)
+        if(kind==TakeoverFlow.Kind.RESTORE)
+            intent.putExtra(RESTORE_HOME,true).putExtra(RESTORE_TARGET,target?.flattenToString())
+        try{
+            activity.startActivity(intent)
+            prefs(context).edit().putInt(FLOW_WAITING,TakeoverFlow.HOME).commit()
+            android.widget.Toast.makeText(activity,
+                if(kind==TakeoverFlow.Kind.SETUP)"选 One 为默认桌面" else "请选择原来的桌面",
+                android.widget.Toast.LENGTH_SHORT).show()
+        }catch(_:RuntimeException){
+            if(kind==TakeoverFlow.Kind.SETUP)advance(context)
+            else{
+                clearFlow(context)
+                noticeOrToast(context,"桌面守护已关闭")
+            }
+        }
+    }
+
+    private fun revoke(context:Context,target:ComponentName?,needsHome:Boolean){
+        if(!handoverRunning.compareAndSet(false,true))return
+        val app=context.applicationContext
+        val adb=Hub.adb
+        AppThreads.onIo(onRejected={
+            clearFlow(app)
+            recovery.post{
+                handoverRunning.set(false)
+                noticeOrToast(app,"任务繁忙，请稍后重试")
+                notifyUi()
+            }
+        }){
+            val ready=runCatching{adb.enabled()&&(adb.ready||adb.restore())}.getOrDefault(false)
+            if(ready){
+                runCatching{adb.restoreBootApp()}
+                if(runCatching{adb.restoreVendorHomePkg()}.getOrDefault(false)&&needsHome&&target!=null){
+                    defaultHomeCached=false
+                    if(defaultHome(app)?.packageName==app.packageName){
+                        runCatching{adb.setDefaultHome(target)}
+                        defaultHomeCached=false
+                    }
+                }
+            }
+            markTried(app,TakeoverFlow.REVOKE)
+            recovery.post{handoverRunning.set(false);advance(app)}
+        }
+    }
+
+    private fun teardown(context:Context){
+        prefs(context).edit().putBoolean("boot",false).putBoolean("desktop_guard",false).commit()
+        syncLockedBootFallback(context)
+        cancel(context)
+        DesktopGuardService.allowStockLauncher()
+        runCatching{context.packageManager.clearPackagePreferredActivities(context.packageName)}
+        runCatching{homeEntry(context,false)}
+    }
+
+    internal fun setupNotice(state:TakeoverPolicy.Status,overlay:Boolean,listener:Boolean):String? =
+        if(!overlay||!state.background||!listener)"ADB未授权，需要手动开启悬浮窗、后台弹出界面、常驻通知"
+        else if(state.bound&&(state.background||state.home))"桌面守护已开启" else null
+
+    private fun finishSetup(context:Context,state:TakeoverPolicy.Status){
+        clearFlow(context)
+        flowDialog?.get()?.dismiss()
+        reportState(context,"setup")
+        if(state.guard&&!state.bound)reportUnboundGuard(context)
+        setupNotice(state,GlobalPointer.permitted(context),
+            Build.VERSION.SDK_INT<24||DesktopRecovery.listenerEnabled(context))
+            ?.let{noticeOrToast(context,it)}
+    }
+
+    private fun finishRestore(context:Context,bootPending:Boolean){
+        teardown(context)
+        clearFlow(context)
+        flowDialog?.get()?.dismiss()
+        defaultHomeCached=false
+        val current=defaultHome(context)?.takeIf{it.packageName!=context.packageName&&it.packageName!="android"}
+        if(bootPending||current==null)CrashReporter.signal(context,CrashReporter.Signal.DESKTOP_RESTORE_INCOMPLETE,
+            detail="bootRestored=${!bootPending} vendorRestored=true homeRestored=${current!=null}")
+        reportState(context,"restore")
+        if(current==null){noticeOrToast(context,"桌面守护已关闭");return}
+        if(bootPending)noticeOrToast(context,"未完全还原，请重试")
+        if(foreground()==null)return
+        try{
+            context.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).setComponent(current))
+        }catch(_:RuntimeException){noticeOrToast(context,"One 桌面守护已停止")}
+    }
+
+    private fun failRestore(context:Context,bootPending:Boolean){
+        clearFlow(context)
+        flowDialog?.get()?.dismiss()
+        CrashReporter.signal(context,CrashReporter.Signal.DESKTOP_RESTORE_INCOMPLETE,
+            detail="bootRestored=${!bootPending} vendorRestored=false homeRestored=false")
+        reportState(context,"restore")
+        noticeOrToast(context,"未还原，请重试")
+    }
+
+    internal fun reportState(context:Context,action:String){
+        Hub.prepare(context)
+        val state=TakeoverPolicy.status(context)
+        val home=defaultHome(context)?.packageName?.replace(Regex("[^A-Za-z0-9_-]"),"_")?.take(48) ?: "none"
+        val codes=mapOf("系统设置写入" to "secure","使用情况访问" to "usage","悬浮窗" to "overlay","厂商自启/后台放行" to "vendor","后台弹出界面" to "background","无障碍 · One 桌面守护" to "access","通知监听" to "listener","开机启动项" to "boot")
+        val failed=Hub.adb.authReport.filterNot{it.second}.map{codes[it.first] ?: "other"}.distinct()
+        fun flag(value:Boolean)=if(value)1 else 0
+        val detail="action=$action home=$home listed=${flag(enabled(context))} bound=${flag(state.bound)} guard=${flag(state.guard)} wanted=${flag(state.requested)} background=${flag(state.background)} adb=${flag(Hub.adb.ready)} port=${Hub.adb.port()} failed=${if(failed.isEmpty())"none" else failed.joinToString("-")}"
+        CrashReporter.signal(context,CrashReporter.Signal.DESKTOP_TAKEOVER_STATE,detail=detail.take(240))
+    }
+
+    private const val STATUS_TAG="desktop-guard-status"
+    internal fun refreshStatus(dialog:AlertDialog?){
+        val button=dialog?.window?.decorView?.findViewWithTag<android.widget.Button>(STATUS_TAG) ?: return
+        val label=when(flowKind(button.context)){
+            TakeoverFlow.Kind.SETUP->"正在授权…"
+            TakeoverFlow.Kind.RESTORE->"正在还原…"
+            null->TakeoverPolicy.status(button.context).label
+        }
+        button.setCompoundDrawablesRelative(null,null,NativeUi.trailing(button,label,ink=true),null)
+        button.contentDescription="${button.text}，$label"
+    }
+
+    internal fun settings(activity:Activity):AlertDialog{
         val body=android.widget.LinearLayout(activity).apply{orientation=android.widget.LinearLayout.VERTICAL}
-        val stock=DesktopPolicy.keepStockHome(activity)
-        val start=NativeUi.optionButton(activity,"设置桌面守护")
+        val start=NativeUi.optionButton(activity,"设置桌面守护").apply{tag=STATUS_TAG}
         val restoreButton=NativeUi.optionButton(activity,"还原原桌面")
         for(view in listOf(start,restoreButton))body.addView(view,android.widget.LinearLayout.LayoutParams(-1,NativeUi.settingsRowHeight(activity)).apply{bottomMargin=NativeUi.settingsRowGap(activity)})
-
         val dialog=NativeUi.show(AlertDialog.Builder(activity).setTitle("桌面守护").setView(body)
             .setNegativeButton("关闭",null),widthDp=300,initialFocus=start)
-
-        fun available(intent:Intent)=intent.takeIf{it.resolveActivity(activity.packageManager)!=null}
-        fun homeIntent():Intent?{
-            val role=if(Build.VERSION.SDK_INT>=29)runCatching{
-                val roles=activity.getSystemService(android.app.role.RoleManager::class.java)
-                if(roles!=null&&roles.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME)&&!roles.isRoleHeld(android.app.role.RoleManager.ROLE_HOME))
-                    available(roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_HOME)) else null
-            }.getOrNull() else null
-            return role?:available(Intent(HOME_SETTINGS))
+        flowDialog=java.lang.ref.WeakReference(dialog)
+        start.setOnClickListener{beginSetup(activity)}
+        restoreButton.setOnClickListener{beginRestore(activity)}
+        dialog.setOnDismissListener{
+            if(flowDialog?.get()===dialog)flowDialog=null
+            NativeUi.handleExternalDismiss(dialog)
         }
-        fun destination(step:GuardSetup.Step):Intent?=when(step){
-            GuardSetup.Step.ACCESS->available(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            GuardSetup.Step.BACKGROUND->available(Intent("miui.intent.action.APP_PERM_EDITOR").setPackage("com.miui.securitycenter").putExtra("extra_pkgname",activity.packageName))
-                ?:available(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+activity.packageName)))
-            GuardSetup.Step.HOME->homeIntent()
-            GuardSetup.Step.USAGE->if(Build.VERSION.SDK_INT>=21)available(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) else null
-        }
-        fun status(busy:Boolean=false){
-            changed()
-            val label=if(busy)"正在授权…" else if(configured(activity))"已设置" else "未设置"
-            start.setCompoundDrawablesRelative(null,null,NativeUi.trailing(start,label,ink=true),null)
-            start.contentDescription="${start.text}，$label"
-        }
-        var tip:android.widget.Toast?=null
-        lateinit var resume:Runnable
-        val launchWatch=Runnable{if(dialog.isShowing&&setup.active&&!handoverRunning.get()&&start.hasWindowFocus())resume.run()}
-        resume=Runnable{
-            start.removeCallbacks(launchWatch)
-            if(!dialog.isShowing||activity.isFinishing||activity.isDestroyed||!start.hasWindowFocus())return@Runnable
-            if(handoverRunning.get()){status(true);return@Runnable}
-            tip?.cancel()
-            defaultHomeCached=false
-            if(!setup.active||!wanted(activity)){setup.stop();status();return@Runnable}
-            val state=TakeoverPolicy.status(activity)
-            val usage=state.guard&&Build.VERSION.SDK_INT>=21&&!DesktopPolicy.usageAllowed(activity)
-            while(true){
-                val step=setup.next(state,stock,usage)?:break
-                val intent=destination(step)?:continue
-                status(true)
-                try{
-                    if(step==GuardSetup.Step.HOME)activity.startActivityForResult(intent,7043)
-                    else activity.startActivity(intent)
-                }catch(_:RuntimeException){
-                    if(step!=GuardSetup.Step.HOME||intent.action==HOME_SETTINGS||
-                        runCatching{activity.startActivityForResult(Intent(HOME_SETTINGS),7043)}.isFailure)continue
-                }
-                tip=android.widget.Toast.makeText(activity,step.tip,android.widget.Toast.LENGTH_LONG).also{it.show()}
-                start.postDelayed(launchWatch,2500L)
-                return@Runnable
-            }
-            status()
-            if(!state.home&&state.guard&&!DesktopGuardService.connected)reportUnboundGuard(activity.applicationContext)
-            if(!state.configured)NativeUi.notice(activity,"守护未开启，请重试或使用 ADB 授权")
-        }
-        setupCallback=java.lang.ref.WeakReference(resume)
-        start.setOnClickListener{
-            if(handoverRunning.get()||setup.active)return@setOnClickListener
-            defaultHomeCached=false
-            if(configured(activity)){
-                status()
-                if(!DesktopRecovery.listenerEnabled(activity))DesktopRecovery.offer(activity)
-                else NativeUi.notice(activity,"桌面守护已设置")
-                return@setOnClickListener
-            }
-            if(!wanted(activity)){
-                enableHomeEntry(activity)
-                prefs(activity).edit().putBoolean("boot",true).putBoolean("desktop_guard",true).apply()
-                syncLockedBootFallback(activity)
-            }
-            setup.begin()
-            Hub.adb.clearAuthReport()
-            status(true)
-            handover(activity)
-        }
-        restoreButton.setOnClickListener{if(!handoverRunning.get()){
-            start.removeCallbacks(launchWatch)
-            setup.stop()
-            restore(activity){status()}
-        }}
-        dialog.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener{focused->
-            start.removeCallbacks(launchWatch)
-            if(focused)resume.run()
-        }
-        status(handoverRunning.get())
-        if(setup.active&&start.hasWindowFocus())resume.run()
+        refreshStatus(dialog)
         return dialog
     }
-    private fun restore(activity:Activity,changed:()->Unit){
+    private val bootAttempts=Handler(Looper.getMainLooper())
+    private fun bootIntent(context:Context,token:String,step:Int)=
+        Intent(context,BootAttemptReceiver::class.java).setAction(ATTEMPT)
+            .putExtra("token",token).putExtra("step",step)
+    private fun pending(context:Context,token:String="",step:Int=0)=PendingIntent.getBroadcast(
+        context,REQUEST,bootIntent(context,token,step),PendingIntent.FLAG_UPDATE_CURRENT or
+            if(Build.VERSION.SDK_INT>=23)PendingIntent.FLAG_IMMUTABLE else 0)
 
-        reopenAdb(activity)
-        val target=originalHome(activity)
-        if(Hub.adb.vendorHomePending()){
-            NativeUi.notice(activity,"正在还原系统桌面配置")
-            AppThreads.onIo{
-                val ready=runCatching{Hub.adb.ready||(Hub.adb.enabled()&&Hub.adb.restore())}.getOrDefault(false)
-                val bootRestored=!ready||runCatching{Hub.adb.restoreBootApp()}.getOrDefault(false)
-                if(ready){
-                    if(target!=null)Hub.adb.setDefaultHome(target) else Hub.adb.restoreVendorHomePkg()
-                }
-                activity.runOnUiThread{if(!activity.isFinishing&&!activity.isDestroyed){
-                    if(!bootRestored)NativeUi.notice(activity,BOOT_APP_NOT_RESTORED)
-                    if(!Hub.adb.vendorHomePending())restore(activity,changed)
-                    else NativeUi.notice(activity,if(ready)"固件尚未完成还原，请重试"else "请恢复设备调试连接后再还原桌面")
-                }}
-            };return
-        }
-        prefs(activity).edit().putBoolean("boot",false).putBoolean("desktop_guard",false).apply()
-        syncLockedBootFallback(activity)
-        cancel(activity);DesktopGuardService.allowStockLauncher()
-        activity.packageManager.clearPackagePreferredActivities(activity.packageName)
-        homeEntry(activity,false)
-        AppThreads.onIo{
-            val adbUp=runCatching{Hub.adb.ready||(Hub.adb.enabled()&&Hub.adb.restore())}.getOrDefault(false)
-            val bootRestored=if(adbUp)runCatching{Hub.adb.restoreBootApp()}.getOrDefault(false) else !Hub.adb.bootAppPending()
-            val vendorRestored=if(adbUp)runCatching{Hub.adb.restoreVendorHomePkg()}.getOrDefault(false) else !Hub.adb.vendorHomePending()
-            if(!bootRestored||!vendorRestored)CrashReporter.signal(activity,CrashReporter.Signal.DESKTOP_RESTORE_INCOMPLETE,detail="bootRestored=$bootRestored vendorRestored=$vendorRestored")
-            if(target!=null&&adbUp&&vendorRestored)Hub.adb.setDefaultHome(target)
-            activity.runOnUiThread{if(!activity.isFinishing&&!activity.isDestroyed){
-                changed()
-                if(!bootRestored)NativeUi.notice(activity,BOOT_APP_NOT_RESTORED)
-                if(!vendorRestored)NativeUi.notice(activity,"固件尚未完成还原，请重试")
-                if(defaultHome(activity)?.packageName==activity.packageName){
-                    try{activity.startActivity(Intent(HOME_SETTINGS));NativeUi.notice(activity,"请选择原来的桌面")}catch(_:RuntimeException){NativeUi.notice(activity,"已停止守护，请在系统设置选择原桌面")}
-                }else try{
-                    val intent=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if(target!=null)intent.component=target
-                    activity.startActivity(intent)
-                }catch(_:RuntimeException){NativeUi.notice(activity,"One 桌面守护已停止")}
-            }}
-        }
+    private fun cancelAttempts(context:Context){
+        bootAttempts.removeCallbacksAndMessages(null)
+        (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pending(context))
+        prefs(context).edit().remove("boot_token").remove("boot_step").apply()
     }
-    private fun pending(context:Context,token:String="",step:Int=0)=PendingIntent.getBroadcast(context,REQUEST,Intent(context,BootAttemptReceiver::class.java).setAction(ATTEMPT).putExtra("token",token).putExtra("step",step),PendingIntent.FLAG_UPDATE_CURRENT or if(Build.VERSION.SDK_INT>=23)PendingIntent.FLAG_IMMUTABLE else 0)
     fun cancel(context:Context){
-        (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pending(context));prefs(context).edit().remove("boot_token").apply()
+        cancelAttempts(context)
         if (!wanted(context)) {
             val prevStandby: BroadcastReceiver?
             val prevEnabled: ContentObserver?
@@ -583,15 +747,28 @@ object DesktopTakeover {
         scheduleStep(context,token,0)
     }
     private fun scheduleStep(context:Context,token:String,step:Int){
-        val start=prefs(context).getLong("boot_started_elapsed",SystemClock.elapsedRealtime())
-        (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).setWindow(AlarmManager.ELAPSED_REALTIME,start+delays[step],1000,pending(context,token,step))
+        val app=context.applicationContext
+        val p=prefs(app)
+        if(token!=p.getString("boot_token",null))return
+        p.edit().putInt("boot_step",step).apply()
+        val at=p.getLong("boot_started_elapsed",SystemClock.elapsedRealtime())+delays[step]
+        bootAttempts.removeCallbacksAndMessages(null)
+        bootAttempts.postDelayed({attempt(app,bootIntent(app,token,step))},(at-SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        runCatching{(app.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
+            .setWindow(AlarmManager.ELAPSED_REALTIME,at,1000,pending(app,token,step))}
     }
     fun attempt(context:Context,intent:Intent){
-        if(InstallHandoff.active(context)){cancel(context);return}
-        val p=prefs(context);val token=intent.getStringExtra("token");val step=intent.getIntExtra("step",-1)
-        if(!p.getBoolean("boot",false)||token.isNullOrEmpty()||token!=p.getString("boot_token",null)||step !in delays.indices)return
-        if(SystemClock.elapsedRealtime()-p.getLong("boot_started_elapsed",0)>90000){cancel(context);return}
-        if(DesktopRecovery.leftForAnApp){cancel(context);return}
+        val p=prefs(context)
+        val token=intent.getStringExtra("token")
+        val requested=intent.getIntExtra("step",-1)
+        if(token.isNullOrEmpty()||token!=p.getString("boot_token",null)||
+            requested !in delays.indices||requested!=p.getInt("boot_step",0))return
+        val elapsed=SystemClock.elapsedRealtime()-p.getLong("boot_started_elapsed",0)
+        if(elapsed !in 0L..90000L||InstallHandoff.active(context)||!BootOpen.mayLaunch(context)){
+            cancelAttempts(context)
+            return
+        }
+        val step=maxOf(requested,delays.indexOfLast{it<=elapsed})
         if(!screenReady(context)){
             if(step+1<delays.size)scheduleStep(context,token,step+1)else cancel(context)
             return
@@ -606,9 +783,10 @@ object DesktopTakeover {
         }
         try{
             p.edit().putString("boot_status","launch_requested").putInt("boot_attempt",step+1).apply()
-            context.startActivity(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("from_boot",true))
+            context.startActivity(bootLaunchIntent(context))
         }catch(e:RuntimeException){p.edit().putString("boot_status","launch_rejected").putString("boot_error",e.javaClass.simpleName).apply()}
-        if(step+1<delays.size)scheduleStep(context,token,step+1)else p.edit().remove("boot_token").putString("boot_status","launch_blocked").apply()
+        if(step+1<delays.size)scheduleStep(context,token,step+1)
+        else{cancelAttempts(context);p.edit().putString("boot_status","launch_blocked").apply()}
     }
     fun isStockHome(context:Context,component:ComponentName)=homes(context).contains(component)
     fun invalidateHomeCaches(){

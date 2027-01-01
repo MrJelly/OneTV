@@ -132,6 +132,7 @@ object SystemControls {
             Intent("com.pptv.intent.action.WIFI_ACTIVITY").setComponent(ComponentName("com.pptv.setting","com.pptv.setting.wifi.WifiWorkActivity")),
             Intent(if(wired)Settings.ACTION_WIRELESS_SETTINGS else Settings.ACTION_WIFI_SETTINGS),
             Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.tcl.settings","com.tcl.settings.ui.MainActivity")),
+            Intent("heliossetting.action.applaunch").setComponent(ComponentName("com.helios.setting","com.helios.activity.StartActivity")).putExtra("Data","page=network"),
             Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.helios.setting","com.helios.activity.StartActivity")),
             Intent(Settings.ACTION_WIRELESS_SETTINGS),Intent(Settings.ACTION_SETTINGS)
         ).filter{intent->
@@ -193,7 +194,12 @@ object SystemControls {
         val body=android.widget.FrameLayout(activity)
         val loading=android.widget.TextView(activity).apply{text="正在读取信号源…";gravity=android.view.Gravity.CENTER;NativeUi.textSize(this,30f);setTextColor(GlassUi.ink(activity));setPadding(0,dp(16),0,dp(16))}
 
-        val list=com.tvbridge.browserui.UnifiedList(activity,unit,com.tvbridge.browserui.UnifiedList.Style(gapDp=0,paddingDp=0,panelBackground=false,fillHeight=true,rowPaddingDp=12,showCheck=false,textColor=GlassUi.ink(activity),valueColor=GlassUi.ink(activity),rowBackground={rowView,_,_->GlassUi.selectedBorder(rowView,18f)},iconDrawable={key,color->AppIcons.Vector(key){color}})).apply{visibility=android.view.View.INVISIBLE}
+        val list=com.tvbridge.browserui.UnifiedList(activity,unit,com.tvbridge.browserui.UnifiedList.Style(
+            gapDp=0,paddingDp=0,panelBackground=false,fillHeight=true,rowPaddingDp=12,showCheck=false,requireFocus=true,
+            textColor=GlassUi.ink(activity),valueColor=GlassUi.ink(activity),
+            rowBackground={rowView,_,_->GlassUi.selectedBorder(rowView,18f)},
+            iconDrawable={key,color->AppIcons.Vector(key){color}}
+        )).apply{visibility=android.view.View.INVISIBLE}
         val inSettings=activity.window.decorView.findViewWithTag<View>(NativeUi.CONTROL_DETAIL)?.height?.let{it>0}==true
         body.addView(list,android.widget.FrameLayout.LayoutParams(-1,if(inSettings)0 else dp(250)))
         body.addView(loading,android.widget.FrameLayout.LayoutParams(-1,if(inSettings)0 else -2,Gravity.CENTER))
@@ -292,7 +298,7 @@ object SystemControls {
         if(runCatching{context.packageManager.getActivityInfo(mstarList,0)}.getOrNull()?.exported==true&&runCatching{context.startActivity(Intent(Intent.ACTION_MAIN).setComponent(mstarList).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}.isSuccess)return
         val letvSources=ComponentName("com.stv.signalsourcemanager","com.stv.signalsourcemanager.MainActivity")
         if(runCatching{context.packageManager.getActivityInfo(letvSources,0)}.getOrNull()?.exported==true){
-            InputRoutes.primeLetvDesktopTags()
+            // Open the vendor picker without changing enabled desktop tabs.
             if(runCatching{context.startActivity(Intent().setComponent(letvSources).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))}.isSuccess)return
         }
         val mstar=Intent("com.mstar.tv.tvplayer.ui.intent.action.SOURCE_INFO").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -361,7 +367,7 @@ object SystemControls {
         }
         var shown=""
         fun refreshNet(){
-            if(!body.isAttachedToWindow||activity.isFinishing||(Build.VERSION.SDK_INT>=17&&activity.isDestroyed))return
+            if(!body.isAttachedToWindow||activity.isFinishing||activity.isDestroyed)return
             val n=network(activity);val label=if(n=="网络已连接")"网络" else n
             val icon=when(n){"有线网络"->"ethernet";"未连接"->"network_off";"Wi-Fi"->wifiIcon(activity);"移动网络"->"cellular";else->"monitor"}
             if("$label|$icon"==shown)return
@@ -398,6 +404,10 @@ object SystemControls {
         row("系统设置","settings"){openSettings(activity)}
         return body
     }
+    internal fun allDisconnected(states:List<Int>)=states.isNotEmpty()&&states.all{
+        it==android.media.tv.TvInputManager.INPUT_STATE_DISCONNECTED
+    }
+
     fun allPassthroughDisconnected(context:Context):Boolean =
         Build.VERSION.SDK_INT>=21&&InputFramework.allPassthroughDisconnected(context)
 
@@ -406,10 +416,7 @@ object SystemControls {
         fun allPassthroughDisconnected(context:Context):Boolean=runCatching{
             val manager=context.getSystemService(Context.TV_INPUT_SERVICE) as android.media.tv.TvInputManager
             val inputs=manager.tvInputList.filter{it.isPassthroughInput&&it.type!=android.media.tv.TvInputInfo.TYPE_TUNER}
-            inputs.isNotEmpty()&&inputs.all{
-                val state=manager.getInputState(it.id)
-                state==android.media.tv.TvInputManager.INPUT_STATE_CONNECTED_STANDBY||state==android.media.tv.TvInputManager.INPUT_STATE_DISCONNECTED
-            }
+            allDisconnected(inputs.map{manager.getInputState(it.id)})
         }.getOrDefault(false)
         fun list(context:Context):List<Input> = runCatching{
             val manager=context.getSystemService(Context.TV_INPUT_SERVICE) as android.media.tv.TvInputManager

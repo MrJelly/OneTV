@@ -132,6 +132,7 @@ internal class BrowserVideoController(
     private var resumeWebOnForeground = false
     private data class ParkedNative(val urls:List<String>,val index:Int,val position:Long,val play:Boolean)
     private var parkedNative:ParkedNative?=null
+    val ownsNativePlayback: Boolean get()=pagePlayer!=null || parkedNative!=null
 
     private val barHide: Runnable = Runnable { if (dropdown.isShowing()) root.postDelayed(barHide, 1000L) else hideVideoBar() }
     private val barPoll = Runnable { pollVideoBar() }
@@ -199,15 +200,27 @@ internal class BrowserVideoController(
     }
 
     fun onActivityStop(){
-        val player=pagePlayer?:return
-        if (onExternalExit != null && activity.isFinishing) {
-            exitVideo()
+        if (activity.isFinishing) {
+            if (ownsNativePlayback) exitVideo()
             return
         }
-        val saved=ParkedNative(sessionSources,sourceIndex,if(player.isCurrentMediaItemSeekable)player.currentPosition.coerceAtLeast(0) else 0L,resumeNativeOnForeground)
-        exitVideo(keepSubtitles = true)
-        host.page?.onPause()
-        parkedNative=saved
+        if (pagePlayer!=null) parkNative(sourceIndex,resumeNativeOnForeground)
+    }
+
+    private fun parkNative(index:Int,play:Boolean){
+        val player=pagePlayer?:return
+        val position=if(player.isCurrentMediaItemSeekable)player.currentPosition.coerceAtLeast(0L) else 0L
+        parkedNative=ParkedNative(sessionSources,index,position,play)
+        releasePlaybackResources()
+        sourceIndex=index
+    }
+
+    private fun restartNative(index:Int):Boolean {
+        val player=pagePlayer?:return false
+        if(index !in sessionSources.indices)return false
+        parkNative(index,player.playWhenReady)
+        if(host.isActive())onActivityResume()
+        return true
     }
 
     fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
@@ -784,17 +797,11 @@ internal class BrowserVideoController(
 
     private fun toggleSoftwareDecode() {
         if (!NativePlayback.softwareAvailable()) return
-        val player = pagePlayer ?: return
-        val sources = sessionSources
-        if (sources.isEmpty()) return
-        val currentIndex = sourceIndex.coerceIn(0, sources.lastIndex)
-        val resumePos = player.currentPosition.coerceAtLeast(0L)
-        val playing = player.playWhenReady
+        if (pagePlayer == null || sessionSources.isEmpty()) return
         manualSoftwareDecode = !manualSoftwareDecode
         prefs.edit().putBoolean("software_decode", manualSoftwareDecode).apply()
         NativeUi.notice(activity, if (manualSoftwareDecode) "已切换软解播放" else "已切换硬解播放")
-        exitVideo(keepSubtitles = true)
-        playNativeCandidates(sources, videoGeneration, currentIndex, resumePos, playing, videoSpeed)
+        restartNative(sourceIndex)
     }
 
     private fun switchToWebPlayer() {
@@ -916,7 +923,28 @@ internal class BrowserVideoController(
         playNativeCandidates(clean, ++videoGeneration, seekToMs = seekToMs, speed = speed.takeIf { it in 0.25f..4f } ?: 1f)
     }
 
-    fun exitVideo(keepSubtitles: Boolean = false) {
+    /** Free the current renderer without ending a browser or Gecko playback session. */
+    private fun releasePlaybackResources() {
+        videoGeneration++
+        clearVideoDeadline()
+        webPollPending = false
+        resumeNativeOnForeground = false
+        resumeWebOnForeground = false
+        hideVideoBar()
+        stopBarPoll()
+        stopSubtitleTick()
+        subtitleView?.visibility = View.GONE
+        nativeSurface?.player = null
+        val player = pagePlayer
+        pagePlayer = null
+        player?.release()
+        nativeSurface = null
+        customView?.let { root.removeView(it) }
+        customView = null
+        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    fun exitVideo() {
         val exitCallback = onExternalExit
         val didRender = externalRendered
         onExternalExit = null
@@ -926,11 +954,7 @@ internal class BrowserVideoController(
         val page=host.page
         parkedNative=null
         webVideoError=0
-        videoGeneration++
-        clearVideoDeadline()
-        webPollPending = false
-        resumeNativeOnForeground = false
-        resumeWebOnForeground = false
+        releasePlaybackResources()
         pageGestureAt = -10_000L
         if (webPausedForNative) {
             runCatching { page?.onResume() }
@@ -940,23 +964,10 @@ internal class BrowserVideoController(
         webExpanded = false
         webVideoActive = false
         webVideoControllable = false
-        hideVideoBar()
         sessionSources = emptyList()
         sourceIndex = 0
-        nativeSurface?.player = null
-        pagePlayer?.let { runCatching { it.pause() }; runCatching { it.stop() }; it.release() }
-        pagePlayer = null
-        nativeSurface = null
-        stopBarPoll()
-        if (keepSubtitles) {
-            stopSubtitleTick()
-            subtitleView?.visibility = View.GONE
-        } else {
-            clearSubtitles()
-            subtitleOffsetMs = 0L
-        }
-        customView?.let { root.removeView(it) }
-        customView = null
+        clearSubtitles()
+        subtitleOffsetMs = 0L
         publishPlayback("idle")
         val callback = customCallback
         customCallback = null
@@ -965,7 +976,6 @@ internal class BrowserVideoController(
         host.cursor.visibility = if (GlobalPointer.enabled) View.GONE else View.VISIBLE
         host.toolbar.visibility = if (host.isToolsCollapsed()) View.GONE else View.VISIBLE
         page?.requestFocus()
-        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         exitCallback?.invoke(didRender)
     }
 
@@ -1040,17 +1050,14 @@ internal class BrowserVideoController(
 
     fun handleRemoteCommand(command: String, value: String): Boolean? {
         return when (command) {
-            "browserSelectSource" -> {
-                if (onExternalExit != null) return false
-                val sources = sessionSources
-                val index = value.toIntOrNull()?.takeIf { it in sources.indices } ?: return false
-                val player = pagePlayer
-                val position = player?.takeUnless { it.isCurrentMediaItemLive }?.currentPosition ?: 0L
-                val speed = videoSpeed
-                val play = player?.playWhenReady ?: true
-                exitVideo(keepSubtitles = true)
-                playNativeCandidates(sources, videoGeneration, index, position, play, speed)
+            "browserToggle" -> {
+                if (!isVideoControllable) return false
+                toggleVideoPlay()
                 true
+            }
+            "browserSelectSource" -> {
+                val index = value.toIntOrNull() ?: return false
+                restartNative(index)
             }
             "browserStop" -> {
                 if (!isBusyOrActive) return false
@@ -1239,7 +1246,8 @@ internal class BrowserVideoController(
         playlistButton = playlistBtn
         addOption(playlistBtn)
         addOption(videoBarButton("设置") {
-            val options=mutableListOf("切换软／硬解","画面比例：${aspectLabel()}","切回网页播放")
+            val options=mutableListOf("切换软／硬解","画面比例：${aspectLabel()}")
+            if(onExternalExit==null)options.add("切回网页播放")
             if(sessionSources.size>1)options.add("下一条线路")
             if(subtitleCues.isNotEmpty()){
                 options.add(if(subtitleEnabled)"字幕：关" else "字幕：开")

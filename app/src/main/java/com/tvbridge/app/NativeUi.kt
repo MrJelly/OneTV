@@ -1,5 +1,7 @@
 package com.tvbridge.app
 
+import com.tvbridge.browserui.roundedRectPath
+
 import android.app.Activity
 
 import android.app.AlertDialog
@@ -100,6 +102,7 @@ object NativeUi {
     private var hiddenQrBox:WeakReference<android.view.View>?=null
     private fun hideQrBox(qrBox:android.view.View){qrBox.visibility=android.view.View.GONE;hiddenQrBox=WeakReference(qrBox)}
     private fun restoreQrBox(){hiddenQrBox?.get()?.let{it.visibility=android.view.View.VISIBLE};hiddenQrBox=null}
+    fun focusedDialogView()=dialog.get()?.takeIf{it.isShowing}?.currentFocus
     fun inputDialogText(text:String):Boolean?=dialog.get()?.takeIf{it.isShowing}?.let{RemoteText.insert(it.currentFocus,text)}
     fun settingsRowHeight(context:Context)=(104*scale(context)).toInt()
     fun settingsRowGap(context:Context)=(12*scale(context)).toInt()
@@ -156,7 +159,15 @@ object NativeUi {
             value.window?.let{it.attributes=it.attributes.apply{alpha=0f;windowAnimations=0}}
             value.show()
         }
-        GlassUi.activity(value.context)?.let{activity->UiSounds.observe(activity,value.window!!.decorView);value.setOnKeyListener{_,_,event->if(com.tvbridge.browserui.RemotePress.shared.consume(event,DesktopGuardService::checkKeyDelivery))true else {UiSounds.key(activity,event);false}}}
+        GlassUi.activity(value.context)?.let{activity->
+            val decor=value.window!!.decorView
+            val focusRecovery=DpadFocusRecovery(decor)
+            UiSounds.observe(activity,decor)
+            value.setOnKeyListener{_,_,event->
+                if(com.tvbridge.browserui.RemotePress.shared.consume(event,DesktopGuardService::checkKeyDelivery))true
+                else {UiSounds.key(activity,event);focusRecovery.recover(event)}
+            }
+        }
         val context=value.context;val density=2*scale(context)
         fun dp(n:Int)=(n*density).toInt()
         fun detach(view:View){(view.parent as? ViewGroup)?.removeView(view)}
@@ -175,7 +186,15 @@ object NativeUi {
         val message=old.findViewById<android.widget.TextView>(android.R.id.message)
         val custom=old.findViewById<ViewGroup>(android.R.id.custom)?.takeIf{it.childCount>0}
         val ownList=listItems!=null
-        val list=if(ownList)com.tvbridge.browserui.UnifiedList(context,scale(context),com.tvbridge.browserui.UnifiedList.Style(paddingDp=0,panelBackground=false,textColor=if(video)Color.WHITE else GlassUi.colors(context,dark?:HomeAppearance.dark(context)).defaultColor,rowBackground={rowView,_,current->if(video)com.tvbridge.browserui.PlaybackButtonStyle.listRowStateList(scale(context),16f,current=current) else GlassUi.settingsRow(rowView,video=video,dark=dark,heightPx=dp(40))},iconDrawable={key,color->AppIcons.Vector(key){color}})).apply{tag=LIST_TAG} else null
+        val list=if(ownList)com.tvbridge.browserui.UnifiedList(context,scale(context),com.tvbridge.browserui.UnifiedList.Style(
+            paddingDp=0,panelBackground=false,requireFocus=true,
+            textColor=if(video)Color.WHITE else GlassUi.colors(context,dark?:HomeAppearance.dark(context)).defaultColor,
+            rowBackground={rowView,unit,current->
+                if(video)com.tvbridge.browserui.PlaybackButtonStyle.listRowStateList(unit,current=current)
+                else GlassUi.settingsRow(rowView,video=false,dark=dark,heightPx=dp(40))
+            },
+            iconDrawable={key,color->AppIcons.Vector(key){color}}
+        )).apply{tag=LIST_TAG} else null
         fun hasEditText(view:View?):Boolean=view is android.widget.EditText||(view is ViewGroup&&(0 until view.childCount).any{hasEditText(view.getChildAt(it))})
         if(anchor !is android.widget.EditText&&!hasEditText(custom)){
             GlassUi.activity(context)?.let{it.currentFocus?:it.window?.decorView?.findFocus()}?.takeIf{it is android.widget.EditText}?.let{editing->
@@ -327,6 +346,7 @@ object NativeUi {
         value.setOnDismissListener{handleExternalDismiss(value)}
     }
     fun handleExternalDismiss(value:android.app.Dialog){
+        unifiedOf(value)?.let{list->listHandlers.remove(list);listCaps.remove(list)}
         dialogStack.removeAll{it.get()==null||it.get()===value||it.get()?.isShowing!=true}
         if(dialogStack.isEmpty())restoreQrBox()
         if(dialog.get()===value)dialog=WeakReference(dialogStack.lastOrNull()?.get())
@@ -390,11 +410,12 @@ object NativeUi {
             if(focused!=null&&focused.performClick())return true
             return false
         }
-        val code=when(cmd){"up"->19;"down"->20;"left"->21;"right"->22;"ok"->23;else->return null}
+        val code=RemoteNavigation.keyCode(cmd)
+        if(code !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT)return null
         val decor=value.window?.decorView
         val adjustingSlider=value.currentFocus is android.widget.SeekBar&&(cmd=="left"||cmd=="right")
         if(!adjustingSlider&&decor!=null&&pressKey(decor,cmd))return true
-        value.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,code));value.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,code));return true
+        return RemoteNavigation.press(code,send=value::dispatchKeyEvent)
     }
     fun pressKey(root:View,cmd:String):Boolean{
         if(cmd=="ok")return root.findFocus()?.performClick()==true
@@ -404,18 +425,15 @@ object NativeUi {
         while(node!=null){
             val unified=node as? com.tvbridge.browserui.UnifiedList
             if(unified!=null){
-                if(cmd=="up"&&unified.footerPosition<0&&unified.focusedPosition<=0)return false
-                if(cmd=="down"&&unified.footerPosition<0&&unified.focusedPosition>=unified.itemCount-1&&unified.footerCount==0)return false
-                if(cmd=="down"&&unified.footerPosition>=unified.footerCount-1&&unified.footerPosition>=0)return false
-                return unified.handleKeyCode(when(cmd){"up"->19;"down"->20;"left"->21;else->22})
+                return unified.moveFocus(RemoteNavigation.keyCode(cmd))
             }
             node=node.parent as? View
         }
-        val next=current.focusSearch(direction)?:return false
+        val next=current.focusSearch(direction)?.takeIf{it!==current&&it.isShown&&it.isEnabled}?:return false
         return next.requestFocusFromTouch()==true
     }
     fun move(root:View,cmd:String):Boolean {
-        if(pressKey(root,cmd))return true
+        if(root.findFocus()!=null)return pressKey(root,cmd)
         if(cmd=="ok")return false
         val next=root.getFocusables(View.FOCUS_FORWARD).firstOrNull{it.isShown}?:return false
         return next.requestFocusFromTouch()==true
@@ -426,7 +444,8 @@ class SettingsSwitch(context:Context):android.widget.Switch(context){
     init{isSoundEffectsEnabled=false}
     override fun performClick():Boolean{UiSounds.click(context);return super.performClick()}
     private val ink=android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-    private val track=android.graphics.RectF()
+    private val track=android.graphics.Path()
+    private val arc=android.graphics.RectF()
     private val darkTrack=HomeAppearance.dark(context)
     override fun onDraw(canvas:android.graphics.Canvas){
         val unit=NativeUi.scale(context);ink.color=currentTextColor;ink.textSize=textSize;ink.typeface=typeface
@@ -434,13 +453,13 @@ class SettingsSwitch(context:Context):android.widget.Switch(context){
         val maxTextW=(left-paddingLeft-12*unit).coerceAtLeast(0f)
         val label=android.text.TextUtils.ellipsize(text,ink,maxTextW,android.text.TextUtils.TruncateAt.END)
         canvas.drawText(label,0,label.length,paddingLeft.toFloat(),height/2f-(ink.ascent()+ink.descent())/2,ink)
-        track.set(left,center-30*unit,right,center+30*unit)
+        roundedRectPath(left,center-30*unit,right,center+30*unit,30*unit,track,arc)
         ink.style=android.graphics.Paint.Style.FILL
         ink.color=if(isChecked)0x9934c759.toInt()else if(darkTrack)0x55ffffff else 0x558a8a8a.toInt()
-        canvas.drawRoundRect(track,30*unit,30*unit,ink)
+        canvas.drawPath(track,ink)
         ink.style=android.graphics.Paint.Style.STROKE;ink.strokeWidth=unit
         ink.color=if(isChecked)0x99ffffff.toInt() else 0x66ffffff.toInt()
-        canvas.drawRoundRect(track,30*unit,30*unit,ink)
+        canvas.drawPath(track,ink)
         ink.style=android.graphics.Paint.Style.FILL
         ink.color=Color.WHITE;canvas.drawCircle(if(isChecked)right-30*unit else left+30*unit,center,24*unit,ink)
         ink.style=android.graphics.Paint.Style.STROKE;ink.strokeWidth=unit;ink.color=0x33000000

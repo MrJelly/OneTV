@@ -44,13 +44,7 @@ object InputRoutes {
         }
         return generic
     }
-    fun primeLetvDesktopTags():Boolean = runCatching{
-        val managerClass=Class.forName("letv.desktop.DesktopManager")
-        val manager=managerClass.getMethod("get").invoke(null)
-        managerClass.getMethod("setEnabledDesktopTags",Array<String>::class.java).invoke(manager,arrayOf("signal") as Any)
-        val readBack=runCatching{managerClass.getMethod("getEnabledDesktopTags").invoke(manager) as? Array<*>}.getOrNull()
-        readBack!=null&&readBack.size==1&&readBack[0]=="signal"
-    }.getOrDefault(false)
+
     fun skyworth(context:Context):List<SystemControls.Input> = runCatching{
         val player=ComponentName("com.skyworth.tv","com.skyworth.tv.activity.SkyTVMainActivity")
         if(!allowed(context,Intent().setComponent(player)))return emptyList()

@@ -496,6 +496,13 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
 
     private fun moduleArtwork(id:String):android.graphics.drawable.Drawable?=AppModules.square(context,id)
 
+    fun trimUnusedIcons(){
+        val retained=tiles.filter{it.banner!=null}.flatMap{tile->
+            listOfNotNull(tile.artEntry)+tile.preview.orEmpty().mapNotNull{it.second}
+        }
+        LauncherApps.trimUnusedIcons(retained)
+    }
+
     private inner class ArtWindow(private val items:List<AppTileView>) {
         private var range = IntRange.EMPTY
         private var visible = mutableSetOf<AppTileView>()
@@ -1138,11 +1145,11 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
         vArrow(railY + tile.top + tile.height - 7 * scale, false, index / cols + 1 < rows)
 
     }
-    fun update(base:String,pin:String,invite:String,count:Int,message:String){
+    fun update(base:String,pin:String,invite:String,message:String,active:Boolean=false){
         val minute=System.currentTimeMillis()/60000
         val minuteChanged=lastClockMinute!=minute
         lastClockMinute=minute
-        val connectionChanged=connection.update(base,pin,invite,count,message)
+        val connectionChanged=connection.update(base,pin,invite,message,active)
         if(minuteChanged)shelfView.invalidate()
         if(connectionChanged||minuteChanged)invalidate()
     }
@@ -1296,5 +1303,5 @@ class TvHomeView(context:Context,private val liveAction:Runnable,private val fil
 
     fun qrBitmap()=connection.qrBitmap()
     fun connectionLineText()=connection.lineText()
-    fun connectionCount()=connection.count()
+    fun phoneConnected()=connection.isConnected()
 }

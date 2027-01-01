@@ -1,1 +1,5 @@
-<resources><string name="desktop_sync_label">One 桌面恢复</string></resources>
+<resources>
+    <string name="desktop_sync_label">One 桌面恢复</string>
+    <string name="clean_now">立即清理</string>
+    <string name="cleaning_cache">正在清理…</string>
+</resources>

@@ -12,6 +12,11 @@ object PlaybackDiagnostics {
         loads.clear()
     }
     @Synchronized fun update(key:String, value:Any) { state.put(key,value) }
+    @Synchronized fun buffer(durationMs:Long,allocatedBytes:Int,loading:Boolean) {
+        state.put("bufferedMs",durationMs).put("allocatedBytes",allocatedBytes).put("loading",loading)
+            .put("peakAllocatedBytes",maxOf(allocatedBytes,state.optInt("peakAllocatedBytes")))
+            .put("bufferSampleAt",System.currentTimeMillis())
+    }
     @Synchronized fun rebufferStarted() { state.put("rebufferCount",state.optInt("rebufferCount")+1) }
     @Synchronized fun rebufferEnded(durationMs:Long) {
         state.put("lastRebufferMs",durationMs).put("totalRebufferMs",state.optLong("totalRebufferMs")+durationMs)
