@@ -17,6 +17,7 @@ internal object CrashReporter {
         DESKTOP_GUARD_UNBOUND("desktop.guard_unbound"),
         DESKTOP_HANDOVER_ERROR("desktop.handover_error"),
         DESKTOP_RESTORE_INCOMPLETE("desktop.restore_incomplete"),
+        DESKTOP_TAKEOVER_STATE("desktop.takeover_state"),
         CAST_PLAYBACK_ERROR("cast.playback_error"),
         WEBVIEW_LOAD_ERROR("browser.webview_load_error"),
         WEBVIEW_TLS_ERROR("browser.webview_tls_error"),
@@ -169,7 +170,7 @@ internal object CrashReporter {
                     val stored = AtomicFile(file)
                     val bytes = synchronized(this) { runCatching { stored.readFully() }.getOrNull() } ?: continue
                     val status = upload(app, url, bytes)
-                    if (status in 200..299 || status == 400 || status == 413) stored.delete()
+                    if (status in 200..299 || status == 400 || status == 401 || status == 403 || status == 413) stored.delete()
                     else { nextAttempt = SystemClock.elapsedRealtime() + RETRY_MS; break }
                 }
             } catch (_: Exception) {

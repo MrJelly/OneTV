@@ -1,5 +1,7 @@
 package com.tvbridge.app
 
+import com.tvbridge.browserui.roundedRectPath
+
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -66,7 +68,8 @@ internal object PlaybackChrome {
 
 internal class PlaybackSeekBar(context: Context) : SeekBar(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val track = RectF()
+    private val track = android.graphics.Path()
+    private val arc = RectF()
 
     init {
         thumb = null
@@ -85,8 +88,7 @@ internal class PlaybackSeekBar(context: Context) : SeekBar(context) {
         fun drawTrack(right: Float, color: Int) {
             if (right <= start) return
             paint.color = color
-            track.set(start, center - radius, right, center + radius)
-            canvas.drawRoundRect(track, radius, radius, paint)
+            canvas.drawPath(roundedRectPath(start, center - radius, right, center + radius, radius, track, arc), paint)
         }
         drawTrack(end, if (isEnabled) 0x80ffffff.toInt() else 0x40ffffff)
         if (secondaryProgress > progress) drawTrack(start + span * (secondaryProgress / range), 0xbfffffff.toInt())

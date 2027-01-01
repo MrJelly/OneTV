@@ -46,11 +46,12 @@ object NativePlayback {
     }
     fun liveConfiguration():MediaItem.LiveConfiguration = MediaItem.LiveConfiguration.Builder()
         .setTargetOffsetMs(12_000).setMinPlaybackSpeed(0.98f).setMaxPlaybackSpeed(1.02f).build()
-    fun player(context:Context,softwareTracks:Int=0,startupMs:Int=2000,live:Boolean=false,asyncCodecQueue:Boolean=false,television:Boolean=false):ExoPlayer {
+    fun player(context:Context,softwareTracks:Int=0,startupMs:Int=2000,live:Boolean=false,asyncCodecQueue:Boolean=false,
+               television:Boolean=false,control:DefaultLoadControl=loadControl(context,startupMs,live && !television)):ExoPlayer {
         val renderers=NativeDecoders.renderers(context,softwareTracks,asyncCodecQueue)
         renderers.setEnableDecoderFallback(true)
         return ExoPlayer.Builder(context,renderers)
-            .setLoadControl(loadControl(context,startupMs,live && !television))
+            .setLoadControl(control)
             .apply {
                 if(television) setLivePlaybackSpeedControl(androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl.Builder()
                     .setTargetLiveOffsetIncrementOnRebufferMs(2000L).build())

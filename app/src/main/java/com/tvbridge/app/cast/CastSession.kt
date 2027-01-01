@@ -85,6 +85,8 @@ class CastSession(
 
     private var claim: CastArbiter.Claim? = null
     private var generation: Long = 0L
+    // A sender can pause before a surface exists. Transport state alone cannot tell us readiness.
+    private var preparedGeneration: Long = -1L
     private var pendingSeekMs: Long? = null
     private var speedFromUpnp = false
 
@@ -269,16 +271,14 @@ class CastSession(
         synchronized(lock) {
             if (isLive()) return
             val targetMs = ms.coerceAtLeast(0L)
-            when (state) {
-                TransportState.PLAYING, TransportState.PAUSED_PLAYBACK -> {
+            if (state == TransportState.PLAYING || state == TransportState.PAUSED_PLAYBACK) {
+                if (preparedGeneration == generation) {
                     pendingSeekMs = null
                     port.seekTo(targetMs)
-                }
-                TransportState.TRANSITIONING -> pendingSeekMs = targetMs
-                TransportState.STOPPED, TransportState.NO_MEDIA_PRESENT -> {
-                    if (currentUri != null) pendingSeekMs = targetMs
+                    return
                 }
             }
+            if (currentUri != null) pendingSeekMs = targetMs
         }
     }
 
@@ -332,6 +332,8 @@ class CastSession(
             if (isLive() && playbackSpeed != PlaybackSpeedPolicy.DEFAULT_SPEED) {
                 resetPlaybackSpeedLocked()
             }
+            if (state == TransportState.STOPPED || state == TransportState.NO_MEDIA_PRESENT) return
+            preparedGeneration = generation
             val pending = pendingSeekMs
             pendingSeekMs = null
             if (pending != null && !isLive()) port.seekTo(pending)

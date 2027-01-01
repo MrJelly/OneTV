@@ -1,5 +1,7 @@
 package com.tvbridge.app
 
+import com.tvbridge.browserui.roundedRectPath
+
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ColorFilter

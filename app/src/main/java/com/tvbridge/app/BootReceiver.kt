@@ -43,7 +43,7 @@ open class BootReceiver : BroadcastReceiver() {
                 if(!hasPendingTarget||Build.VERSION.SDK_INT>=29)return
             }
         }
-        if((!prefs.getBoolean("boot",false)&&!hasPendingTarget)||DesktopPolicy.startsOnSignalSource(app)||DesktopRecovery.leftForAnApp)return
+        if(!BootOpen.mayLaunch(app))return
         if(wake){
             val elapsed=SystemClock.elapsedRealtime();val previous=prefs.getLong("boot_last_wake_elapsed",-60000)
             if(elapsed-previous in 0L..15000L)return
@@ -55,7 +55,7 @@ open class BootReceiver : BroadcastReceiver() {
             DesktopTakeover.schedule(app)
             try{
                 prefs.edit().putString("boot_status","launch_requested").apply()
-                app.startActivity(Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("from_boot",true))
+                app.startActivity(DesktopTakeover.bootLaunchIntent(app))
             }catch(e:RuntimeException){
                 prefs.edit().putString("boot_status","launch_rejected").putString("boot_error",e.javaClass.simpleName).apply()
             }

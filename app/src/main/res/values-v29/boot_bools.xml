@@ -1,0 +1,3 @@
+<resources>
+    <bool name="home_direct_boot">true</bool>
+</resources>

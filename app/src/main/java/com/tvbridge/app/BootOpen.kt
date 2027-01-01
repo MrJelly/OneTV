@@ -63,6 +63,10 @@ internal object BootOpen {
         return phase
     }
 
+    fun mayLaunch(context:Context):Boolean =
+        (prefs(context).getBoolean("boot",false) || ticket(context)!=null) &&
+            !DesktopRecovery.leftForAnApp && !DesktopPolicy.startsOnSignalSource(context)
+
     @Synchronized fun ticket(context:Context):Long? =
         if(sync(context)==PENDING)prefs(context).getLong("boot_open_until",-1) else null
     @Synchronized fun attempt(context:Context,ticket:Long):Boolean {

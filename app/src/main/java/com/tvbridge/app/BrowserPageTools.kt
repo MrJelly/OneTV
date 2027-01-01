@@ -25,6 +25,7 @@ internal class BrowserPageTools(private val activity: Activity, private val drop
         fun desktopMode(): Boolean
         fun setDesktopMode(value: Boolean)
         fun settingsChanged()
+        fun openGeckoPage(): Boolean
     }
     private var dialogRef = java.lang.ref.WeakReference<AlertDialog>(null)
     private var dialog: AlertDialog?
@@ -87,8 +88,9 @@ internal class BrowserPageTools(private val activity: Activity, private val drop
         rows += BrowserDropdown.Row("方向键模式", value = if (stores.settings.directFocus()) "直达焦点" else "虚拟光标") {
             stores.settings.setDirectFocus(!stores.settings.directFocus()); host.settingsChanged()
         }
-        if (GeckoPluginBridge.isSupportedDevice()) {
+        if (GeckoPluginBridge.canInstall() || GeckoPluginBridge.isInstalled(activity)) {
             val status = when {
+                !GeckoPluginBridge.canLaunch() -> "系统引擎"
                 !GeckoPluginBridge.isInstalled(activity) -> "未安装"
                 stores.settings.useGeckoPlugin() -> "开"
                 else -> "关"
@@ -116,7 +118,14 @@ internal class BrowserPageTools(private val activity: Activity, private val drop
 
     fun geckoMenu(anchor: android.view.View) {
         val stores = BrowserStores(activity)
-        val rows = if (!GeckoPluginBridge.isInstalled(activity)) {
+        val installed = GeckoPluginBridge.isInstalled(activity)
+        val uninstall = BrowserDropdown.Row("卸载插件") { uninstallGeckoPlugin() }
+        if (!GeckoPluginBridge.canInstall() && (!installed || !GeckoPluginBridge.canLaunch())) {
+            NativeUi.notice(activity, "此设备使用 16 KB 内存页，当前插件仅支持 4 KB，已使用系统 WebView")
+            if (installed) dropdown.show(activity, anchor, 200, listOf(uninstall))
+            return
+        }
+        val rows = if (!installed) {
             listOf(BrowserDropdown.Row("安装插件") { promptInstallGeckoPlugin() })
         } else {
             val enabled = stores.settings.useGeckoPlugin()
@@ -125,14 +134,16 @@ internal class BrowserPageTools(private val activity: Activity, private val drop
                     stores.settings.setUseGeckoPlugin(!enabled)
                     host.settingsChanged()
                     if (!enabled && host.valid()) {
-                        val opened = GeckoPluginBridge.launch(activity, host.page.url.orEmpty(), host.desktopMode(), autoTakeover = stores.settings.autoFullscreen())
+                        val opened = host.openGeckoPage()
                         if (!opened) NativeUi.notice(activity, "请先打开网页，再启用 Gecko")
                     }
                 },
-                BrowserDropdown.Row("检查插件更新", value = GeckoPluginBridge.displayVersion(GeckoPluginBridge.installedVersion(activity))) {
+                if (GeckoPluginBridge.canInstall()) BrowserDropdown.Row("检查插件更新", value = GeckoPluginBridge.displayVersion(GeckoPluginBridge.installedVersion(activity))) {
                     checkGeckoPluginUpdate()
+                } else BrowserDropdown.Row("系统兼容模式") {
+                    NativeUi.notice(activity, "此插件依赖系统的 4 KB 兼容模式，建议使用系统 WebView")
                 },
-                BrowserDropdown.Row("卸载插件") { uninstallGeckoPlugin() }
+                uninstall
             )
         }
         dropdown.show(activity, anchor, 200, rows)
@@ -300,28 +311,21 @@ internal class BrowserPageTools(private val activity: Activity, private val drop
                 val info = GeckoPluginBridge.installedInfo(app)
                 val installed = info?.versionName
                 val code = info?.let { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it) }
-                val remoteCode = release.pluginCode
-                val hasUpdate = when {
-                    info == null -> true
-                    remoteCode != null && remoteCode != code -> remoteCode > checkNotNull(code)
-                    installed != null && GithubUpdates.newer(release.version, installed) -> true
-                    installed != null && GithubUpdates.newer(installed, release.version) -> false
-                    else -> {
-                        val local = GeckoPluginBridge.installedApkSha256(app) ?: error("无法核对已安装插件，请稍后重试")
-                        !req.pluginDigest(release).equals(local, ignoreCase = true)
-                    }
+                val prompt = GeckoPluginBridge.updatePrompt(installed, code, release) {
+                    val local = GeckoPluginBridge.installedApkSha256(app) ?: error("无法核对已安装插件，请稍后重试")
+                    req.pluginDigest(release).equals(local, ignoreCase = true)
                 }
                 activity.runOnUiThread {
                     if (activeUpdateRequest === req) { activeUpdateRequest = null; activeUpdateDialog = null }
                     if (progressDialog.isShowing) progressDialog.dismiss()
                     if (req.cancelled() || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                    if (!hasUpdate) {
+                    if (prompt == null) {
                         NativeUi.notice(activity, "插件已是最新版本")
                         return@runOnUiThread
                     }
                     showGeckoDialog(AlertDialog.Builder(activity)
-                        .setTitle("发现插件新版本")
-                        .setMessage("当前版本：${GeckoPluginBridge.displayVersion(installed)}\n最新版本：${GeckoPluginBridge.displayVersion(release.version)}\n\n是否下载安装？")
+                        .setTitle("浏览器插件")
+                        .setMessage(prompt)
                         .setPositiveButton("下载并安装") { _, _ -> startGeckoPluginDownload(release) }
                         .setNegativeButton("取消", null))
                 }

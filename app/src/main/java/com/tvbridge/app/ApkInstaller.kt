@@ -37,7 +37,6 @@ class ApkInstaller private constructor(private var activity:Activity){
     private var awaitConfirmation=false
     private var awaitShowConfirmation:Intent?=null
     private var awaitHomeLeft=false
-    private var awaitLeftAt=0L
     private var awaitTimedOut=false
     private var awaitCheck:Runnable?=null
     private var beforePkg:String?=null
@@ -55,7 +54,6 @@ class ApkInstaller private constructor(private var activity:Activity){
         const val ANSWER_TIMEOUT_MS=8_000L
         const val SILENT_INSTALL_TIMEOUT_MS=120_000L
         const val CONFIRM_TIMEOUT_MS=4_000L
-        const val PAGE_DIED_MS=1_500L
         const val ANSWER_AFTER_RETURN_MS=1_500L
         const val VERDICT_GRACE_MS=15_000L
         @Volatile private var shared:ApkInstaller?=null
@@ -84,6 +82,7 @@ class ApkInstaller private constructor(private var activity:Activity){
     private fun reconcileInstallState(){
         if(writingSession)return
         if(!homeInFront)return
+        if(awaitId>=0&&awaitId==sessionId&&awaitHomeLeft)return
         val age=android.os.SystemClock.uptimeMillis()-pendingInstallAt
         if(sessionId>=0&&android.os.Build.VERSION.SDK_INT>=21){
             val live=try{activity.packageManager.packageInstaller.allSessions.any{it.sessionId==sessionId}}catch(_:Exception){true}
@@ -167,10 +166,9 @@ class ApkInstaller private constructor(private var activity:Activity){
             when{
                 parked!=null->{awaitShowConfirmation=null;openConfirmation(parked)}
                 awaitConfirmation&&awaitHomeLeft->{
-                    if(android.os.SystemClock.uptimeMillis()-awaitLeftAt<PAGE_DIED_MS){
-                        val id=awaitId
-                        main.postDelayed({if(awaitId==id&&awaitConfirmation)giveUpSession()},ANSWER_AFTER_RETURN_MS)
-                    }else stopAwait()
+                    if(returnedAt==0L)returnedAt=android.os.SystemClock.uptimeMillis()
+                    openingInstaller=false
+                    scheduleReturnCheck()
                 }
                 awaitTimedOut->runAwaitCheck()
             }
@@ -182,7 +180,7 @@ class ApkInstaller private constructor(private var activity:Activity){
     fun onPause(){
         homeInFront=false
         if(openingInstaller){installerLeftHome=true;InstallHandoff.opened(activity)}
-        if(awaitConfirmation&&awaitId==sessionId&&!awaitHomeLeft){awaitLeftAt=android.os.SystemClock.uptimeMillis();awaitHomeLeft=true}
+        if(awaitConfirmation&&awaitId==sessionId)awaitHomeLeft=true
     }
     private fun openConfirmation(confirmation:Intent){
         val started=try{
@@ -208,7 +206,7 @@ class ApkInstaller private constructor(private var activity:Activity){
         state.putBoolean("install.confirming",awaitConfirmation)
         state.putParcelable("install.confirmIntent",awaitShowConfirmation)
         state.putBoolean("install.left",awaitHomeLeft)
-        state.putLong("install.leftAt",awaitLeftAt)
+        state.putLong("install.returnedAt",returnedAt)
         state.putString("install.beforePkg",beforePkg);state.putLong("install.beforeVersion",beforeVersionCode)
         state.putLong("install.beforeUpdate",beforeUpdateTime);state.putBoolean("install.beforeExisted",beforeExisted)
     }
@@ -231,7 +229,7 @@ class ApkInstaller private constructor(private var activity:Activity){
             val parked=state.getParcelable<Intent>("install.confirmIntent")
             awaitSession(restoredId,if(confirming)CONFIRM_TIMEOUT_MS else answerTimeout(),confirming,parked)
             awaitHomeLeft=state.getBoolean("install.left")
-            awaitLeftAt=state.getLong("install.leftAt")
+            returnedAt=state.getLong("install.returnedAt").coerceIn(0L,android.os.SystemClock.uptimeMillis())
         }
     }
     private fun valid(file:File)=try{file.isFile&&file.extension.equals("apk",true)&&file.canonicalFile.parentFile==File(activity.filesDir,"received").canonicalFile}catch(_:Exception){false}
@@ -241,8 +239,7 @@ class ApkInstaller private constructor(private var activity:Activity){
             val app=activity.applicationContext
             AppThreads.onIo(onRejected={writingSession=false;openingInstaller=false;message("任务繁忙，请稍后重试安装")}){
                 val staged=runCatching{
-                    val directory=listOf(app.externalCacheDir,app.getExternalFilesDir(null))
-                        .firstOrNull{it!=null&&(it.isDirectory||it.mkdirs())}
+                    val directory=app.getExternalFilesDir(null)?.takeIf{it.isDirectory||it.mkdirs()}
                         ?:error("External storage unavailable")
                     val created=File.createTempFile("one-install-",".apk",directory)
                     try{
@@ -320,6 +317,41 @@ class ApkInstaller private constructor(private var activity:Activity){
             main.postDelayed(check,timeoutMs)
         }
     }
+    private fun scheduleReturnCheck(){
+        awaitCheck?.let{main.removeCallbacks(it)}
+        val id=awaitId
+        val task=Runnable{
+            if(id<0 || id!=sessionId || id!=awaitId || !awaitHomeLeft || !awaitConfirmation)return@Runnable
+            val now=android.os.SystemClock.uptimeMillis()
+            val elapsed=now-returnedAt
+            val installed=beforePkg?.let{packageChanged(it)}==true
+            val live=android.os.Build.VERSION.SDK_INT>=21 && runCatching{
+                activity.packageManager.packageInstaller.getSessionInfo(id)!=null
+            }.getOrDefault(true)
+            if(!installed && elapsed < (if(live)SILENT_INSTALL_TIMEOUT_MS else VERDICT_GRACE_MS)){
+                scheduleReturnCheck()
+                return@Runnable
+            }
+            // No second launch after an actual confirmation page. A late result may still arrive.
+            stopAwait()
+            sessionId=-1
+            openingInstaller=false
+            InstallHandoff.finish(activity)
+            clearStaged()
+            clearPendingInstall()
+            message(when{
+                installed->"安装完成"
+                live->"未收到安装结果，请在系统应用列表中确认"
+                else->"安装未完成，可能已取消"
+            })
+        }
+        awaitCheck=task
+        main.postDelayed(task,ANSWER_AFTER_RETURN_MS)
+    }
+    private fun packageChanged(pkg:String):Boolean {
+        val installed=try{activity.packageManager.getPackageInfo(pkg,0)}catch(_:Exception){null}
+        return installChanged(beforeExisted,beforeVersionCode,beforeUpdateTime,installed?.let{versionCodeOf(it)},installed?.lastUpdateTime?:0L)
+    }
     private fun runAwaitCheck(){
         if(awaitId<0||awaitId!=sessionId)return
         if(awaitConfirmation&&awaitHomeLeft)return
@@ -328,12 +360,13 @@ class ApkInstaller private constructor(private var activity:Activity){
     }
     private fun stopAwait(){
         awaitCheck?.let{main.removeCallbacks(it)};awaitCheck=null
-        awaitId=-1;awaitConfirmation=false;awaitShowConfirmation=null;awaitHomeLeft=false;awaitLeftAt=0L;awaitTimedOut=false
+        awaitId=-1;awaitConfirmation=false;awaitShowConfirmation=null;awaitHomeLeft=false;awaitTimedOut=false
     }
     private fun ensureInstallReceiver(){
         if(installReceiver!=null)return
         val receiver=object:BroadcastReceiver(){
             override fun onReceive(context:Context,intent:Intent){
+                if (android.os.Build.VERSION.SDK_INT < 21) return
                 val returnedId=intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID,-1)
                 if(sessionId<0||returnedId!=sessionId||returnedId in abandonedSessions)return
                 writingSession=false
@@ -418,9 +451,7 @@ class ApkInstaller private constructor(private var activity:Activity){
             message("无法读取安装包信息，安装未完成")
             return
         }
-        val installed=try{activity.packageManager.getPackageInfo(pkg,0)}catch(_:Exception){null}
-        val changed=installChanged(beforeExisted,beforeVersionCode,beforeUpdateTime,installed?.let{versionCodeOf(it)},installed?.lastUpdateTime?:0L)
-        if(changed){
+        if(packageChanged(pkg)){
             clearStaged();clearPendingInstall();message("安装完成");return
         }
         if(returnedAt==0L)returnedAt=android.os.SystemClock.uptimeMillis()

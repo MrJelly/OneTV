@@ -8,8 +8,23 @@ import android.os.Build
 import java.io.File
 import java.io.InputStream
 
-internal class WallpaperDraft(private val owner: Context) {
-    private val directory = File.createTempFile("wallpaper-draft-", "", owner.cacheDir).apply { delete(); mkdirs() }
+internal class WallpaperDraft private constructor(private val owner: Context,private val directory:File) {
+    companion object {
+        fun create(owner:Context):WallpaperDraft? {
+            var dir:File?=null
+            return try{
+                // System cache trimming must not remove a draft being edited.
+                val cache=CacheFiles.workRoot(owner.filesDir)
+                val candidate=CacheFiles.wallpaper(cache)
+                dir=candidate
+                if(!candidate.isDirectory||!candidate.canWrite())throw java.io.IOException()
+                WallpaperDraft(owner,candidate)
+            }catch(_:Exception){
+                dir?.let{runCatching{it.deleteRecursively()};CacheFiles.release(it)}
+                null
+            }
+        }
+    }
     private val preferencesName = directory.name
     private val context = object : ContextWrapper(owner) {
         override fun getFilesDir(): File = directory
@@ -42,6 +57,7 @@ internal class WallpaperDraft(private val owner: Context) {
     fun importImage(input: InputStream) { HomeAppearance.importImage(context, input) }
     fun refresh(): String? = HomeAppearance.downloadBing(context, available("bing")).also{if(it==null)OnlineWallpapers.copyMetadata(owner,context)}
     fun commit() {
+        check(directory.isDirectory&&directory.canWrite()){"背景缓存已失效，请重新选择"}
         when (selection) {
             "custom" -> {
                 if (HomeAppearance.hasCustom(context)) HomeAppearance.customFile(context).inputStream().use { HomeAppearance.importImage(owner, it) }
@@ -59,7 +75,7 @@ internal class WallpaperDraft(private val owner: Context) {
         val dir = directory
         val name = preferencesName
         AppThreads.onPersist {
-            dir.deleteRecursively()
+            try{dir.deleteRecursively()}finally{CacheFiles.release(dir)}
             if (Build.VERSION.SDK_INT >= 24) app.deleteSharedPreferences(name)
             else app.getSharedPreferences(name, 0).edit().clear().apply()
         }

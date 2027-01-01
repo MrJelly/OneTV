@@ -1,5 +1,7 @@
 package com.tvbridge.app
 
+import com.tvbridge.browserui.roundedRectPath
+
 import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
@@ -47,9 +49,26 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
     }
 
     private fun message(text:String)=NativeUi.notice(activity,text)
+    private var openingDraft=false
     fun wallpaper(){
+        if(openingDraft)return
         wallpaperDialog?.dismiss()
-        val draft=WallpaperDraft(activity);wallpaperDraft=draft
+        openingDraft=true
+        AppThreads.onPersist{
+            val draft=WallpaperDraft.create(activity)
+            activity.runOnUiThread{
+                openingDraft=false
+                if(activity.isFinishing||activity.isDestroyed||activity is MainActivity&&!activity.visible){
+                    draft?.dispose()
+                }else if(draft==null){
+                    message("无法创建背景缓存，请检查存储空间后重试")
+                }else showWallpaper(draft)
+            }
+        }
+    }
+
+    private fun showWallpaper(draft:WallpaperDraft){
+        wallpaperDraft=draft
         val row=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER}
         var dialog:AlertDialog?=null
         val tiles=mutableMapOf<String,View>()
@@ -97,12 +116,15 @@ class AppearanceController(private val activity:Activity,private val changed:(ke
             tile.setOnFocusChangeListener{_,_->previews[mode]?.invalidate()}
             val preview=object:FrameLayout(activity){
                 private val shape=android.graphics.Path()
+                private val arc=android.graphics.RectF()
                 private val edge=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
                 override fun dispatchDraw(canvas:android.graphics.Canvas){
-                    val corner=24*NativeUi.scale(activity);val rect=android.graphics.RectF(0f,0f,width.toFloat(),height.toFloat())
-                    val save=canvas.save();shape.reset();shape.addRoundRect(rect,corner,corner,android.graphics.Path.Direction.CW);canvas.clipPath(shape);super.dispatchDraw(canvas);canvas.restoreToCount(save)
+                    val corner=24*NativeUi.scale(activity)
+                    roundedRectPath(0f,0f,width.toFloat(),height.toFloat(),corner,shape,arc)
+                    val save=canvas.save();canvas.clipPath(shape);super.dispatchDraw(canvas);canvas.restoreToCount(save)
                     edge.style=android.graphics.Paint.Style.STROKE;edge.strokeWidth=(if(tile.hasFocus())2.2f else if(tile.isSelected)2f else 1f)*NativeUi.scale(activity);edge.color=if(tile.hasFocus())0xf0ffffff.toInt() else if(tile.isSelected)0xff81c4d6.toInt() else 0x55ffffff
-                    rect.inset(edge.strokeWidth/2,edge.strokeWidth/2);canvas.drawRoundRect(rect,corner,corner,edge)
+                    val inset=edge.strokeWidth/2
+                    canvas.drawPath(roundedRectPath(inset,inset,width-inset,height-inset,corner,shape,arc),edge)
                 }
             }.apply{background=GlassUi.surface(this,24f)}
             previews[mode]=preview

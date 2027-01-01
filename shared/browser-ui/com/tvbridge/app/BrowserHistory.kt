@@ -7,9 +7,9 @@ import org.json.JSONObject
 
 data class BrowserHistoryEntry(val url:String,val title:String,val time:Long)
 
-class BrowserHistory(context:Context){
+class BrowserHistory(context:Context,storage:String="browser-history"){
     companion object{private val lock=Any();private var cachedRaw:String?=null;private var cached=emptyList<BrowserHistoryEntry>()}
-    private val prefs=context.applicationContext.getSharedPreferences("browser-history",Context.MODE_PRIVATE)
+    private val prefs=context.applicationContext.getSharedPreferences(storage,Context.MODE_PRIVATE)
     private fun valid(url:String):Boolean=runCatching{val uri=Uri.parse(url);uri.scheme in listOf("http","https")&&!uri.host.isNullOrEmpty()}.getOrDefault(false)
     fun all():List<BrowserHistoryEntry> = synchronized(lock){
         val raw=prefs.getString("items","[]").orEmpty()
@@ -26,11 +26,12 @@ class BrowserHistory(context:Context){
         val data=JSONArray();items.forEach{data.put(JSONObject().put("url",it.url).put("title",it.title).put("time",it.time))}
         prefs.edit().putString("items",data.toString()).apply()
     }
-    fun record(url:String,title:String){
+    fun record(url:String,title:String,updateTitleOnly:Boolean=false){
       synchronized(lock){
         if(!valid(url))return
         val items=all().toMutableList()
         val top=items.firstOrNull()
+        if(updateTitleOnly&&top?.url!=url)return
         if(top!=null&&top.url==url){
             if(title.isNotBlank()&&title!=top.title){items[0]=top.copy(title=title.take(100));save(items)}
             return

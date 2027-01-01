@@ -1,5 +1,7 @@
 package com.tvbridge.app
 
+import com.tvbridge.browserui.roundedRectPath
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
@@ -20,21 +22,6 @@ import android.view.View
 
 internal const val APP_TILE_CORNER_FRACTION = 0.245f
 
-internal fun roundedRectPath(l:Float,t:Float,r:Float,b:Float,radius:Float,p:Path=Path(),arc:RectF=RectF()):Path{
-    val rr=minOf(radius,(r-l)/2f,(b-t)/2f).coerceAtLeast(0f)
-    p.reset()
-    p.moveTo(l+rr,t)
-    p.lineTo(r-rr,t)
-    arc.set(r-2*rr,t,r,t+2*rr);p.arcTo(arc,-90f,90f)
-    p.lineTo(r,b-rr)
-    arc.set(r-2*rr,b-2*rr,r,b);p.arcTo(arc,0f,90f)
-    p.lineTo(l+rr,b)
-    arc.set(l,b-2*rr,l+2*rr,b);p.arcTo(arc,90f,90f)
-    p.lineTo(l,t+rr)
-    arc.set(l,t,l+2*rr,t+2*rr);p.arcTo(arc,180f,90f)
-    p.close()
-    return p
-}
 
 class AppTileView(context:Context):View(context) {
     private companion object {
@@ -65,9 +52,8 @@ class AppTileView(context:Context):View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val clipPath = Path()
     private val plateBounds=RectF()
-    private val rimRect = RectF()
+    private val rimPath = Path()
     private val arcRect = RectF()
-    private var rimRadius = 0f
     private var fallbackShader:LinearGradient?=null
     private var cachedW = 0
     private var cachedH = 0
@@ -157,8 +143,7 @@ class AppTileView(context:Context):View(context) {
 
         rimStroke = (1.4f * resources.displayMetrics.density).coerceIn(1.5f, 3.2f)
         val rim = rimStroke / 2f
-        rimRadius = (radius - rim).coerceAtLeast(0f)
-        rimRect.set(rim, rim, w - rim, h - rim)
+        roundedRectPath(rim, rim, w - rim, h - rim, radius - rim, rimPath, arcRect)
 
         glossShader = LinearGradient(0f, 0f, 0f, h * 0.55f, 0x59ffffff, 0x00ffffff, Shader.TileMode.CLAMP)
         bottomShader = LinearGradient(0f, h, 0f, h * 0.5f, 0x30ffffff, 0x00ffffff, Shader.TileMode.CLAMP)
@@ -189,7 +174,7 @@ class AppTileView(context:Context):View(context) {
                 strokeWidth = rimStroke
                 shader = rimShader
             }
-            Canvas(image).drawRoundRect(rimRect, rimRadius, rimRadius, pen)
+            Canvas(image).drawPath(rimPath, pen)
             Rim(width, rimStroke, BitmapShader(image, clamp, clamp)).also { rim = it }
         }
         val icon = BitmapShader(bitmap, clamp, clamp)
@@ -251,7 +236,7 @@ class AppTileView(context:Context):View(context) {
         paint.strokeWidth = rimStroke
         paint.color = Color.WHITE
         paint.shader = rimShader
-        canvas.drawRoundRect(rimRect, rimRadius, rimRadius, paint)
+        canvas.drawPath(rimPath, paint)
         paint.shader = null
         paint.style = Paint.Style.FILL
         paint.alpha = 255

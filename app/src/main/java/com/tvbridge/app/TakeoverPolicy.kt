@@ -15,17 +15,25 @@ object TakeoverPolicy {
         val bootStockMs: Int
     )
 
-    internal data class Status(val home:Boolean,val guard:Boolean,val background:Boolean) {
+    internal data class Status(val home:Boolean,val guard:Boolean,val background:Boolean,
+                               val bound:Boolean=guard,val requested:Boolean=true) {
+        val guarding get() = requested && bound && background
+        val enabled get() = home || guarding
+        val label get() = when {
+            enabled -> "已开启"
+            !requested&&!home -> "未开启"
+            else -> "待授权"
+        }
         val configured get() = home || (guard && background)
     }
 
     internal fun status(context:Context):Status {
         val home=DesktopTakeover.defaultHome(context)?.packageName==context.packageName
-        val guard=!home&&DesktopTakeover.wanted(context)&&DesktopTakeover.guardReady(context)
-        return Status(home,guard,home||DesktopPolicy.stockHomeBackgroundAllowed(context))
+        val requested=DesktopTakeover.wanted(context)
+        val bound=DesktopGuardService.connected
+        val guard=requested && (bound || DesktopTakeover.guardListed(context))
+        return Status(home,guard,DesktopPolicy.stockHomeBackgroundAllowed(context),bound,requested)
     }
-
-    fun configured(context:Context)=status(context).configured
 
     fun resolve(context: Context): Policy {
         DeviceProfile.ensure(context)
@@ -44,30 +52,40 @@ object TakeoverPolicy {
     }
 }
 
-internal class GuardSetup(var attempts:Int = -1) {
-    enum class Step(val tip:String) {
-        ACCESS("请开启 One 桌面守护无障碍服务"),
-        BACKGROUND("请允许 One 后台弹出界面"),
-        HOME("请选择 One 为默认桌面"),
-        USAGE("请允许 One 访问使用情况")
-    }
+internal object TakeoverFlow {
+    const val ADB=1
+    const val ACCESS=2
+    const val BACKGROUND=4
+    const val HOME=8
+    const val REVOKE=16
+    const val OVERLAY=32
+    const val LISTENER=64
+    const val USAGE=128
 
-    val active get() = attempts >= 0
-    fun stop(){ attempts = -1 }
-    fun begin(){ attempts = 0 }
+    enum class Kind { SETUP, RESTORE }
+    enum class Step { ADB, ACCESS, BACKGROUND, OVERLAY, LISTENER, USAGE, HOME, REVOKE, FAIL_VENDOR, DONE }
 
-    fun next(state:TakeoverPolicy.Status,stock:Boolean,needsUsage:Boolean):Step? {
-        fun fresh(step:Step) = attempts and (1 shl step.ordinal) == 0
-        if(!active)return null
-        val step=when{
-            state.home -> null
-            state.configured -> if(needsUsage&&fresh(Step.USAGE))Step.USAGE else null
-            !stock&&fresh(Step.HOME) -> Step.HOME
-            !state.guard&&fresh(Step.ACCESS) -> Step.ACCESS
-            stock&&!state.background&&fresh(Step.BACKGROUND) -> Step.BACKGROUND
-            else -> null
+    data class Snapshot(val home:Boolean,val bound:Boolean,val background:Boolean,val miui:Boolean,
+                        val vendor:Boolean,val boot:Boolean,val needsHome:Boolean,
+                        val overlay:Boolean=true,val listener:Boolean=true,val usage:Boolean=true)
+
+    fun next(kind:Kind,tried:Int,s:Snapshot):Step = when(kind){
+        Kind.SETUP->when{
+            tried and ADB==0->Step.ADB
+            !s.bound&&tried and ACCESS==0->Step.ACCESS
+            !s.bound->Step.DONE
+            s.miui&&!s.background&&tried and BACKGROUND==0->Step.BACKGROUND
+            !s.overlay&&tried and OVERLAY==0->Step.OVERLAY
+            !s.listener&&tried and LISTENER==0->Step.LISTENER
+            !s.usage&&tried and USAGE==0->Step.USAGE
+            !s.home&&tried and HOME==0->Step.HOME
+            else->Step.DONE
         }
-        if(step==null)stop() else attempts=attempts or (1 shl step.ordinal)
-        return step
+        Kind.RESTORE->when{
+            (s.vendor||s.boot)&&tried and REVOKE==0->Step.REVOKE
+            s.vendor->Step.FAIL_VENDOR
+            s.needsHome&&tried and HOME==0->Step.HOME
+            else->Step.DONE
+        }
     }
 }

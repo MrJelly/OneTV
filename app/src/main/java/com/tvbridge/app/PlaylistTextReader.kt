@@ -45,7 +45,7 @@ internal object PlaylistTextReader {
             try{
                 PlaylistParser.structured(raw,channels)
             }catch(e:Exception){
-                if(raw.contains("<!DOCTYPE",true)||raw.contains("<!ENTITY",true)||raw.lineSequence().none{txtRow.containsMatchIn(it.trim())})throw e
+                if(e is PlaylistParser.LimitExceeded||raw.contains("<!DOCTYPE",true)||raw.contains("<!ENTITY",true)||raw.lineSequence().none{txtRow.containsMatchIn(it.trim())})throw e
                 return plain(raw.reader(),PlaylistParser.Channels(scope,baseUrl,previous))
             }
             val parsed=channels.result()
@@ -62,7 +62,7 @@ internal object PlaylistTextReader {
             val name=value.substring(0,comma).trim().trim('"')
             val location=value.substring(comma+1).trim().trim('"')
             if(location=="#genre#")group=name.removeSurrounding("[","]").trim()
-            else channels.add(name,group,location.split('#'))
+            else channels.add(name,group,PlaylistParser.routes(location))
         }
         val line=StringBuilder()
         while(true){

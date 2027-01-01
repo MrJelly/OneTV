@@ -44,7 +44,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
     private var boundPlayerGeneration: Long = -1L
     private var playbackRetryCount: Int = 0
     private var lastPlaybackRetryPositionMs: Long? = null
-    private var pendingRetryResumeMs: Long? = null
+    private var pendingStartPositionMs: Long? = null
     private var recoveringLiveWindow = false
     private var downgradedVideo = false
     private var manifestRetry = false
@@ -142,11 +142,11 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
                 cancelPendingRetry()
                 playbackRetryCount++
                 lastPlaybackRetryPositionMs = cachedPositionMs
-                pendingRetryResumeMs = cachedPositionMs
+                pendingStartPositionMs = cachedPositionMs
                 val task = Runnable {
                     pendingRetry = null
-                    val resumeMs = pendingRetryResumeMs ?: 0L
-                    pendingRetryResumeMs = null
+                    val resumeMs = pendingStartPositionMs ?: 0L
+                    pendingStartPositionMs = null
                     if (!released && gen == latestRequestedGeneration && gen == boundPlayerGeneration &&
                         gen == session?.mediaGeneration()) {
                         prepareSourceOnMain(uri, resumeMs)
@@ -239,7 +239,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
             }
             boundPlayerGeneration = gen
             obtain()
-            presentPlayer(uri, gen) { prepareSourceOnMain(uri, startPositionMs) }
+            presentPlayer(uri, gen, startPositionMs)
         }
     }
 
@@ -254,8 +254,8 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
     override fun seekTo(positionMs: Long) {
         main.post {
             if (released) return@post
-            if (pendingRetryResumeMs != null) {
-                pendingRetryResumeMs = positionMs.coerceAtLeast(0L)
+            if (pendingStartPositionMs != null) {
+                pendingStartPositionMs = positionMs.coerceAtLeast(0L)
                 cachedPositionMs = positionMs.coerceAtLeast(0L)
             } else {
                 exoPlayer?.seekTo(positionMs.coerceAtLeast(0L))
@@ -321,21 +321,17 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
     private fun rebuildAndPrepare(uri: String, positionMs: Long) {
         exoPlayer?.release()
         exoPlayer = null
-        openedAtMs = SystemClock.elapsedRealtime()
-        val p = obtain()
-        presentPlayer(uri, boundPlayerGeneration) {
-            p.setMediaSource(mediaSource(uri, chosenMime))
-            p.setPlaybackSpeed(session?.playbackSpeed ?: 1.0f)
-            if (positionMs > 0L) p.seekTo(positionMs)
-            p.prepare()
-            p.playWhenReady = session?.state != TransportState.PAUSED_PLAYBACK
-        }
+        obtain()
+        presentPlayer(uri, boundPlayerGeneration, positionMs)
     }
 
-    private fun presentPlayer(uri: String, generation: Long, prepare: () -> Unit) {
+    private fun presentPlayer(uri: String, generation: Long, positionMs: Long) {
+        pendingStartPositionMs = positionMs
         onSurfaceRequested?.invoke(uri, session?.currentTitle, generation) {
             if (!released && generation == latestRequestedGeneration && generation == session?.mediaGeneration()) {
-                runCatching { prepare() }.onFailure { session?.onPlayerError(generation, "prepare_failed") }
+                val start = pendingStartPositionMs ?: return@invoke
+                pendingStartPositionMs = null
+                runCatching { prepareSourceOnMain(uri, start) }.onFailure { session?.onPlayerError(generation, "prepare_failed") }
             }
         }
     }
@@ -405,7 +401,7 @@ class CastPlayerPort(private val context: Context) : PlayerPort {
     private fun cancelPendingRetry() {
         pendingRetry?.let { main.removeCallbacks(it) }
         pendingRetry = null
-        pendingRetryResumeMs = null
+        pendingStartPositionMs = null
     }
 
     private fun isDecoderError(error: PlaybackException): Boolean =

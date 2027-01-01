@@ -1,5 +1,7 @@
 package com.tvbridge.app
 
+import com.tvbridge.browserui.roundedRectPath
+
 import android.graphics.*
 import android.graphics.drawable.Drawable
 import android.widget.TextView
@@ -49,15 +51,15 @@ object AppIcons {
                 "ethernet"->{
                     line(12f,8f,12f,13f);line(5f,16f,5f,13f,19f,13f,19f,16f)
                     paint.style=Paint.Style.FILL
-                    oval.set(8.5f,2f,15.5f,9f);c.drawRoundRect(oval,1.5f,1.5f,paint)
-                    oval.set(1.5f,15f,8.5f,22f);c.drawRoundRect(oval,1.5f,1.5f,paint)
-                    oval.set(15.5f,15f,22.5f,22f);c.drawRoundRect(oval,1.5f,1.5f,paint)
+                    box(8.5f,2f,15.5f,9f,1.5f)
+                    box(1.5f,15f,8.5f,22f,1.5f)
+                    box(15.5f,15f,22.5f,22f,1.5f)
                     paint.style=Paint.Style.STROKE
                 }
                 "network_off"->{oval.set(0f,6f,24f,30f);c.drawArc(oval,225f,90f,false,paint);line(4f,4f,20f,20f);c.drawCircle(12f,20f,1f,paint)}
                 "input_hdmi"->{line(4f,5f,20f,5f,20f,13f,17f,18f,7f,18f,4f,13f,4f,5f);for(x in 8..16 step 4)line(x.toFloat(),6f,x.toFloat(),9f)}
                 "input_tuner"->{oval.set(2f,3f,22f,23f);c.drawArc(oval,180f,180f,false,paint);oval.set(6f,7f,18f,19f);c.drawArc(oval,180f,180f,false,paint);line(8f,21f,12f,16f,16f,21f);line(12f,12f,12f,16f)}
-                "input_av"->{for(x in 5..19 step 7){val xf=x.toFloat();line(xf,3f,xf,21f);oval.set(xf-1.5f,7f,xf+1.5f,16f);c.drawRoundRect(oval,.6f,.6f,paint)}}
+                "input_av"->{for(x in 5..19 step 7){val xf=x.toFloat();line(xf,3f,xf,21f);box(xf-1.5f,7f,xf+1.5f,16f,.6f)}}
                 "sliders"->{line(3f,6f,8f,6f);line(12f,6f,21f,6f);c.drawCircle(10f,6f,2f,paint);line(3f,12f,14f,12f);line(18f,12f,21f,12f);c.drawCircle(16f,12f,2f,paint);line(3f,18f,6f,18f);line(10f,18f,21f,18f);c.drawCircle(8f,18f,2f,paint)}
                 "sun"->{c.drawCircle(12f,12f,4f,paint);for(i in 0..7){val a=Math.toRadians(i*45.0);line((12+7*kotlin.math.cos(a)).toFloat(),(12+7*kotlin.math.sin(a)).toFloat(),(12+9*kotlin.math.cos(a)).toFloat(),(12+9*kotlin.math.sin(a)).toFloat())}}
 

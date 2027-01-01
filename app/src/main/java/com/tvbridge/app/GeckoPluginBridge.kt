@@ -75,10 +75,21 @@ object GeckoPluginBridge {
         return sdkInt in 19..25
     }
 
-    fun isSupportedDevice(): Boolean = Build.VERSION.SDK_INT >= 19
+    // The optional, KitKat-compatible runtime is built for 4 KB pages. Check the OS, never the brand.
+    private val pageBytes by lazy {
+        if (Build.VERSION.SDK_INT >= 35) runCatching {
+            android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE)
+        }.getOrDefault(0L) else 4096L
+    }
+
+    internal fun compatible(sdk: Int, page: Long, installed: Boolean): Boolean =
+        sdk >= 19 && (page <= 4096L || (installed && sdk >= 36 && page == 16384L))
+
+    // Android 16 can run an existing plugin in page-size compatibility mode.
+    fun canInstall() = compatible(Build.VERSION.SDK_INT, pageBytes, installed = false)
+    fun canLaunch() = compatible(Build.VERSION.SDK_INT, pageBytes, installed = true)
 
     fun isInstalled(context: Context): Boolean {
-        if (!isSupportedDevice()) return false
         val pm = context.packageManager
         val ownSig = signingSha256(pm, context.packageName) ?: return false
         val pluginSig = signingSha256(pm, PLUGIN_PACKAGE) ?: return false
@@ -120,15 +131,32 @@ object GeckoPluginBridge {
         }.getOrNull()
     }
 
-    fun displayVersion(version: String?): String {
-        if (version.isNullOrBlank()) return "未知"
-        return version
+    fun displayVersion(version: String?): String = version?.takeIf { it.isNotBlank() } ?: "未知"
+
+    internal fun updatePrompt(
+        installed: String?, code: Long?, release: GithubUpdates.Release, sameFile: () -> Boolean
+    ): String? {
+        val candidate = release.pluginCode
+        fun label(name: String?, build: Long?) = displayVersion(name) + (build?.let { "（构建 $it）" } ?: "")
+        if (code == null) return "安装插件 ${label(release.version, candidate)}？"
+        val comparison = when {
+            candidate != null && candidate != code -> candidate.compareTo(code)
+            installed != null && GithubUpdates.newer(installed, release.version) -> -1
+            installed != null && GithubUpdates.newer(release.version, installed) -> 1
+            else -> 0
+        }
+        if (comparison < 0) return null
+        if (comparison == 0) {
+            if (sameFile()) return null
+            return "插件 ${label(release.version, candidate)} 的安装文件与已发布的文件不同。是否重新下载并安装？"
+        }
+        return "当前版本为 ${label(installed, code)}\n新版本为 ${label(release.version, candidate)}\n\n是否下载并安装？"
     }
 
     fun launch(context: Context, url: String, desktop: Boolean, autoTakeover: Boolean = true, resumePositionMs: Long = 0L): Boolean {
         val uri = android.net.Uri.parse(url.trim())
         if ((uri.scheme != "http" && uri.scheme != "https") || uri.host.isNullOrEmpty()) return false
-        if (!isInstalled(context)) return false
+        if (!canLaunch() || !isInstalled(context)) return false
         val app = context.applicationContext
         val intent = Intent(ACTION_OPEN).apply {
             component = ComponentName(PLUGIN_PACKAGE, PLUGIN_ACTIVITY)
@@ -177,6 +205,7 @@ object GeckoPluginBridge {
                             }.isSuccess)
                             "resolve" -> result.putString("url", BrowserNavigation.resolve(url, stores.settings.engine()))
                             "visit" -> stores.history.record(url, title)
+                            "visitTitle" -> stores.history.record(url, title, updateTitleOnly=true)
                             "history" -> result.putString("items", stores.history.toJson().toString())
                             "removeHistory" -> stores.history.remove(url)
                             "clearHistory" -> stores.history.clear()

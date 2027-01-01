@@ -18,9 +18,10 @@ object GithubUpdates {
     const val MAX_APK=64L*1024*1024
     private val proxies=listOf("https://gh-proxy.org/","https://ghproxy.net/")
     private val officialHosts=setOf("api.github.com","github.com","release-assets.githubusercontent.com","objects.githubusercontent.com","github-releases.githubusercontent.com")
-    data class Release(val version:String,val name:String,val url:String,val size:Long,val digest:String?,val checksums:String?,val notes:String){
-        val pluginCode:Long? get()=Regex("""<!-- versionCode=([0-9]+) -->""").find(notes)?.groupValues?.get(1)?.toLongOrNull()
-    }
+    data class Release(
+        val version: String, val name: String, val url: String, val size: Long,
+        val digest: String?, val checksums: String?, val notes: String, val pluginCode: Long? = null
+    )
     private val versionPattern=Regex("""^(?:download-)?v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?$""")
     private val downloadLock=Any()
     fun version(value:String):List<Int>?{
@@ -69,25 +70,71 @@ object GithubUpdates {
         if(digest==null&&sums==null)return null
         return Release(v,apk.getString("name"),url,size,digest,sums,root.optString("body").take(700))
     }
-    fun parseGeckoPlugin(text:String,abis:List<String> = deviceAbis()):Release? {
-        val root=JSONObject(text)
-        if(root.optBoolean("draft"))return null
-        val list=root.optJSONArray("assets")?:return null
-        val assets=(0 until list.length()).mapNotNull{list.optJSONObject(it)}
-        val apk=abis.firstNotNullOfOrNull{abi->
-            assets.firstOrNull{asset->
-                val name=asset.optString("name")
-                name.startsWith("One-gecko-plugin-")&&name.endsWith("-$abi.apk")&&asset.optString("state")=="uploaded"
+    private val pluginFile = Regex("""One-gecko-plugin-([0-9]+\.[0-9]+(?:\.[0-9]+)?)-(armeabi-v7a|arm64-v8a)\.apk""")
+    private val pluginManifest = Regex("""<!-- onetv-plugin (\{[^\r\n]*\}) -->""")
+    private val legacyCode = Regex("""<!-- versionCode=([0-9]+) -->""")
+    private val sha256 = Regex("[a-fA-F0-9]{64}")
+
+    fun parseGeckoPlugin(text: String, abis: List<String> = deviceAbis(), sdk: Int = Build.VERSION.SDK_INT): Release? {
+        val root = JSONObject(text)
+        if (root.optBoolean("draft") || root.optBoolean("prerelease")) return null
+        val body = root.optString("body")
+        val list = root.optJSONArray("assets") ?: return null
+        val assets = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+            .filter { it.optString("state") == "uploaded" }
+        val sums = assets.singleOrNull { it.optString("name") == "SHA256SUMS.txt" }
+            ?.optString("browser_download_url")?.takeIf(::assetUrl)
+        val oldCode = if (body.contains("<!-- versionCode=")) {
+            legacyCode.findAll(body).singleOrNull()?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+        } else null
+        val manifest = if (body.contains("<!-- onetv-plugin")) {
+            val json = pluginManifest.findAll(body).singleOrNull()?.groupValues?.get(1) ?: return null
+            runCatching { JSONObject(json) }.getOrNull() ?: return null
+        } else null
+        val records = manifest?.let {
+            val minimum = it.optInt("minSdk")
+            val code = it.optLong("code")
+            if (minimum !in 1..sdk || code <= 0 || (oldCode != null && code != oldCode)) return null
+            it.optJSONObject("assets") ?: return null
+        }
+        data class PluginAsset(val apk: JSONObject, val abi: String, val number: List<Int>)
+        val packages = assets.mapNotNull { asset ->
+            val match = pluginFile.matchEntire(asset.optString("name")) ?: return@mapNotNull null
+            PluginAsset(asset, match.groupValues[2], version(match.groupValues[1]) ?: return@mapNotNull null)
+        }
+        for (abi in abis.distinct()) {
+            if (abi != "armeabi-v7a" && abi != "arm64-v8a") continue
+            val record = records?.optJSONObject(abi)
+            val candidates = packages.filter { it.abi == abi }
+            val apk: JSONObject
+            val code: Long?
+            if (manifest != null) {
+                if (record == null) continue
+                val expectedName = "One-gecko-plugin-${manifest.optString("version")}-$abi.apk"
+                if (record.optString("name") != expectedName) return null
+                apk = candidates.singleOrNull { it.apk.optString("name") == expectedName }?.apk ?: return null
+                code = manifest.getLong("code")
+            } else {
+                // Old releases have one global build code. Never attach it to an ambiguous file.
+                if (candidates.isEmpty()) continue
+                val best = candidates.maxWith(compareBy({ it.number[0] }, { it.number[1] }, { it.number[2] }))
+                if (candidates.count { it.number == best.number } > 1) return null
+                apk = best.apk
+                code = oldCode.takeIf { candidates.size == 1 }
             }
-        }?:return null
-        val name=apk.getString("name")
-        val v=name.removePrefix("One-gecko-plugin-").substringBefore("-").ifBlank{"1.0"}
-        val url=apk.optString("browser_download_url");if(!assetUrl(url))return null
-        val size=apk.optLong("size");if(size !in 1..MAX_PLUGIN_APK)return null
-        val digest=apk.optString("digest").takeIf{it.matches(Regex("sha256:[a-fA-F0-9]{64}"))}?.substringAfter(':')?.lowercase()
-        val sums=assets.firstOrNull{it.optString("name")=="SHA256SUMS.txt"}?.optString("browser_download_url")?.takeIf(::assetUrl)
-        if(digest==null&&sums==null)return null
-        return Release(v,name,url,size,digest,sums,root.optString("body").take(700))
+            val name = apk.getString("name")
+            val url = apk.optString("browser_download_url")
+            val size = apk.optLong("size")
+            if (!assetUrl(url) || URI(url).rawPath.substringAfterLast('/') != name || size !in 1..MAX_PLUGIN_APK) return null
+            val digest = apk.optString("digest").takeIf { it.startsWith("sha256:") }
+                ?.removePrefix("sha256:")?.takeIf(sha256::matches)?.lowercase()
+            val declared = record?.optString("sha256")?.lowercase()
+            if (declared != null && (!sha256.matches(declared) || (digest != null && digest != declared))) return null
+            if (declared == null && digest == null && sums == null) return null
+            val v = name.removePrefix("One-gecko-plugin-").substringBefore('-')
+            return Release(v, name, url, size, declared ?: digest, sums, body.take(700), code)
+        }
+        return null
     }
     fun checksum(text:String,name:String):String?=text.lineSequence().mapNotNull{Regex("^([a-fA-F0-9]{64})\\s+\\*?(.+)$").matchEntire(it.trim())}.firstOrNull{it.groupValues[2]==name}?.groupValues?.get(1)?.lowercase()
     class Request(private val nanoTime:()->Long={System.nanoTime()},private val open:(URL)->HttpURLConnection={it.openConnection() as HttpURLConnection}) {
@@ -152,39 +199,9 @@ object GithubUpdates {
         fun pluginDigest(release:Release)=release.digest?:checksum(bytes(release.checksums?:error("缺少插件校验文件"),65536)
             .toString(Charsets.UTF_8),release.name)?:error("未找到此插件包的校验信息")
         fun downloadGeckoPlugin(context:Context,release:Release,progress:(Int)->Unit):File=synchronized(downloadLock){
+            require(GeckoPluginBridge.canInstall()) { "当前插件仅支持 4 KB 内存页，请使用系统 WebView" }
             require(assetUrl(release.url)&&release.size in 1..MAX_PLUGIN_APK){"插件信息无效"}
-            val directory=File(context.filesDir,"received").apply{check(isDirectory||mkdirs())}
-            val expected=pluginDigest(release)
-            require(expected.matches(Regex("[a-f0-9]{64}"))){"插件校验信息无效"}
-            val partial=File(directory,"one-gecko-$expected-${release.size}.part")
-            directory.listFiles{file->file!=partial&&file.name.matches(Regex("""one-gecko-[a-f0-9]{64}-[0-9]+\.part"""))}
-                ?.forEach{it.delete()}
-            if(partial.length()>release.size)partial.delete()
-            try{
-                routes(release.url){address,canSwitch->
-                    if(partial.length()<release.size)transfer(address,partial,release.size,canSwitch,progress)
-                    ensureActive()
-                    if(fileDigest(partial)!=expected){
-                        partial.delete()
-                        throw IOException("插件校验失败，请重新下载")
-                    }
-                }
-                progress(100)
-                ensureActive()
-                try{
-                    validateGeckoPlugin(context,partial)
-                }catch(e:Exception){
-                    partial.delete()
-                    throw e
-                }
-                val target=File(directory,"One-gecko-plugin-${release.version}.apk")
-                if(target.exists())target.delete()
-                require(partial.renameTo(target)){"无法保存插件包"}
-                target
-            }finally{
-                if(cancelled())partial.delete()
-                if(!partial.exists())File(directory,"${partial.name}.validator").delete()
-            }
+            downloadChecked(context,release,"gecko",pluginDigest(release),progress)
         }
         fun latest():Release?=routes(LATEST){address,canSwitch->
             val release=parse(readBytes(address,2L*1024*1024).toString(Charsets.UTF_8))
@@ -194,39 +211,51 @@ object GithubUpdates {
         fun download(context:Context,release:Release,progress:(Int)->Unit):File=synchronized(downloadLock){
             require(assetUrl(release.url)&&release.size in 1..MAX_APK&&
                 release.version.matches(Regex("""[0-9]+\.[0-9]+(?:\.[0-9]+)?"""))){"更新信息无效"}
-            val directory=File(context.filesDir,"received").apply{check(isDirectory||mkdirs())}
+
             val expected=release.digest?:checksum(bytes(release.checksums?:error("缺少更新校验文件"),65536)
                 .toString(Charsets.UTF_8),release.name)?:error("未找到此安装包的校验信息")
-            require(expected.matches(Regex("[a-f0-9]{64}"))){"更新包校验信息无效"}
-            val partial=File(directory,"one-update-$expected-${release.size}.part")
-            directory.listFiles{file->file!=partial&&file.name.matches(Regex("""one-update-[a-f0-9]{64}-[0-9]+\.part"""))}
-                ?.forEach{it.delete()}
-            if(partial.length()>release.size)partial.delete()
+            downloadChecked(context,release,"update",expected,progress)
+        }
 
+        private fun downloadChecked(
+            context:Context,release:Release,kind:String,expected:String,progress:(Int)->Unit
+        ):File {
+            val plugin=kind=="gecko"
+            val label=if(plugin)"插件" else "更新包"
+            require(release.version.matches(Regex("""[0-9]+\.[0-9]+(?:\.[0-9]+)?"""))){"版本无效"}
+            require(expected.matches(Regex("[a-f0-9]{64}"))){"${label}校验信息无效"}
+            val files=TransferFiles(context.filesDir)
+            val partial=files.updatePartial(kind,expected,release.size)
+            val marker=File(partial.parentFile,"${partial.name}.validator")
             try{
                 routes(release.url){address,canSwitch->
                     if(partial.length()<release.size)transfer(address,partial,release.size,canSwitch,progress)
                     ensureActive()
                     if(fileDigest(partial)!=expected){
                         partial.delete()
-                        throw IOException("更新包校验失败，请重新下载")
+                        marker.delete()
+                        throw IOException("${label}校验失败，请重新下载")
                     }
                 }
-                progress(100)
                 ensureActive()
                 try{
-                    validate(context,partial)
+                    if(plugin)validateGeckoPlugin(context,partial,release) else validate(context,partial)
                 }catch(e:Exception){
                     partial.delete()
                     throw e
                 }
-                val target=File(directory,"One-update-${release.version}.apk")
-                if(target.exists())target.delete()
-                if(!partial.renameTo(target)){partial.delete();error("无法保存更新包")}
-                target
+                ensureActive()
+                val prefix=if(plugin)"gecko-plugin" else "update"
+                val target=File(files.received,"One-$prefix-${release.version}.apk")
+                if(!partial.renameTo(target)){
+                    if(!target.isFile||fileDigest(target)!=expected)throw IOException("无法保存$label")
+                    partial.delete()
+                }
+                progress(100)
+                return target
             }finally{
                 if(cancelled())partial.delete()
-                if(!partial.exists())File(directory,"${partial.name}.validator").delete()
+                if(!partial.exists())marker.delete()
             }
         }
 
@@ -299,13 +328,21 @@ object GithubUpdates {
     private fun signingFlag(): Int =
         if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
 
-    fun validateGeckoPlugin(context:Context,file:File){
+    internal fun matchesPlugin(release: Release, name: String?, code: Long) =
+        name == release.version && code > 0 && (release.pluginCode == null || code == release.pluginCode)
+
+    private fun validateGeckoPlugin(context:Context,file:File,release:Release){
         val pm=context.packageManager;val flag=signingFlag()
         val archive=pm.getPackageArchiveInfo(file.path,flag)?:error("插件安装包无效")
         val host=pm.getPackageInfo(context.packageName,flag)
         require(archive.packageName==GeckoPluginBridge.PLUGIN_PACKAGE){"安装包不是 One 增强引擎插件"}
         val signatures=signingCerts(archive)
         require(signatures.isNotEmpty()&&signatures==signingCerts(host)){"插件签名与当前 One 不一致"}
+        val code = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(archive)
+        require(matchesPlugin(release, archive.versionName, code)) { "插件版本与发布信息不一致" }
+        GeckoPluginBridge.installedInfo(context)?.let { current ->
+            require(code >= androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(current)) { "插件版本低于已安装版本" }
+        }
         if(Build.VERSION.SDK_INT>=24)require(archive.applicationInfo?.minSdkVersion?.let{it<=Build.VERSION.SDK_INT}!=false){"此插件不支持当前系统"}
     }
     @Suppress("DEPRECATION") fun validate(context:Context,file:File){

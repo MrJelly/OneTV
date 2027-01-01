@@ -1,5 +1,7 @@
 package com.tvbridge.app.gecko
 
+import com.tvbridge.browserui.roundedRectPath
+
 import android.app.Activity
 import com.tvbridge.app.BrowserNavigation
 import com.tvbridge.app.GeckoLaunch
@@ -45,13 +47,6 @@ import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 
 class GeckoBrowserActivity : Activity() {
-    data class SniffedStream(
-        val url: String,
-        val referer: String,
-        val origin: String,
-        val ua: String
-    )
-
     data class DomVideoState(
         val hasVideo: Boolean = false,
         val hasBlob: Boolean = false,
@@ -646,7 +641,7 @@ class GeckoBrowserActivity : Activity() {
         val bridge = pointer ?: return
         val callback = object : ResultReceiver(Handler(Looper.getMainLooper())) {
             override fun onReceiveResult(code: Int, data: Bundle?) {
-                if (!isFinishing && code == 1 && data != null) done(data)
+                if (pointer === bridge && !isFinishing && !isDestroyed && code == 1 && data != null) done(data)
             }
         }
         bridge.send(0, Bundle().apply {
@@ -834,13 +829,13 @@ class GeckoBrowserActivity : Activity() {
         else mark(false)
     }
 
-    private val localHistory by lazy { com.tvbridge.app.BrowserHistory(this) }
+    // A host-managed tab must never fall back to a stale copy after remote deletion.
+    private val standaloneHistory by lazy { com.tvbridge.app.BrowserHistory(this,"standalone-history") }
 
     private fun recordVisit(url: String = currentUrl, updateTitle: Boolean = false) {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
-        if (updateTitle && localHistory.all().firstOrNull()?.url != url) return
-        localHistory.record(url, pageTitle)
-        hostRequest("visit", url)
+        if (pointer==null) standaloneHistory.record(url,pageTitle,updateTitle)
+        else hostRequest(if(updateTitle)"visitTitle" else "visit",url)
     }
 
     private fun showSavedPages(anchor: View, history: Boolean) {
@@ -857,8 +852,8 @@ class GeckoBrowserActivity : Activity() {
                     val url = item.optString("url")
                     row.row(item.optString("title").ifBlank { url }, actionLabel = "×", onAction = {
                         if (history) {
-                            localHistory.remove(url)
-                            hostRequest("removeHistory", url)
+                            if(pointer==null)standaloneHistory.remove(url)
+                            else hostRequest("removeHistory",url)
                         } else {
                             hostRequest("removeBookmark", url)
                             updateBookmarkButton()
@@ -869,20 +864,25 @@ class GeckoBrowserActivity : Activity() {
                     }) { loadPage(url) }
                 }
                 if (history) row.row("清空全部", footer = true) {
-                    localHistory.clear()
-                    hostRequest("clearHistory")
-                    notice("已清空历史记录")
+                    if(pointer==null){
+                        standaloneHistory.clear()
+                        notice("已清空本机历史记录")
+                    }else hostRequest("clearHistory"){ notice("已清空历史记录") }
                 }
             }
         }
         if (history && pointer == null) {
-            show(localHistory.toJson())
+            show(standaloneHistory.toJson())
             return
         }
-        val fallback = Runnable { if (history) show(localHistory.toJson()) }
-        if (history) root.postDelayed(fallback, 600L)
+        val owner=pointer
+        val fallback=Runnable{
+            if(history&&owner===pointer&&anchor.isShown&&!isFinishing)notice("暂时无法读取 One 历史记录")
+        }
+        if (history) root.postDelayed(fallback, 1500L)
         hostRequest(if (history) "history" else "bookmarks") { result ->
             root.removeCallbacks(fallback)
+            if(owner!==pointer)return@hostRequest
             show(runCatching { org.json.JSONArray(result.getString("items").orEmpty()) }.getOrElse { org.json.JSONArray() })
         }
     }
@@ -1253,12 +1253,7 @@ class GeckoBrowserActivity : Activity() {
     }
 
     private fun handoffCurrentStreams() {
-        val candidates = sniffedStreams.toList()
-        val dom = domState.activeUrl.takeIf { it.startsWith("http") }
-        val all = (listOfNotNull(dom?.let { candidates.firstOrNull { candidate -> candidate.url == it } ?: SniffedStream(it, currentUrl, "", "") }) + candidates)
-            .distinctBy { it.url }
-            .sortedBy { if (it.url.contains(".m3u8", true)) 0 else if (it.url.contains(".mpd", true)) 1 else 2 }
-            .take(6)
+        val all = SniffedStream.candidates(currentUrl, domState.activeUrl, sniffedStreams)
         if (all.isEmpty()) {
             notice("原生播放暂无可用视频源，已保留网页播放")
             return
@@ -1355,7 +1350,7 @@ class GeckoBrowserActivity : Activity() {
             lastSniffed = stream
             sniffedStreams.removeAll { it.url == stream.url }
             sniffedStreams.add(stream)
-            while (sniffedStreams.size > 6) sniffedStreams.removeAt(0)
+            while (sniffedStreams.size > SniffedStream.LIMIT) sniffedStreams.removeAt(0)
             refreshTakeoverButton()
             sendWebCmd("detect")
             if (!autoTakeoverEnabled || isVideoFullscreen || autoFullscreenEpoch == pageEpoch) return@runOnUiThread
@@ -1428,7 +1423,8 @@ class GeckoBrowserActivity : Activity() {
         bar.addView(forwardBtn, LinearLayout.LayoutParams(widest, videoBarSize(40)).apply { marginEnd = videoBarSize(8) })
         barSeek = object : SeekBar(this) {
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            private val track = RectF()
+            private val track = Path()
+            private val arc = RectF()
             override fun onDraw(canvas: Canvas) {
                 val start = paddingLeft.toFloat()
                 val end = (width - paddingRight).coerceAtLeast(paddingLeft).toFloat()
@@ -1436,13 +1432,11 @@ class GeckoBrowserActivity : Activity() {
                 val radius = videoBarSize(2).coerceAtLeast(1).toFloat()
                 val fraction = if (max > 0) progress.toFloat() / max else 0f
                 val thumbX = start + (end - start) * fraction
-                track.set(start, center - radius, end, center + radius)
                 paint.color = if (isEnabled) 0x80FFFFFF.toInt() else 0x40FFFFFF
-                canvas.drawRoundRect(track, radius, radius, paint)
+                canvas.drawPath(roundedRectPath(start, center - radius, end, center + radius, radius, track, arc), paint)
                 paint.color = if (isEnabled) Color.WHITE else 0x80FFFFFF.toInt()
                 if (thumbX > start) {
-                    track.right = thumbX
-                    canvas.drawRoundRect(track, radius, radius, paint)
+                    canvas.drawPath(roundedRectPath(start, center - radius, thumbX, center + radius, radius, track, arc), paint)
                 }
                 val active = isFocused || isActivated
                 if (active && isEnabled) {
@@ -1803,9 +1797,7 @@ class GeckoBrowserActivity : Activity() {
             component = host
             putExtra(EXTRA_STREAM_URL, stream.url)
             putExtra("extra_stream_urls", org.json.JSONArray(streams.map { it.url }).toString())
-            putExtra("extra_stream_headers", org.json.JSONArray(streams.map {
-                org.json.JSONObject().put("Referer", it.referer.ifBlank { currentUrl }).put("Origin", it.origin)
-            }).toString())
+            putExtra("extra_stream_headers", org.json.JSONArray(streams.map { it.headers(currentUrl) }).toString())
             putExtra("extra_subtitles", org.json.JSONArray(subtitleUrls).toString())
             putExtra("extra_speed", domState.rate.toFloat())
             putExtra("extra_position_ms", domState.positionMs)

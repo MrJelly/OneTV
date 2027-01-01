@@ -74,6 +74,16 @@ class UnifiedList(
     private fun dp(value: Int) = (value * 2f * scale).roundToInt()
 
     val listView: ListView = object : ListView(context) {
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+            if (isNavigation(event.keyCode)) dispatchNavigation(event) else super.dispatchKeyEvent(event)
+
+        override fun layoutChildren() {
+            super.layoutChildren()
+            for (index in 0 until childCount) {
+                getChildAt(index).isSelected = highlights(firstVisiblePosition + index)
+            }
+        }
+
         override fun dispatchDraw(canvas: android.graphics.Canvas) {
             val backdrop = style.rowBackdrop
             if (backdrop != null) {
@@ -156,10 +166,25 @@ class UnifiedList(
     }
 
     fun setRows(rows: List<Row>, maxVisibleRows: Int = Int.MAX_VALUE, initialPosition: Int = -1) {
+        val (buttons, content) = rows.partition { it.footer || it.dialogButton }
+        display(content, buttons, maxVisibleRows, initialPosition)
+    }
+
+    /** Let ListView request content rows as needed. There are no footer buttons in this mode. */
+    internal fun setContentRows(count: Int, initialPosition: Int, rowAt: (Int) -> Row) {
+        require(count >= 0)
+        val content = object : AbstractList<Row>() {
+            override val size = count
+            override fun get(index: Int) = rowAt(index)
+        }
+        display(content, emptyList(), Int.MAX_VALUE, initialPosition.coerceAtLeast(0))
+    }
+
+    private fun display(content: List<Row>, buttons: List<Row>, maxVisibleRows: Int, initialPosition: Int) {
         val hadListFocus = listView.hasFocus()
         val hadFooterFocus = footerPosition
-        items = rows.filterNot { it.footer || it.dialogButton }
-        footerRows = rows.filter { it.footer || it.dialogButton }
+        items = content
+        footerRows = buttons
         focusedPosition = when {
             initialPosition >= 0 -> initialPosition.coerceIn(0, (items.size - 1).coerceAtLeast(0))
             else -> items.indexOfFirst { it.checked }.coerceAtLeast(0)
@@ -219,6 +244,7 @@ class UnifiedList(
                 if (android.os.Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
                 PlaybackButtonStyle.enableSingleTap(this)
                 style.styleFooterButton?.invoke(this)
+                setOnKeyListener { _, code, event -> isNavigation(code) && dispatchNavigation(event) }
                 setOnFocusChangeListener { _, hasFocus ->
                     if (hasFocus) {
                         footerPosition = index
@@ -305,17 +331,24 @@ class UnifiedList(
         syncSelection()
     }
 
-    fun handleKey(event: KeyEvent): Boolean {
-        val code = event.keyCode
-        if (code !in intArrayOf(
-                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER
-            )
-        ) return false
+    private fun isNavigation(code: Int) =
+        code in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+
+    private fun dispatchNavigation(event: KeyEvent): Boolean {
         if (event.action != KeyEvent.ACTION_DOWN) return true
+        val code = event.keyCode
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)
+            return handleKeyCode(code, event.repeatCount)
+        return moveFocus(code)
+    }
+
+    fun handleKey(event: KeyEvent): Boolean =
+        isNavigation(event.keyCode) && (event.action != KeyEvent.ACTION_DOWN || handleKeyCode(event.keyCode, event.repeatCount))
+
+    fun handleKeyCode(code: Int, repeatCount: Int = 0): Boolean {
+        if (!isNavigation(code)) return false
         when (code) {
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (event.repeatCount == 0) activate()
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (repeatCount == 0) activate()
             KeyEvent.KEYCODE_DPAD_DOWN -> when {
                 footerPosition >= 0 -> focusFooter(footerPosition + 1)
                 focusedPosition < items.size - 1 -> focusRow(focusedPosition + 1)
@@ -342,10 +375,12 @@ class UnifiedList(
         return true
     }
 
-    fun handleKeyCode(code: Int, repeatCount: Int = 0): Boolean {
-        val event = KeyEvent(KeyEvent.ACTION_DOWN, code)
-        if (repeatCount > 0 && (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)) return true
-        return handleKey(event)
+    fun moveFocus(code:Int):Boolean {
+        val row=focusedPosition
+        val footer=footerPosition
+        val action=actionFocused
+        handleKeyCode(code)
+        return row!=focusedPosition||footer!=footerPosition||action!=actionFocused
     }
 
     fun activate() {

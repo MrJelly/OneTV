@@ -215,14 +215,13 @@ object CastReceiver {
 
     internal fun requestCastScreen(context: Context, notificationId: Int, title: String) {
         val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val canLaunchDirectly = Build.VERSION.SDK_INT < 29 ||
-            runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
-        if (canLaunchDirectly && runCatching { context.startActivity(open) }.isSuccess) return
+        if (CastAlerts.mayStart(context) && runCatching { context.startActivity(open) }.isSuccess) return
+        if (!CastAlerts.canNotify(context)) return
         runCatching {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val builder = if (Build.VERSION.SDK_INT >= 26) {
-                manager.createNotificationChannel(NotificationChannel("cast", "投屏请求", NotificationManager.IMPORTANCE_DEFAULT))
-                Notification.Builder(context, "cast")
+                manager.createNotificationChannel(NotificationChannel(CastAlerts.CHANNEL, "投屏请求", NotificationManager.IMPORTANCE_DEFAULT))
+                Notification.Builder(context, CastAlerts.CHANNEL)
             } else Notification.Builder(context)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
             val intent = PendingIntent.getActivity(context, notificationId, open, flags)
@@ -258,6 +257,7 @@ object CastReceiver {
         server == null -> "接收未启动"
         lastLanIp == null -> "未连接局域网"
         agent?.bindFailed == true -> "发现端口被占用"
+        CastAlerts.delivery(context) == CastAlerts.Delivery.FOREGROUND -> "仅前台可用"
         else -> friendlyName(context)
     }
 

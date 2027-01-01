@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.view.KeyEvent.*
+import android.view.KeyEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.*
@@ -28,8 +29,13 @@ internal object RemoteNavigation {
         else -> KEYCODE_UNKNOWN
     }
 
-    fun dispatch(command: String): Result {
-        val code = keyCode(command)
+    fun press(code:Int,acceptUp:Boolean=false,send:(KeyEvent)->Boolean):Boolean {
+        val down=send(KeyEvent(ACTION_DOWN,code))
+        val up=send(KeyEvent(ACTION_UP,code))
+        return down||acceptUp&&up
+    }
+
+    fun dispatch(code:Int): Result {
         if (code == KEYCODE_UNKNOWN) return Result.UNHANDLED
         val inputKey = code in KEYCODE_DPAD_UP..KEYCODE_DPAD_CENTER || code == KEYCODE_MENU
         if (inputKey && RemoteInputService.isActive && RemoteInputService.sendNavigationKey(code)) return Result.SENT

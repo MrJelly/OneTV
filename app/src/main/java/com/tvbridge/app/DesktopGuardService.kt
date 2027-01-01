@@ -49,6 +49,7 @@ class DesktopGuardService:AccessibilityService(){
             oneResumed=true
             instance?.recheckAttempts=0
             instance?.let{s->
+                s.launchPolicy.resumed(SystemClock.uptimeMillis())
                 s.cancelWakeInputCheck()
                 if(!s.allowedStock())DesktopRecovery.noteStockVisit(s,null)
                 s.front=ComponentName(s,MainActivity::class.java)
@@ -98,8 +99,8 @@ class DesktopGuardService:AccessibilityService(){
     @Volatile private var hasScanned=false
     private var refreshed=-30000L
     private var lastLaunch=-3000L
-    private val automaticLaunches = java.util.ArrayDeque<Long>()
-    private var automaticPausedUntil = 0L
+    private val launchPolicy = HomeLaunchPolicy()
+    private var lastStock:ComponentName?=null
     private var front:ComponentName?=null
     private var frontRevision=0L
     private var lastUsageQuery=0L
@@ -210,7 +211,7 @@ class DesktopGuardService:AccessibilityService(){
     private var dreaming=false
     private var dreamRevision=0L
     private var activeCacheAt=0L
-    private val miui by lazy { DesktopPolicy.stockHomeMustRemainDefault(this) }
+    private val miui by lazy { DesktopPolicy.isMiui(this) }
     private var backgroundDenied=false
     private var activeCache=false
     private fun active():Boolean{
@@ -228,7 +229,7 @@ class DesktopGuardService:AccessibilityService(){
     enum class Mode { OFF, PAUSED, GUARDING }
     private fun mode():Mode = when {
         !active() -> Mode.OFF
-        SystemClock.uptimeMillis() < automaticPausedUntil -> Mode.PAUSED
+        launchPolicy.paused(SystemClock.uptimeMillis()) -> Mode.PAUSED
         else -> Mode.GUARDING
     }
     private fun stock(component:ComponentName?)=component!=null&&(component in homeComponents()||DesktopPolicy.bootCover(component))
@@ -252,6 +253,7 @@ class DesktopGuardService:AccessibilityService(){
         hasScanned=false
         DesktopTakeover.afterUnlock(this)
         restoreStockVisit()
+        resumePendingWake()
         if(InstallHandoff.pendingAfterSelfUpdate(this)){
             ui.postDelayed({if(active()&&Hub.activity?.visible!=true&&stock(front))launch(explicit=true)},1500)
         }
@@ -363,13 +365,23 @@ class DesktopGuardService:AccessibilityService(){
             }
         }
     }
-    private fun onWake(){
-        val sp=if(DesktopTakeover.unlocked(this))runCatching{getSharedPreferences("startup",0)}.getOrNull() else null
-        val wasOff=screenOff||sp?.getBoolean("screen_off_seen",false)==true
+    private fun resumePendingWake(){
+        if(!DesktopTakeover.wanted(this) || !DesktopTakeover.screenReady(this) || !DesktopPolicy.isMiTv(this))return
+        if(DesktopRecovery.consumeWake(this))onWake(true)
+    }
+    private fun onWake(wake:Boolean=DesktopRecovery.consumeWake(this)){
+        val wasOff=screenOff || wake
         screenOff=false
-        if(wasOff){cancelWakeInputCheck();wakeInputEpoch=SystemClock.elapsedRealtime()}
-        if(wasOff&&sp!=null){sp.edit().putBoolean("screen_off_seen",false).apply();BootOpen.armWake(this);AppThreads.main.post{Hub.activity?.onBootSignal()}}
+        activeCacheAt=0
         lastScreenOn=SystemClock.elapsedRealtime()
+        if(wasOff){
+            cancelWakeInputCheck()
+            wakeInputEpoch=lastScreenOn
+            if(DesktopTakeover.unlocked(this)){
+                BootOpen.armWake(this)
+                AppThreads.main.post{Hub.activity?.onBootSignal()}
+            }
+        }
         refresh(force=true)
         configureKeys()
         if(DesktopTakeover.returnsAfterStandby(this))settle()
@@ -463,7 +475,7 @@ class DesktopGuardService:AccessibilityService(){
             Intent.ACTION_DREAMING_STOPPED->{dreamRevision++;dreaming=false;configureKeys();ui.removeCallbacks(watch);ui.post(watch)}
             Intent.ACTION_CLOSE_SYSTEM_DIALOGS->if(intent.getStringExtra("reason")=="homekey"&&active()&&SystemClock.uptimeMillis()-ownHomeAt>1500){
                 BootRemotePromptState.input()
-                allowStockUntil=0;allowStockFrom=null;sourceGraceUntil=0;homeAt=SystemClock.uptimeMillis();homeWindows=windowCount;DesktopRecovery.noteHomeKey(this@DesktopGuardService);automaticLaunches.clear();automaticPausedUntil=0
+                allowStockUntil=0;allowStockFrom=null;sourceGraceUntil=0;homeAt=SystemClock.uptimeMillis();homeWindows=windowCount;DesktopRecovery.noteHomeKey(this@DesktopGuardService);launchPolicy.reset()
                 val lastLaunchBefore=lastLaunch
                 if(BrowserActivity.active!=null||Hub.activity?.visible==true||front==null||stock(front))launch(explicit=true)
                 if(DesktopPolicy.backOnPause(this@DesktopGuardService)&&(Hub.activity?.visible==true||homeAt-lastLaunchBefore in 0..1000)){
@@ -477,7 +489,6 @@ class DesktopGuardService:AccessibilityService(){
             Intent.ACTION_SCREEN_OFF->{
                 cancelWakeInputCheck()
                 screenOff=true
-                if(DesktopTakeover.unlocked(this@DesktopGuardService))runCatching{getSharedPreferences("startup",0).edit().putBoolean("screen_off_seen",true).apply()}
                 DesktopRecovery.noteScreenOff(this@DesktopGuardService)
                 bootChecks.values.forEach{ui.removeCallbacks(it)};ui.removeCallbacks(recheck);ui.removeCallbacks(wakeCheck);ui.removeCallbacks(hold);ui.removeCallbacks(watch);homeDown=false;configureKeys();DesktopTakeover.suspendForStandby(this@DesktopGuardService)
             }
@@ -512,7 +523,7 @@ class DesktopGuardService:AccessibilityService(){
         }
         val peripheralUnsafe = (mouse || gamepad) && (inputBoard || policy.xiaomiInput)
         val homeFilter=policy.filterHomeWhenDefault||DesktopTakeover.defaultHome(this)?.packageName!=packageName
-        val filter=mode()==Mode.GUARDING&&homeFilter&&!padGame&&!peripheralUnsafe&&!policy.passKeys&&!policy.volumeFilterUnsafe&&(Build.VERSION.SDK_INT<=30||!policy.backOnPause||Hub.activity?.visible==true)
+        val filter=mode()==Mode.GUARDING&&!DesktopTakeover.selectingHome(this)&&homeFilter&&!padGame&&!peripheralUnsafe&&!policy.passKeys&&!policy.volumeFilterUnsafe&&(Build.VERSION.SDK_INT<=30||!policy.backOnPause||Hub.activity?.visible==true)
         val flag=AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
         var next=if(filter||homeDown)info.flags or flag else info.flags and flag.inv()
         if(peripheralUnsafe||(DesktopTakeover.unlocked(this)&&policy.neverFilterKeys))next=next and flag.inv()
@@ -536,6 +547,7 @@ class DesktopGuardService:AccessibilityService(){
         if(isUnlocked){
             DesktopTakeover.syncLockedBootFallback(this)
             restoreStockVisit()
+            resumePendingWake()
             val selfUpdated=InstallHandoff.pendingAfterSelfUpdate(this)
             if(selfUpdated){
                 ui.postDelayed({if(active()&&Hub.activity?.visible!=true&&stock(front))launch(explicit=true)},1500)
@@ -553,6 +565,7 @@ class DesktopGuardService:AccessibilityService(){
         }
         scanPads()
         Hub.activity?.desktopConnectionChanged()
+        DesktopTakeover.advance(this)
         if(!registered){
             Receivers.register(this,receiver,IntentFilter(Intent.ACTION_SCREEN_ON).apply{addAction(Intent.ACTION_SCREEN_OFF);addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS);addAction(Intent.ACTION_USER_UNLOCKED);addAction(Intent.ACTION_DREAMING_STARTED);addAction(Intent.ACTION_DREAMING_STOPPED)},androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
             Receivers.register(this,packageReceiver,IntentFilter().apply{addAction(Intent.ACTION_PACKAGE_ADDED);addAction(Intent.ACTION_PACKAGE_REMOVED);addAction(Intent.ACTION_PACKAGE_CHANGED);addAction(Intent.ACTION_PACKAGE_REPLACED);addDataScheme("package")},androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -633,7 +646,7 @@ class DesktopGuardService:AccessibilityService(){
         if(Build.VERSION.SDK_INT<=22&&!allowedStock()&&pkg=="com.jamdeo.launcher"&&cls=="android.widget.RelativeLayout"&&homeComponents().any{it.packageName==pkg}){performGlobalAction(GLOBAL_ACTION_BACK);launch();return}
         if(firmwarePushedAtBoot(pkg)&&isActivity(component)){launch();return}
         refresh()
-        if(DesktopTakeover.unlocked(this)&&DesktopPolicy.isHomeChooser(component)&&DesktopTakeover.defaultHome(this)?.packageName!=packageName){
+        if(DesktopTakeover.unlocked(this)&&!DesktopTakeover.selectingHome(this)&&DesktopPolicy.isHomeChooser(component)&&DesktopTakeover.defaultHome(this)?.packageName!=packageName){
             val pressedAt=maxOf(homeAt,homeInOneAt)
             val before=front
             if(before?.packageName==packageName&&SystemClock.uptimeMillis()-pressedAt<=1500&&chooserBackFor!=pressedAt){
@@ -658,7 +671,10 @@ class DesktopGuardService:AccessibilityService(){
             DesktopRecovery.noteStockVisit(this,null)
         }
         if(!stock(component)&&!isActivity(component))return
-        if(stock(component))DesktopRecovery.noteStockHomeInFront(this)
+        if(stock(component)){
+            lastStock=component
+            DesktopRecovery.noteStockHomeInFront(this)
+        }
         if(bootStockHolding&&!bootStockShown&&stock(component)){
             bootStockShown=true
             ui.removeCallbacks(endBootStockHold)
@@ -669,12 +685,12 @@ class DesktopGuardService:AccessibilityService(){
         configureKeys()
     }
     private fun launch(explicit:Boolean=false){
+        if(!explicit&&DesktopTakeover.selectingHome(this))return
         if(!active()||(!explicit&&(allowedStock()||suppressWakeTakeover())))return
         val now = SystemClock.uptimeMillis()
         if (explicit) {
-            automaticLaunches.clear()
-            automaticPausedUntil = 0L
-        } else if (now < automaticPausedUntil) {
+            launchPolicy.reset()
+        } else if (launchPolicy.paused(now)) {
             return
         }
         if(!explicit){
@@ -698,16 +714,12 @@ class DesktopGuardService:AccessibilityService(){
         if(backgroundDenied)return
         recheckAttempts=0
         if(SystemClock.uptimeMillis()-lastLaunch<700){ui.removeCallbacks(recheck);ui.postDelayed(recheck,750);return}
-        if (!explicit) {
-            while (automaticLaunches.isNotEmpty() && now - automaticLaunches.first >= 30_000L) {
-                automaticLaunches.removeFirst()
-            }
-            if (automaticLaunches.size >= 3) {
-                automaticPausedUntil = now + 60_000L
+        if (!explicit && !launchPolicy.canRequest(now)) {
+            if (launchPolicy.paused(now)) {
+                android.util.Log.w("OneDesktop","Repeated HOME arrivals, pausing automatic launches for 60s")
                 configureKeys()
-                return
             }
-            automaticLaunches.addLast(now)
+            return
         }
         lastLaunch=now
         if(!explicit&&stock(front))SystemControls.coveredByStockHome()
@@ -719,8 +731,14 @@ class DesktopGuardService:AccessibilityService(){
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(packageName)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         else Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        try{startActivity(bringBack.putExtra("show_home",!openBootApp).putExtra("from_boot",boot))}
-        catch(e:RuntimeException){}
+        try {
+            startActivity(bringBack.putExtra("show_home",!openBootApp).putExtra("from_boot",boot))
+            if (!explicit) launchPolicy.requested(now)
+            android.util.Log.d("OneDesktop","HOME requested explicit=$explicit")
+        } catch(e:RuntimeException) {
+            if (!explicit) launchPolicy.rejected(now,"启动被拒绝 · ${e.javaClass.simpleName}")
+            android.util.Log.w("OneDesktop","HOME rejected explicit=$explicit reason=${e.javaClass.simpleName}")
+        }
     }
     override fun onInterrupt(){}
     private fun disconnect(){

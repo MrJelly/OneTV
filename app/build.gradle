@@ -16,20 +16,29 @@ if (arm64DecoderAar != null) {
     def trialDir = universalDecoderTrial ? 'universal-decoder' : 'arm64-decoder'
     layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("build/$trialDir/app"))
 }
-def trialDecoder = arm64DecoderAar == null ? null : files(arm64DecoderAar)
-if (universalDecoderTrial) {
-    def stock = configurations.detachedConfiguration(dependencies.create(originalDecoder))
-    stock.transitive = false
-    def merged = tasks.register('mergeTrialDecoder', Zip) {
-        archiveFileName.set('nextlib-universal-trial.aar')
-        destinationDirectory.set(layout.buildDirectory.dir('decoder'))
-        from(zipTree(arm64DecoderAar))
-        from({ zipTree(stock.singleFile) }) { include 'jni/armeabi-v7a/*.so' }
-    }
-    trialDecoder = files(merged.flatMap { it.archiveFile }).builtBy(merged)
-}
 if (kitkatApk && modernArmv7Apk) throw new GradleException('Select only one OneTV APK variant')
 def armv7Only = kitkatApk || modernArmv7Apk
+def decoder = arm64DecoderAar == null ? originalDecoder : files(arm64DecoderAar)
+if (!armv7Only && (arm64DecoderAar == null || universalDecoderTrial)) {
+    // Keep upstream classes, resources and ARMv7 libraries. Only replace the ARM64 JNI implementation.
+    def stock = configurations.detachedConfiguration(dependencies.create(originalDecoder))
+    stock.transitive = false
+    def merged = tasks.register('mergeDecoder', Zip) {
+        archiveFileName.set('nextlib-media3ext.aar')
+        destinationDirectory.set(layout.buildDirectory.dir('decoder'))
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+        duplicatesStrategy = DuplicatesStrategy.FAIL
+        if (universalDecoderTrial) {
+            from(zipTree(arm64DecoderAar))
+            from({ zipTree(stock.singleFile) }) { include 'jni/armeabi-v7a/*.so' }
+        } else {
+            from({ zipTree(stock.singleFile) }) { exclude 'jni/arm64-v8a/**' }
+            from(zipTree(rootProject.file('native/nextlib-arm64-v8a.zip'))) { include 'jni/arm64-v8a/*.so' }
+        }
+    }
+    decoder = files(merged.flatMap { it.archiveFile }).builtBy(merged)
+}
 if (armv7Only) {
     def variantDir = kitkatApk ? 'kitkat' : 'modern-armv7'
     layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("build/$variantDir/app"))
@@ -62,8 +71,8 @@ android {
         applicationId 'com.tvbridge.app'
         minSdk (modernArmv7Apk ? 21 : 19)
         targetSdk 35
-        versionCode 102
-        versionName '1.29'
+        versionCode 103
+        versionName '1.30'
 
         resConfigs "zh", "en"
         buildConfigField 'boolean', 'KITKAT_APK', kitkatApk.toString()
@@ -134,9 +143,11 @@ dependencies {
     implementation "androidx.media3:media3-exoplayer-hls:${playerVersion}"
     implementation "androidx.media3:media3-exoplayer-dash:${playerVersion}"
     implementation "androidx.media3:media3-exoplayer-rtsp:${playerVersion}"
-    if (trialDecoder != null) {
-        implementation trialDecoder
-    } else {
-        implementation originalDecoder
+    implementation decoder
+    if (!armv7Only && arm64DecoderAar == null) {
+        // A local AAR has no POM. Keep NextLib v0.8.2's two remaining dependencies
+        // at the same versions as the unmodified ARMv7 package (Media3 and Kotlin are already supplied).
+        implementation 'androidx.annotation:annotation:1.8.2'
+        implementation 'com.google.errorprone:error_prone_annotations:2.29.2'
     }
 }

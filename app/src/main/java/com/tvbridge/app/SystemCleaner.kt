@@ -18,15 +18,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 object SystemCleaner {
     private val running = AtomicBoolean(false)
     private var uiListener: (() -> Unit)? = null
+    private class Task {
+        @Volatile var cancelled=false
+        @Volatile var finished=false
+        @Volatile var session:AdbRemote.CleanupSession?=null
+        fun cancel(){
+            if(finished)return
+            cancelled=true
+            session?.close()
+            android.util.Log.i("OneCleaner","cancelled=true")
+        }
+        fun check(){check(!cancelled){"清理已取消"}}
+    }
 
     data class MemoryStats(val availBytes: Long, val totalBytes: Long)
-    data class CleanResult(
-        val freedMemBytes: Long,
-        val freedCacheBytes: Long,
-        val deepMode: Boolean,
-        val availMemBytes: Long,
-        val availStorageBytes: Long
-    )
+    internal data class CleanResult(val background:Boolean,val issue:String="")
 
     fun memoryStats(context: Context): MemoryStats {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -37,12 +43,7 @@ object SystemCleaner {
     }
 
     fun storageAvailBytes(): Long = runCatching {
-        val stat = StatFs(Environment.getDataDirectory().path)
-        if (Build.VERSION.SDK_INT >= 18) stat.availableBytes
-        else {
-            @Suppress("DEPRECATION")
-            stat.availableBlocks.toLong() * stat.blockSize.toLong()
-        }
+        StatFs(Environment.getDataDirectory().path).availableBytes
     }.getOrDefault(0L).coerceAtLeast(0L)
 
     fun summary(context: Context): String {
@@ -60,16 +61,11 @@ object SystemCleaner {
         }
     }
 
-    internal fun formatResult(result: CleanResult): String {
-        val parts = mutableListOf<String>()
-        if (result.freedMemBytes >= 1024L * 1024L) parts += "释放内存 ${formatSize(result.freedMemBytes)}"
-        if (result.freedCacheBytes >= 1024L) parts += "清理缓存 ${formatSize(result.freedCacheBytes)}"
-        val avail = if (result.availMemBytes > 0L) "（当前可用 ${formatSize(result.availMemBytes)}）" else ""
-        return when {
-            parts.isNotEmpty() -> "已${parts.joinToString("，")}$avail"
-            result.deepMode -> "已完成深度清理$avail"
-            else -> "当前状态良好$avail"
-        }
+    internal fun formatResult(result: CleanResult): String = when {
+        result.issue.contains("取消") -> "已取消"
+        result.background -> "清理完成"
+        result.issue.isNotBlank() -> result.issue
+        else -> "后台未清理"
     }
 
     internal fun shouldProtect(
@@ -97,108 +93,66 @@ object SystemCleaner {
                 entry.substringBefore('/').takeIf { it.isNotBlank() }?.let(set::add)
             }
         }
+        runCatching {
+            val home=android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME)
+            context.packageManager.resolveActivity(home,0)?.activityInfo?.packageName?.let(set::add)
+        }
+        set.add(GeckoPluginBridge.PLUGIN_PACKAGE)
         return set
     }
 
-    private fun dirSize(dir: File?): Long {
-        if (dir == null || !dir.exists()) return 0L
-        var total = 0L
-        val children = dir.listFiles() ?: return 0L
-        for (child in children) {
-            total += if (child.isDirectory) dirSize(child) else child.length().coerceAtLeast(0L)
-        }
-        return total
-    }
-
-    private fun staleApkSize(dir: File?): Long {
-        if (dir == null || !dir.exists()) return 0L
-        var total = 0L
-        val children = dir.listFiles() ?: return 0L
-        for (child in children) {
-            if (child.isFile && child.name.endsWith(".apk", ignoreCase = true)) {
-                total += child.length().coerceAtLeast(0L)
-            }
-        }
-        return total
-    }
-
-    private fun ownCacheBytes(context: Context): Long {
-        val app = context.applicationContext
-        return dirSize(app.cacheDir) + dirSize(app.externalCacheDir) + staleApkSize(app.filesDir)
-    }
-
-    private fun clearDir(dir: File?): Long {
-        if (dir == null || !dir.exists()) return 0L
-        var freed = 0L
-        val children = dir.listFiles() ?: return 0L
-        for (child in children) {
-            if (child.isDirectory) {
-                freed += clearDir(child)
-                runCatching { child.delete() }
-            } else {
-                val len = child.length().coerceAtLeast(0L)
-                if (runCatching { child.delete() }.getOrDefault(false)) freed += len
-            }
-        }
-        return freed
-    }
-
-    private fun clearStaleApks(dir: File?): Long {
-        if (dir == null || !dir.exists()) return 0L
-        var freed = 0L
-        val children = dir.listFiles() ?: return 0L
-        for (child in children) {
-            if (child.isFile && child.name.endsWith(".apk", ignoreCase = true)) {
-                val len = child.length().coerceAtLeast(0L)
-                if (runCatching { child.delete() }.getOrDefault(false)) freed += len
-            }
-        }
-        return freed
-    }
-
-    private fun cleanNow(context: Context): CleanResult {
+    private fun cleanNow(context: Context,task:Task): CleanResult {
         val appContext = context.applicationContext
-        val beforeMem = memoryStats(appContext).availBytes
-        val beforeStorage = storageAvailBytes()
+        task.check()
+        ownCacheBytes(appContext,true)
+        Hub.prepare(appContext)
+        val deep=Hub.adb.cleanupSession().use{session->
+            task.session=session
+            task.check()
+            session.run()
+        }
+        task.check()
+        val fallback=if(!deep.background&&Build.VERSION.SDK_INT<34)requestBackgroundCleanup(appContext,task::check) else null
+        val background=deep.background||fallback?.background==true
+        android.util.Log.i("OneCleaner","background=$background")
+        return CleanResult(background,if(background)"" else fallback?.issue?:deep.issue)
+    }
 
-        var clearedOwnBytes = 0L
-        clearedOwnBytes += clearDir(appContext.cacheDir)
-        clearedOwnBytes += clearDir(appContext.externalCacheDir)
-        clearedOwnBytes += clearStaleApks(appContext.filesDir)
+    private fun ownCacheBytes(context:Context,remove:Boolean=false):Long =
+        CacheFiles.bytes(context.cacheDir,remove)+CacheFiles.bytes(File(context.filesDir,"cache-work"),remove)
 
+    internal fun requestBackgroundCleanup(appContext:Context,check:()->Unit={}):CleanResult {
         val protected = systemProtectedPackages(appContext)
         val pm = appContext.packageManager
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        if (am != null && Build.VERSION.SDK_INT < 34) {
-            val installed = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
-            for (app in installed) {
-                val isSystemOnly = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
-                    (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
-                if (!shouldProtect(app.packageName, appContext.packageName, isSystemOnly, protected)) {
-                    runCatching { am.killBackgroundProcesses(app.packageName) }
-                }
+        if (am != null) {
+            val installed = runCatching { pm.getInstalledApplications(0) }.getOrElse{return CleanResult(false,"无法读取后台应用")}
+            val eligible=installed.filter { app ->
+                val isSystemOnly = (app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+                !shouldProtect(app.packageName, appContext.packageName, isSystemOnly, protected)
             }
+            return requestCleanup(eligible.map{it.packageName},check){am.killBackgroundProcesses(it)}
         }
 
-        val deepViaAdb = runCatching { Hub.adb.cleanSystem(killBackground = true, trimCaches = true) }.getOrDefault(false)
+        return CleanResult(false,"后台整理不可用")
+    }
 
-        runCatching { Thread.sleep(300L) }
-        val afterMem = memoryStats(appContext).availBytes
-        val afterStorage = storageAvailBytes()
-        val freedMem = (afterMem - beforeMem).coerceAtLeast(0L)
-        val storageGain = (afterStorage - beforeStorage).coerceAtLeast(0L)
-        val freedCache = maxOf(clearedOwnBytes, storageGain)
-
-        return CleanResult(
-            freedMemBytes = freedMem,
-            freedCacheBytes = freedCache,
-            deepMode = deepViaAdb,
-            availMemBytes = afterMem,
-            availStorageBytes = afterStorage
-        )
+    internal fun requestCleanup(packages:List<String>,check:()->Unit={},kill:(String)->Unit):CleanResult {
+        var requested=0
+        var failed=0
+        for(pkg in packages){
+            check()
+            if(runCatching{kill(pkg)}.isSuccess)requested++ else failed++
+        }
+        return when {
+            failed>0->CleanResult(false,if(requested>0)"部分后台整理失败" else "后台整理失败")
+            requested>0->CleanResult(true)
+            else->CleanResult(false,"无需整理后台应用")
+        }
     }
 
     fun settings(activity: Activity, changed: () -> Unit) {
+        var task:Task?=null
         val unit = NativeUi.scale(activity)
         fun dp(n: Int) = (n * 2 * unit).toInt()
         val body = LinearLayout(activity).apply {
@@ -239,7 +193,7 @@ object SystemCleaner {
         }
 
         val cleanBtn = android.widget.Button(activity).apply {
-            text = "立即清理"
+            setText(R.string.clean_now)
             isAllCaps = false
             maxLines = 1
             minWidth = 0
@@ -262,7 +216,7 @@ object SystemCleaner {
         fun syncCleanButton() {
             val active = running.get()
             cleanBtn.isEnabled = !active
-            cleanBtn.text = if (active) "正在清理…" else "立即清理"
+            cleanBtn.setText(if (active) R.string.cleaning_cache else R.string.clean_now)
         }
         syncCleanButton()
         val listener: () -> Unit = {
@@ -272,26 +226,33 @@ object SystemCleaner {
         uiListener = listener
         cleanBtn.setOnClickListener {
             if (!running.compareAndSet(false, true)) return@setOnClickListener
+            val operation=Task().also{task=it}
+            Hub.trimMemory(true)
+            (activity as? MainActivity)?.trimUnusedHomeIcons() ?: LauncherApps.trimUnusedIcons(emptyList())
+            HomeAppearance.trimMemory(false)
             syncCleanButton()
             AppThreads.onIo(onRejected = {
+                operation.finished=true
                 running.set(false)
                 activity.runOnUiThread {
                     syncCleanButton()
                     if (uiListener !== listener) uiListener?.invoke()
-                    NativeUi.notice(activity, "任务繁忙，请稍后重试")
+                    NativeUi.notice(activity, "请稍后重试")
                 }
             }) {
-                val result = runCatching { cleanNow(activity) }.getOrNull()
+                val result = runCatching { cleanNow(activity,operation) }.getOrNull()
+                operation.finished=true
                 running.set(false)
                 activity.runOnUiThread {
-                    if (activity.isFinishing || (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed)) return@runOnUiThread
+                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                     syncCleanButton()
                     if (uiListener !== listener) uiListener?.invoke()
+                    if(operation.cancelled)return@runOnUiThread
                     if (result != null) {
                         NativeUi.notice(activity, formatResult(result))
                         if (uiListener === listener || uiListener == null) refresh()
                     } else {
-                        NativeUi.notice(activity, "清理失败，请稍后重试")
+                        NativeUi.notice(activity, "清理失败")
                     }
                 }
             }
@@ -306,6 +267,7 @@ object SystemCleaner {
             initialFocus = cleanBtn
         )
         dialog.setOnDismissListener {
+            task?.cancel()
             NativeUi.handleExternalDismiss(dialog)
             if (uiListener === listener) uiListener = null
         }
